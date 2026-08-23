@@ -5,7 +5,7 @@ import sys
 
 import pytest
 
-from app.library import Library, LibraryPathError, ManagedFileMissingError
+from app.library import Library, LibraryMoveRollbackError, LibraryPathError, ManagedFileMissingError
 
 
 def test_ensure_structure_creates_the_managed_library_directories(tmp_path: Path) -> None:
@@ -68,8 +68,8 @@ def test_move_between_never_overwrites_a_collision(tmp_path: Path) -> None:
 
     assert not source.exists()
     assert existing.read_bytes() == b"existing"
-    assert destination.parent == library.used_dir
-    assert destination.read_bytes() == b"new"
+    assert destination.parent == Path("Used")
+    assert library.resolve_relative_path(destination).read_bytes() == b"new"
     assert "youtube_abc123" in destination.name
 
 
@@ -89,7 +89,7 @@ def test_move_between_bounds_long_multibyte_collision_names_and_numeric_suffixes
     assert not source.exists()
     assert len(destination.name.encode("utf-8")) <= 240
     assert destination.name.endswith("_youtube_abc123_2.mp4")
-    assert destination.read_bytes() == b"new"
+    assert library.resolve_relative_path(destination).read_bytes() == b"new"
     assert existing.read_bytes() == b"existing"
     assert first_collision.read_bytes() == b"first collision"
 
@@ -147,7 +147,122 @@ def test_move_between_copies_exclusively_when_hard_links_are_unsupported(
 
     assert not source.exists()
     assert existing.read_bytes() == b"existing"
+    assert library.resolve_relative_path(destination).read_bytes() == b"new"
+
+
+def test_move_rolls_back_hard_link_destination_when_source_deletion_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library = Library(tmp_path)
+    library.ensure_structure()
+    source = library.bank_dir / "clip.mp4"
+    source.write_bytes(b"new")
+    original_unlink = Path.unlink
+
+    def fail_source_unlink(path: Path, *args: object, **kwargs: object) -> None:
+        if path == source:
+            raise OSError("source locked")
+        original_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", fail_source_unlink)
+
+    with pytest.raises(OSError, match="source locked"):
+        library.move_between(Path("Bank") / source.name, "used", "youtube", "abc123")
+
+    assert source.read_bytes() == b"new"
+    assert not (library.used_dir / source.name).exists()
+
+
+def test_move_rolls_back_copy_destination_when_source_deletion_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library = Library(tmp_path)
+    library.ensure_structure()
+    source = library.bank_dir / "clip.mp4"
+    source.write_bytes(b"new")
+    original_unlink = Path.unlink
+
+    def fail_source_unlink(path: Path, *args: object, **kwargs: object) -> None:
+        if path == source:
+            raise OSError("source locked")
+        original_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr("app.library.os.link", lambda *_: (_ for _ in ()).throw(OSError(errno.EPERM, "unsupported")))
+    monkeypatch.setattr(Path, "unlink", fail_source_unlink)
+
+    with pytest.raises(OSError, match="source locked"):
+        library.move_between(Path("Bank") / source.name, "used", "youtube", "abc123")
+
+    assert source.read_bytes() == b"new"
+    assert not (library.used_dir / source.name).exists()
+
+
+def test_move_reports_both_errors_when_destination_rollback_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library = Library(tmp_path)
+    library.ensure_structure()
+    source = library.bank_dir / "clip.mp4"
+    destination = library.used_dir / source.name
+    source.write_bytes(b"new")
+    original_unlink = Path.unlink
+
+    def fail_rollbacks(path: Path, *args: object, **kwargs: object) -> None:
+        if path == source:
+            raise OSError("source locked")
+        if path == destination:
+            raise OSError("rollback locked")
+        original_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", fail_rollbacks)
+
+    with pytest.raises(LibraryMoveRollbackError, match="source locked.*rollback locked"):
+        library.move_between(Path("Bank") / source.name, "used", "youtube", "abc123")
+
+    assert source.read_bytes() == b"new"
     assert destination.read_bytes() == b"new"
+
+
+def test_move_rejects_an_in_root_source_symlink(tmp_path: Path) -> None:
+    library = Library(tmp_path)
+    library.ensure_structure()
+    target = library.bank_dir / "real.mp4"
+    target.write_bytes(b"real")
+    source_link = library.bank_dir / "linked.mp4"
+    try:
+        source_link.symlink_to(target)
+    except OSError as error:
+        pytest.skip(f"symlinks are unavailable: {error}")
+
+    with pytest.raises(LibraryPathError, match="symlink"):
+        library.move_between(Path("Bank") / source_link.name, "used", "youtube", "abc123")
+
+
+def test_ensure_structure_rejects_bank_linked_to_used_inside_the_root(tmp_path: Path) -> None:
+    library = Library(tmp_path)
+    library.ensure_structure()
+    library.bank_dir.rmdir()
+    try:
+        library.bank_dir.symlink_to(library.used_dir, target_is_directory=True)
+    except OSError as error:
+        pytest.skip(f"symlinks are unavailable: {error}")
+
+    with pytest.raises(LibraryPathError, match="real directory"):
+        library.ensure_structure()
+
+
+def test_move_returns_relative_paths_that_support_a_bank_used_round_trip(tmp_path: Path) -> None:
+    library = Library(tmp_path)
+    library.ensure_structure()
+    source = library.bank_dir / "clip.mp4"
+    source.write_bytes(b"new")
+
+    used_path = library.move_between(Path("Bank") / source.name, "used", "youtube", "abc123")
+    bank_path = library.move_between(used_path, "bank", "youtube", "abc123")
+
+    assert used_path.parent == Path("Used")
+    assert bank_path.parent == Path("Bank")
+    assert library.resolve_relative_path(bank_path).read_bytes() == b"new"
 
 
 def test_ensure_structure_rejects_a_managed_directory_symlink_that_escapes_root(tmp_path: Path) -> None:

@@ -20,6 +20,10 @@ class ManagedFileMissingError(FileNotFoundError):
     """A tracked file was absent before it could be moved."""
 
 
+class LibraryMoveRollbackError(RuntimeError):
+    """A completed destination could not be rolled back after source deletion failed."""
+
+
 class Library:
     """Owns the fixed directory layout and safe file moves within a library root."""
 
@@ -51,6 +55,10 @@ class Library:
                     dir=resolved_directory, prefix=".write-check-", delete=True
                 ):
                     pass
+            if self._managed_directory(self.bank_dir, require_real=True) == self._managed_directory(
+                self.used_dir, require_real=True
+            ):
+                raise LibraryPathError("Bank and Used must be distinct real directories")
         except LibraryPathError:
             raise
         except OSError as error:
@@ -87,9 +95,12 @@ class Library:
         platform_video_id: str,
     ) -> Path:
         source = self.resolve_relative_path(source_relative_path)
+        source_entry = self.root / source_relative_path
+        if self._is_link(source_entry):
+            raise LibraryPathError("Managed source files cannot be symlinks or junctions")
         destination_dir, source_dir = self._move_directories(destination_status)
-        source_dir = self._managed_directory(source_dir)
-        destination_dir = self._managed_directory(destination_dir)
+        source_dir = self._managed_directory(source_dir, require_real=True)
+        destination_dir = self._managed_directory(destination_dir, require_real=True)
         if source.parent != source_dir:
             raise LibraryPathError("Managed files can move only between Bank and Used")
         if not source.is_file():
@@ -105,7 +116,7 @@ class Library:
             except FileExistsError:
                 collision_number += 1
                 continue
-            return candidate
+            return candidate.relative_to(self.root)
 
     def _collision_candidate(
         self,
@@ -136,7 +147,7 @@ class Library:
                 raise
             self._copy_without_overwrite(source, destination)
             return
-        source.unlink()
+        self._remove_source_or_rollback(source, destination)
 
     @staticmethod
     def _copy_without_overwrite(source: Path, destination: Path) -> None:
@@ -162,7 +173,20 @@ class Library:
                 except FileNotFoundError:
                     pass
             raise
-        source.unlink()
+        Library._remove_source_or_rollback(source, destination)
+
+    @staticmethod
+    def _remove_source_or_rollback(source: Path, destination: Path) -> None:
+        try:
+            source.unlink()
+        except OSError as source_error:
+            try:
+                destination.unlink()
+            except OSError as rollback_error:
+                raise LibraryMoveRollbackError(
+                    f"Source deletion failed ({source_error}); destination rollback failed ({rollback_error})"
+                ) from source_error
+            raise
 
     def _move_directories(self, destination_status: str) -> tuple[Path, Path]:
         if destination_status == "used":
@@ -171,7 +195,7 @@ class Library:
             return self.bank_dir, self.used_dir
         raise LibraryPathError("Destination status must be 'bank' or 'used'")
 
-    def _managed_directory(self, directory: Path) -> Path:
+    def _managed_directory(self, directory: Path, *, require_real: bool = False) -> Path:
         resolved = directory.resolve(strict=True)
         try:
             resolved.relative_to(self.root)
@@ -179,7 +203,13 @@ class Library:
             raise LibraryPathError("Managed directory escapes the library root") from error
         if not resolved.is_dir():
             raise LibraryPathError("Managed library path is not a directory")
+        if require_real and self._is_link(directory):
+            raise LibraryPathError("Bank and Used must be real directories, not symlinks or junctions")
         return resolved
+
+    @staticmethod
+    def _is_link(path: Path) -> bool:
+        return path.is_symlink() or path.is_junction()
 
     @staticmethod
     def _sanitize_component(value: str) -> str:

@@ -12,7 +12,7 @@ from app.library import Library
 def create_app(settings: Settings | None = None) -> FastAPI:
     configured_settings = settings or Settings.from_env()
     library = Library(configured_settings.library_root)
-    database = Database(configured_settings.metadata_dir / "library.db")
+    database = Database(library.metadata_dir / "library.db")
     repository = VideoRepository(database)
 
     @asynccontextmanager

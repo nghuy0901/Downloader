@@ -19,7 +19,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def test_library_move_works_on_a_windows_host_bind_mount(tmp_path: Path) -> None:
+def test_library_move_and_database_persist_on_a_windows_host_bind_mount(tmp_path: Path) -> None:
     library_root = tmp_path / "library"
     library_root.mkdir()
     image_name = "local-video-downloader-bind-mount-test"
@@ -30,6 +30,7 @@ def test_library_move_works_on_a_windows_host_bind_mount(tmp_path: Path) -> None
     )
     script = """
 from pathlib import Path
+from app.database import Database, VideoRecord, VideoRepository
 from app.library import Library
 
 library = Library(Path('/library'))
@@ -37,9 +38,17 @@ library.ensure_structure()
 (library.bank_dir / 'clip.mp4').write_bytes(b'new')
 (library.used_dir / 'clip.mp4').write_bytes(b'existing')
 destination = library.move_between(Path('Bank/clip.mp4'), 'used', 'youtube', 'abc123')
-assert destination.read_bytes() == b'new'
+assert library.resolve_relative_path(destination).read_bytes() == b'new'
 assert (library.used_dir / 'clip.mp4').read_bytes() == b'existing'
 assert not (library.bank_dir / 'clip.mp4').exists()
+database = Database(library.metadata_dir / 'library.db')
+database.initialize()
+record = VideoRepository(database).insert(VideoRecord(
+    platform='youtube', platform_video_id='persisted',
+    source_url='https://example.test/source', canonical_url='https://example.test/canonical',
+    title='Persisted', status='bank',
+))
+assert record.id is not None
 """
     subprocess.run(
         [
@@ -56,6 +65,35 @@ assert not (library.bank_dir / 'clip.mp4').exists()
         check=True,
     )
 
+    persistence_script = """
+from pathlib import Path
+from app.database import Database, VideoRepository
+from app.library import Library
+
+library = Library(Path('/library'))
+library.ensure_structure()
+database = Database(library.metadata_dir / 'library.db')
+database.initialize()
+record = VideoRepository(database).get_by_platform_video_id('youtube', 'persisted')
+assert record is not None
+assert record.title == 'Persisted'
+"""
+    subprocess.run(
+        [
+            "docker",
+            "run",
+            "--rm",
+            "--mount",
+            f"type=bind,source={library_root.resolve()},target=/library",
+            image_name,
+            "python",
+            "-c",
+            persistence_script,
+        ],
+        check=True,
+    )
+
     assert (library_root / "Used" / "clip.mp4").read_bytes() == b"existing"
     assert not (library_root / "Bank" / "clip.mp4").exists()
     assert (library_root / "Used" / "clip_youtube_abc123.mp4").read_bytes() == b"new"
+    assert (library_root / ".downloader" / "library.db").is_file()

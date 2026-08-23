@@ -65,3 +65,24 @@ def test_startup_fails_clearly_when_library_root_is_not_a_directory(tmp_path: Pa
     with pytest.raises(LibraryInitializationError, match="cannot be prepared for writing"):
         with TestClient(app):
             pass
+
+
+def test_startup_places_database_under_the_validated_library_metadata_directory(tmp_path: Path) -> None:
+    root = tmp_path / "library"
+    settings = settings_for(root)
+    inconsistent_settings = Settings(
+        library_root=settings.library_root,
+        app_port=settings.app_port,
+        bank_dir=settings.bank_dir,
+        used_dir=settings.used_dir,
+        metadata_dir=tmp_path / "outside",
+        thumbnails_dir=settings.thumbnails_dir,
+        temp_dir=settings.temp_dir,
+    )
+    app = create_app(inconsistent_settings)
+
+    with TestClient(app):
+        assert app.state.db.path == app.state.library.metadata_dir / "library.db"
+        assert app.state.db.path.is_file()
+
+    assert not (tmp_path / "outside" / "library.db").exists()
