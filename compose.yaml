@@ -1,0 +1,22 @@
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    ports:
+      - target: 8000
+        published: ${APP_PORT}
+        host_ip: 127.0.0.1
+        protocol: tcp
+    environment:
+      LIBRARY_ROOT: /library
+      APP_PORT: 8000
+    volumes:
+      - type: bind
+        source: ${LIBRARY_ROOT}
+        target: /library
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 5s
