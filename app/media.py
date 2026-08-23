@@ -4,6 +4,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 import json
 from pathlib import Path
+import re
 import subprocess
 
 
@@ -23,6 +24,8 @@ class MediaProbe:
     height: int
     has_audio: bool
     audio_codec: str | None
+    pixel_format: str | None = None
+    bit_depth: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,7 +49,7 @@ def probe_media(
         "-v",
         "error",
         "-show_entries",
-        "format=format_name:stream=codec_type,codec_name,width,height",
+        "format=format_name:stream=codec_type,codec_name,width,height,pix_fmt,bits_per_raw_sample",
         "-of",
         "json",
         str(path),
@@ -61,6 +64,7 @@ def probe_media(
         height = int(video["height"])
         codec = str(video["codec_name"])
         container = str(payload["format"]["format_name"])
+        pixel_format = str(video["pix_fmt"]) if video.get("pix_fmt") else None
         if width <= 0 or height <= 0 or not codec or not container:
             raise ValueError("incomplete media probe")
         return MediaProbe(
@@ -70,6 +74,8 @@ def probe_media(
             height=height,
             has_audio=audio is not None,
             audio_codec=str(audio["codec_name"]) if audio else None,
+            pixel_format=pixel_format,
+            bit_depth=_bit_depth(video.get("bits_per_raw_sample"), pixel_format),
         )
     except Exception as error:
         raise MediaProcessingError("FFprobe could not inspect the downloaded media", cause=error) from error
@@ -89,7 +95,12 @@ def normalize_media(
     dimensions_compatible = _within_cap(source_probe) and not (
         source_probe.width % 2 or source_probe.height % 2
     )
-    video_compatible = source_probe.video_codec == "h264" and dimensions_compatible
+    pixels_compatible = (
+        source_probe.pixel_format == "yuv420p" and source_probe.bit_depth in {None, 8}
+    )
+    video_compatible = (
+        source_probe.video_codec == "h264" and dimensions_compatible and pixels_compatible
+    )
     audio_compatible = not source_probe.has_audio or source_probe.audio_codec == "aac"
     args = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", str(source), "-map", "0:v:0"]
     if source_probe.has_audio:
@@ -126,6 +137,8 @@ def _valid_result(source: MediaProbe, result: MediaProbe) -> bool:
     return (
         "mp4" in result.container.split(",")
         and result.video_codec == "h264"
+        and result.pixel_format == "yuv420p"
+        and result.bit_depth in {None, 8}
         and _within_cap(result)
         and result.has_audio == source.has_audio
         and (not source.has_audio or result.audio_codec == "aac")
@@ -138,3 +151,16 @@ def _target_dimensions(probe: MediaProbe) -> tuple[int, int]:
     width = max(2, int(probe.width * scale))
     height = max(2, int(probe.height * scale))
     return width - width % 2, height - height % 2
+
+
+def _bit_depth(raw_value: object, pixel_format: str | None) -> int | None:
+    try:
+        value = int(raw_value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        value = 0
+    if value > 0:
+        return value
+    match = re.search(r"(?:p|gray)(10|12|14|16)", pixel_format or "")
+    if match:
+        return int(match.group(1))
+    return 8 if pixel_format else None

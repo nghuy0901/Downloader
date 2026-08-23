@@ -212,6 +212,17 @@ def test_format_selector_keeps_incompatible_fallback_merge_in_a_safe_container()
     assert selected[0]["ext"] == "webm"
 
 
+def test_format_selector_prefers_bounded_1080_quality_over_low_resolution_h264() -> None:
+    formats = [
+        {"format_id": "h264-360", "ext": "mp4", "vcodec": "avc1", "acodec": "mp4a", "width": 640, "height": 360, "tbr": 800},
+        {"format_id": "vp9-1080", "ext": "webm", "vcodec": "vp9", "acodec": "opus", "width": 1920, "height": 1080, "tbr": 3500},
+    ]
+
+    selected = list(select_download_formats({"formats": formats}))
+
+    assert selected[0]["format_id"] == "vp9-1080"
+
+
 def test_download_media_uses_python_api_hooks_and_returns_the_single_output(tmp_path: Path) -> None:
     captured: dict[str, object] = {}
     progress_events: list[dict[str, object]] = []

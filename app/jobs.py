@@ -165,6 +165,10 @@ class DownloadManager:
                 error_message=None,
             )
             placed_path = None
+            try:
+                self.library.finish_placement(job_dir)
+            except OSError:
+                logger.warning("Committed placement journal will be reconciled at startup", exc_info=True)
             self._cleanup(job_dir)
             job_dir = None
             self._set_snapshot(
@@ -184,6 +188,7 @@ class DownloadManager:
                     self.library.return_completed_to_temp(
                         placed_path, job_dir / "rolled-back.mp4"
                     )
+                    self.library.finish_placement(job_dir)
                 except Exception:
                     logger.exception("Could not roll back uncommitted Bank file")
             self._cleanup(job_dir)
@@ -261,9 +266,8 @@ class DownloadManager:
         with self._lock:
             return self._snapshot.progress_percent if self._snapshot else None
 
-    @staticmethod
-    def _cleanup(job_dir: Path | None) -> None:
-        if job_dir is not None:
+    def _cleanup(self, job_dir: Path | None) -> None:
+        if job_dir is not None and not (job_dir / "placement.json").exists():
             shutil.rmtree(job_dir, ignore_errors=True)
 
 

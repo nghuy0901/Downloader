@@ -289,6 +289,109 @@ def test_bank_file_is_rolled_back_when_final_database_transition_fails(
     assert list(library.temp_dir.iterdir()) == []
 
 
+def test_committed_bank_transition_does_not_depend_on_a_second_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library, repository, manager = services(
+        tmp_path,
+        media_downloader=successful_downloader([]),
+        normalizer=successful_normalizer,
+        thumbnail_fetcher=lambda *_: None,
+    )
+    original_get = repository.get_by_id
+
+    def fail_bank_read(video_id: int | None) -> VideoRecord | None:
+        record = original_get(video_id)
+        if record is not None and record.status == "bank":
+            raise sqlite3.OperationalError("simulated read-back failure")
+        return record
+
+    monkeypatch.setattr(repository, "get_by_id", fail_bank_read)
+    try:
+        manager.start("https://youtu.be/abc123DEF45")
+        completed = wait_for(manager, "completed")
+    finally:
+        manager.close()
+
+    record = original_get(completed.record_id)
+    assert record is not None and record.status == "bank"
+    assert record.file_path is not None
+    assert library.resolve_relative_path(Path(record.file_path)).read_bytes() == b"normalized"
+
+
+def test_journal_rewrite_failure_rolls_pending_file_back_before_job_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library, repository, manager = services(
+        tmp_path,
+        media_downloader=successful_downloader([]),
+        normalizer=successful_normalizer,
+        thumbnail_fetcher=lambda *_: None,
+    )
+    original_write = library._write_placement_journal
+    writes = 0
+
+    def fail_second_write(*args: object, **kwargs: object) -> None:
+        nonlocal writes
+        writes += 1
+        if writes == 2:
+            raise OSError("simulated journal rewrite failure")
+        original_write(*args, **kwargs)
+
+    monkeypatch.setattr(library, "_write_placement_journal", fail_second_write)
+    try:
+        manager.start("https://youtu.be/abc123DEF45")
+        failed = wait_for(manager, "failed")
+    finally:
+        manager.close()
+
+    assert repository.get_by_id(failed.record_id).status == "failed"  # type: ignore[union-attr]
+    assert list(library.bank_dir.iterdir()) == []
+    assert list(library.temp_dir.iterdir()) == []
+
+
+def test_unresolved_pending_placement_keeps_its_startup_journal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library, _, manager = services(
+        tmp_path,
+        media_downloader=successful_downloader([]),
+        normalizer=successful_normalizer,
+        thumbnail_fetcher=lambda *_: None,
+    )
+    original_write = library._write_placement_journal
+    original_move = library._move_without_overwrite
+    writes = 0
+    moves = 0
+
+    def fail_second_write(*args: object, **kwargs: object) -> None:
+        nonlocal writes
+        writes += 1
+        if writes == 2:
+            raise OSError("simulated journal rewrite failure")
+        original_write(*args, **kwargs)
+
+    def fail_rollback(source: Path, destination: Path) -> None:
+        nonlocal moves
+        moves += 1
+        if moves == 2:
+            raise OSError("simulated rollback failure")
+        original_move(source, destination)
+
+    monkeypatch.setattr(library, "_write_placement_journal", fail_second_write)
+    monkeypatch.setattr(library, "_move_without_overwrite", fail_rollback)
+    try:
+        manager.start("https://youtu.be/abc123DEF45")
+        wait_for(manager, "failed")
+    finally:
+        manager.close()
+
+    job_dirs = list(library.temp_dir.iterdir())
+    assert len(job_dirs) == 1
+    assert (job_dirs[0] / "placement.json").is_file()
+    assert any(path.name.startswith(".pending-") for path in library.bank_dir.iterdir())
+
+
 def test_thumbnail_failure_is_nonfatal(tmp_path: Path) -> None:
     def broken_thumbnail(*_: object) -> Path:
         raise TimeoutError("thumbnail offline")

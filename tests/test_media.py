@@ -8,9 +8,25 @@ import pytest
 from app.media import MediaProcessingError, MediaProbe, normalize_media, probe_media
 
 
-def probe_json(*, codec: str, width: int, height: int, audio: str | None, container: str) -> str:
+def probe_json(
+    *,
+    codec: str,
+    width: int,
+    height: int,
+    audio: str | None,
+    container: str,
+    pixel_format: str = "yuv420p",
+    bit_depth: int = 8,
+) -> str:
     streams: list[dict[str, object]] = [
-        {"codec_type": "video", "codec_name": codec, "width": width, "height": height}
+        {
+            "codec_type": "video",
+            "codec_name": codec,
+            "width": width,
+            "height": height,
+            "pix_fmt": pixel_format,
+            "bits_per_raw_sample": str(bit_depth),
+        }
     ]
     if audio:
         streams.append({"codec_type": "audio", "codec_name": audio})
@@ -38,6 +54,8 @@ def test_probe_media_uses_argument_list_and_parses_video_and_audio(tmp_path: Pat
         height=1920,
         has_audio=True,
         audio_codec="opus",
+        pixel_format="yuv420p",
+        bit_depth=8,
     )
     assert calls[0][0] == "custom-ffprobe"
     assert calls[0][-1] == str(source)
@@ -95,6 +113,47 @@ def test_normalize_media_preserves_no_audio_and_stream_copies_compatible_video(t
     assert ffmpeg_args[ffmpeg_args.index("-c:v") + 1] == "copy"
     assert "-an" in ffmpeg_args
     assert "-c:a" not in ffmpeg_args
+
+
+@pytest.mark.parametrize(
+    ("pixel_format", "bit_depth"),
+    [("yuv444p", 8), ("yuv420p10le", 10)],
+)
+def test_normalize_media_transcodes_h264_with_incompatible_pixel_layout(
+    tmp_path: Path, pixel_format: str, bit_depth: int
+) -> None:
+    source = tmp_path / "source.mp4"
+    output = tmp_path / "normalized.mp4"
+    source.write_bytes(b"source")
+    probes = iter(
+        [
+            probe_json(
+                codec="h264", width=1280, height=720, audio=None,
+                container="mov,mp4,m4a,3gp,3g2,mj2", pixel_format=pixel_format,
+                bit_depth=bit_depth,
+            ),
+            probe_json(
+                codec="h264", width=1280, height=720, audio=None,
+                container="mov,mp4,m4a,3gp,3g2,mj2",
+            ),
+        ]
+    )
+    calls: list[list[str]] = []
+
+    def runner(args: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        calls.append(args)
+        if args[0] == "ffprobe":
+            return subprocess.CompletedProcess(args, 0, next(probes), "")
+        output.write_bytes(b"normalized")
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    result = normalize_media(source, output, runner=runner)
+
+    ffmpeg_args = next(args for args in calls if args[0] == "ffmpeg")
+    assert ffmpeg_args[ffmpeg_args.index("-c:v") + 1] == "libx264"
+    assert ffmpeg_args[ffmpeg_args.index("-pix_fmt") + 1] == "yuv420p"
+    assert result.probe.pixel_format == "yuv420p"
+    assert result.probe.bit_depth == 8
 
 
 def test_normalize_media_wraps_ffmpeg_failure_without_shell_text(tmp_path: Path) -> None:
@@ -155,3 +214,25 @@ def test_real_ffmpeg_does_not_upscale_a_small_incompatible_source(tmp_path: Path
     result = normalize_media(source, tmp_path / "normalized.mp4")
 
     assert (result.probe.width, result.probe.height) == (64, 96)
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="FFmpeg tools are absent")
+def test_real_ffmpeg_transcodes_h264_yuv444p_to_browser_compatible_yuv420p(tmp_path: Path) -> None:
+    source = tmp_path / "yuv444.mp4"
+    subprocess.run(
+        [
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", "testsrc=size=64x96:rate=1:duration=0.1",
+            "-c:v", "libx264", "-pix_fmt", "yuv444p", str(source),
+        ],
+        check=True,
+        timeout=30,
+    )
+
+    source_probe = probe_media(source)
+    result = normalize_media(source, tmp_path / "normalized.mp4")
+
+    assert source_probe.video_codec == "h264"
+    assert source_probe.pixel_format == "yuv444p"
+    assert result.probe.pixel_format == "yuv420p"
+    assert result.probe.bit_depth in {None, 8}

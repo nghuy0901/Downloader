@@ -214,15 +214,14 @@ class VideoRepository:
             changes["expected_status"] = expected_status
             where += " AND status = :expected_status"
         with self.database.connection() as connection:
-            cursor = connection.execute(f"UPDATE videos SET {assignments} WHERE {where}", changes)
-            if cursor.rowcount != 1:
+            row = connection.execute(
+                f"UPDATE videos SET {assignments} WHERE {where} RETURNING *", changes
+            ).fetchone()
+            if row is None:
                 if expected_status is not None:
                     raise ValueError("Video state changed before the transition could be applied")
                 raise KeyError(f"Video {video_id} does not exist")
-        record = self.get_by_id(video_id)
-        if record is None:
-            raise KeyError(f"Video {video_id} does not exist")
-        return record
+        return _record_from_row(row)
 
     def list_videos(
         self,

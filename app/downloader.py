@@ -197,14 +197,15 @@ def _within_resolution_cap(item: dict[str, Any]) -> bool:
     return width <= 1080 and height <= 1920
 
 
-def _video_score(item: dict[str, Any]) -> tuple[bool, bool, bool, float, float]:
+def _video_score(item: dict[str, Any]) -> tuple[float, float, bool, bool, bool, float]:
     codec = str(item.get("vcodec") or "").lower()
     audio = str(item.get("acodec") or "").lower()
     return (
+        float(item.get("width") or 0) * float(item.get("height") or 0),
+        float(item.get("fps") or 0),
         codec.startswith(("avc1", "h264")),
         item.get("ext") == "mp4",
         audio.startswith(("mp4a", "aac")),
-        float(item.get("width") or 0) * float(item.get("height") or 0),
         float(item.get("tbr") or 0),
     )
 
@@ -220,15 +221,16 @@ def _audio_score(item: dict[str, Any]) -> tuple[bool, bool, float]:
 
 def _merged_score(
     video: dict[str, Any], audio: dict[str, Any]
-) -> tuple[bool, bool, bool, float, float]:
+) -> tuple[float, float, bool, bool, bool, float]:
     video_score = _video_score(video)
     audio_codec = str(audio.get("acodec") or "").lower()
     return (
         video_score[0],
         video_score[1],
-        audio_codec.startswith(("mp4a", "aac")),
+        video_score[2],
         video_score[3],
-        video_score[4],
+        audio_codec.startswith(("mp4a", "aac")),
+        video_score[5],
     )
 
 

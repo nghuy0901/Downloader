@@ -174,15 +174,30 @@ class Library:
                 candidate_source, destination_dir, platform, platform_video_id, collision_number
             )
             if journal is not None:
-                self._write_placement_journal(
-                    journal, record_id, source, moving_source, candidate
-                )
+                try:
+                    self._write_placement_journal(
+                        journal, record_id, source, moving_source, candidate
+                    )
+                except Exception as journal_error:
+                    try:
+                        self._move_without_overwrite(moving_source, source)
+                    except Exception as rollback_error:
+                        raise LibraryMoveRollbackError(
+                            f"Placement journal failed ({journal_error}); pending rollback failed ({rollback_error})"
+                        ) from journal_error
+                    journal.unlink(missing_ok=True)
+                    raise
             try:
                 self._move_without_overwrite(moving_source, candidate)
             except FileExistsError:
                 collision_number += 1
                 continue
             return candidate.relative_to(self.root)
+
+    @staticmethod
+    def finish_placement(job_dir: Path) -> None:
+        """Remove a placement journal after its database handoff is resolved."""
+        (job_dir / "placement.json").unlink(missing_ok=True)
 
     def recover_pending_placements(self, status_for: Callable[[int], str | None]) -> None:
         """Roll back journaled Bank moves whose database transition never committed."""
