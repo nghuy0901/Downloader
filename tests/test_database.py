@@ -1,4 +1,5 @@
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -50,6 +51,32 @@ def test_records_persist_across_database_and_repository_recreation(tmp_path: Pat
     assert found is not None
     assert found.id == stored.id
     assert found.title == "Persistent"
+
+
+def test_concurrent_operations_release_windows_database_handles(tmp_path: Path) -> None:
+    database_path = tmp_path / ".downloader" / "library.db"
+    database = Database(database_path)
+    database.initialize()
+    repositories = [VideoRepository(database), VideoRepository(database)]
+
+    with ThreadPoolExecutor(max_workers=8) as executor:
+        list(
+            executor.map(
+                lambda number: repositories[number % 2].insert(
+                    video(platform_video_id=f"video-{number}")
+                ),
+                range(8),
+            )
+        )
+
+    with database.connection() as connection:
+        assert connection.execute("SELECT COUNT(*) FROM videos").fetchone()[0] == 8
+
+    moved_path = database_path.with_name("library-moved.db")
+    database_path.replace(moved_path)
+    moved_path.replace(database_path)
+    assert not database_path.with_name("library.db-wal").exists()
+    assert VideoRepository(database).list_videos()[1] == 8
 
 
 def test_update_changes_metadata_progress_error_and_file_paths(tmp_path: Path) -> None:

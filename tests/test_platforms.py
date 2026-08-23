@@ -8,13 +8,16 @@ from app.platforms import UnsupportedUrlError, classify_url
     [
         ("https://www.tiktok.com/@creator/video/1234567890?is_copy_url=1", "tiktok", "https://www.tiktok.com/@creator/video/1234567890"),
         ("https://m.tiktok.com/@creator/video/1234567890", "tiktok", "https://m.tiktok.com/@creator/video/1234567890"),
+        ("https://tiktok.com/@creator/video/1234567890", "tiktok", "https://tiktok.com/@creator/video/1234567890"),
         ("https://vm.tiktok.com/ZMabc123/", "tiktok", "https://vm.tiktok.com/ZMabc123"),
         ("https://vt.tiktok.com/ZMabc123", "tiktok", "https://vt.tiktok.com/ZMabc123"),
         ("https://www.tiktok.com/t/ZMabc123?lang=en", "tiktok", "https://www.tiktok.com/t/ZMabc123"),
+        ("https://tiktok.com/t/ZMabc123", "tiktok", "https://tiktok.com/t/ZMabc123"),
         ("https://www.instagram.com/reel/CxYz_12/?igsh=tracking", "instagram", "https://www.instagram.com/reel/CxYz_12"),
         ("https://instagram.com/reels/CxYz_12", "instagram", "https://instagram.com/reels/CxYz_12"),
         ("https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PL123", "youtube", "https://www.youtube.com/watch?v=dQw4w9WgXcQ"),
         ("https://youtube.com/shorts/dQw4w9WgXcQ?feature=share", "youtube", "https://youtube.com/shorts/dQw4w9WgXcQ"),
+        ("https://www.youtube.com/live/dQw4w9WgXcQ", "youtube", "https://www.youtube.com/live/dQw4w9WgXcQ"),
         ("https://youtu.be/dQw4w9WgXcQ?t=42", "youtube", "https://youtu.be/dQw4w9WgXcQ"),
     ],
 )

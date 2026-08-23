@@ -35,7 +35,7 @@ def classify_url(url: str) -> PlatformHint:
         raise UnsupportedUrlError("Enter a supported public video URL")
     path = [part for part in parsed.path.split("/") if part]
     if (
-        host in {"www.tiktok.com", "m.tiktok.com"}
+        host in {"tiktok.com", "www.tiktok.com", "m.tiktok.com"}
         and len(path) == 3
         and path[0].startswith("@")
         and _tiktok_user(path[0][1:])
@@ -44,7 +44,7 @@ def classify_url(url: str) -> PlatformHint:
             return _hint("tiktok", host, f"/@{path[0][1:]}/video/{path[2]}")
     if host in {"vm.tiktok.com", "vt.tiktok.com"} and len(path) == 1 and _code(path[0]):
         return _hint("tiktok", host, f"/{path[0]}")
-    if host == "www.tiktok.com" and len(path) == 2 and path[0] == "t" and _code(path[1]):
+    if host in {"tiktok.com", "www.tiktok.com"} and len(path) == 2 and path[0] == "t" and _code(path[1]):
         return _hint("tiktok", host, f"/t/{path[1]}")
     if host in {"instagram.com", "www.instagram.com"} and len(path) == 2:
         if path[0] in {"reel", "reels"} and _code(path[1]):
@@ -54,8 +54,8 @@ def classify_url(url: str) -> PlatformHint:
             video_ids = parse_qs(parsed.query, keep_blank_values=True).get("v", [])
             if len(video_ids) == 1 and _youtube_id(video_ids[0]):
                 return _hint("youtube", host, f"/watch?v={video_ids[0]}")
-        if len(path) == 2 and path[0] == "shorts" and _youtube_id(path[1]):
-            return _hint("youtube", host, f"/shorts/{path[1]}")
+        if len(path) == 2 and path[0] in {"shorts", "live"} and _youtube_id(path[1]):
+            return _hint("youtube", host, f"/{path[0]}/{path[1]}")
     if host == "youtu.be" and len(path) == 1 and _youtube_id(path[0]):
         return _hint("youtube", host, f"/{path[0]}")
     raise UnsupportedUrlError("Enter a supported public video URL")

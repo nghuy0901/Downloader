@@ -146,23 +146,42 @@ def test_prepare_rejects_metadata_from_a_different_platform_before_creating_a_re
     assert repo.list_videos()[1] == 0
 
 
-def test_prepare_returns_the_unique_insert_winner_when_another_request_wins_the_race(
+def test_concurrent_catalog_inserts_use_the_real_unique_winner(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    repo = repository(tmp_path)
-    original_insert = repo.insert
+    database = Database(tmp_path / ".downloader" / "library.db")
+    database.initialize()
+    repositories = [VideoRepository(database), VideoRepository(database)]
+    barrier = threading.Barrier(2)
 
-    def lose_race(record: VideoRecord) -> VideoRecord:
-        original_insert(record)
-        raise sqlite3.IntegrityError("UNIQUE constraint failed")
+    def synchronize_real_empty_lookup(repo: VideoRepository) -> None:
+        original_get = repo.get_by_platform_video_id
+        observed_absence = False
 
-    monkeypatch.setattr(repo, "insert", lose_race)
+        def wait_after_real_empty_lookup(platform: str, video_id: str) -> VideoRecord | None:
+            nonlocal observed_absence
+            record = original_get(platform, video_id)
+            if record is None and not observed_absence:
+                observed_absence = True
+                barrier.wait(timeout=5)
+            return record
 
-    result = catalog(repo).prepare("https://youtu.be/dQw4w9WgXcQ")
+        monkeypatch.setattr(repo, "get_by_platform_video_id", wait_after_real_empty_lookup)
 
-    assert result.duplicate is True
-    assert result.location == "checking"
-    assert result.record.status == "checking"
+    for repo in repositories:
+        synchronize_real_empty_lookup(repo)
+
+    services = [catalog(repo) for repo in repositories]
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = list(
+            executor.map(lambda service: service.prepare("https://youtu.be/dQw4w9WgXcQ"), services)
+        )
+
+    assert sorted(result.duplicate for result in results) == [False, True]
+    assert VideoRepository(database).list_videos()[1] == 1
+    moved_path = database.path.with_name("library-moved.db")
+    database.path.replace(moved_path)
+    moved_path.replace(database.path)
 
 
 def test_concurrent_failed_retries_return_the_checking_winner_as_a_duplicate(

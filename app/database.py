@@ -1,6 +1,8 @@
 """Small SQLite persistence layer for the local video library."""
 
 import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -51,16 +53,25 @@ class Database:
     def __init__(self, path: Path) -> None:
         self.path = path
 
-    def connect(self) -> sqlite3.Connection:
+    @contextmanager
+    def connection(self) -> Iterator[sqlite3.Connection]:
         connection = sqlite3.connect(self.path, timeout=5.0)
         connection.row_factory = sqlite3.Row
-        connection.execute("PRAGMA busy_timeout = 5000")
-        connection.execute("PRAGMA journal_mode = WAL")
-        return connection
+        try:
+            connection.execute("PRAGMA busy_timeout = 5000")
+            connection.execute("PRAGMA journal_mode = WAL")
+            yield connection
+        except BaseException:
+            connection.rollback()
+            raise
+        else:
+            connection.commit()
+        finally:
+            connection.close()
 
     def initialize(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self.connect() as connection:
+        with self.connection() as connection:
             connection.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS videos (
@@ -130,7 +141,7 @@ class VideoRepository:
         values["updated_at"] = record.updated_at or now
         columns = ", ".join(values)
         placeholders = ", ".join(f":{column}" for column in values)
-        with self.database.connect() as connection:
+        with self.database.connection() as connection:
             cursor = connection.execute(
                 f"INSERT INTO videos ({columns}) VALUES ({placeholders})", values
             )
@@ -140,12 +151,12 @@ class VideoRepository:
     def get_by_id(self, video_id: int | None) -> VideoRecord | None:
         if video_id is None:
             return None
-        with self.database.connect() as connection:
+        with self.database.connection() as connection:
             row = connection.execute("SELECT * FROM videos WHERE id = ?", (video_id,)).fetchone()
         return _record_from_row(row) if row else None
 
     def get_by_platform_video_id(self, platform: str, platform_video_id: str) -> VideoRecord | None:
-        with self.database.connect() as connection:
+        with self.database.connection() as connection:
             row = connection.execute(
                 "SELECT * FROM videos WHERE platform = ? AND platform_video_id = ?",
                 (platform, platform_video_id),
@@ -202,7 +213,7 @@ class VideoRepository:
         if expected_status is not None:
             changes["expected_status"] = expected_status
             where += " AND status = :expected_status"
-        with self.database.connect() as connection:
+        with self.database.connection() as connection:
             cursor = connection.execute(f"UPDATE videos SET {assignments} WHERE {where}", changes)
             if cursor.rowcount != 1:
                 if expected_status is not None:
@@ -237,7 +248,7 @@ class VideoRepository:
             term = f"%{search}%"
             parameters.extend((term, term))
         where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
-        with self.database.connect() as connection:
+        with self.database.connection() as connection:
             total = connection.execute(f"SELECT COUNT(*) FROM videos{where}", parameters).fetchone()[0]
             rows = connection.execute(
                 f"SELECT * FROM videos{where} ORDER BY id DESC LIMIT ? OFFSET ?",
@@ -248,7 +259,7 @@ class VideoRepository:
     def recover_interrupted(self) -> int:
         message = "The previous operation was interrupted when the application stopped. Retry this video."
         placeholders = ", ".join("?" for _ in INTERRUPTED_STATUSES)
-        with self.database.connect() as connection:
+        with self.database.connection() as connection:
             cursor = connection.execute(
                 f"""
                 UPDATE videos
