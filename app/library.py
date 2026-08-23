@@ -199,7 +199,9 @@ class Library:
         """Remove a placement journal after its database handoff is resolved."""
         (job_dir / "placement.json").unlink(missing_ok=True)
 
-    def recover_pending_placements(self, status_for: Callable[[int], str | None]) -> None:
+    def recover_pending_placements(
+        self, state_for: Callable[[int], tuple[str | None, str | None]]
+    ) -> None:
         """Roll back journaled Bank moves whose database transition never committed."""
         temp_dir = self._managed_directory(self.temp_dir, require_real=True)
         bank_dir = self._managed_directory(self.bank_dir, require_real=True)
@@ -218,8 +220,13 @@ class Library:
                 raise LibraryInitializationError(
                     f"Pending placement journal '{journal}' is invalid: {error}"
                 ) from error
-            status = status_for(record_id)
-            if status == "bank" and not pending.exists():
+            status, tracked_value = state_for(record_id)
+            tracked = self.resolve_relative_path(Path(tracked_value)) if tracked_value else None
+            if tracked is not None and tracked.parent != bank_dir:
+                raise LibraryInitializationError(
+                    f"Tracked placement for video {record_id} is outside Bank"
+                )
+            if status == "bank" and tracked == final and not pending.exists():
                 continue
             if pending.exists():
                 if status != "bank" and final is not None and final.exists():

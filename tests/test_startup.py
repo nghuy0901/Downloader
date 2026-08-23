@@ -1,4 +1,5 @@
 from pathlib import Path
+import sqlite3
 
 import pytest
 from fastapi.testclient import TestClient
@@ -261,4 +262,87 @@ def test_startup_removes_stale_pending_file_after_successful_retry(
         final = second_app.state.library.resolve_relative_path(relative)
         assert final.read_bytes() == b"successful retry"
         assert list(second_app.state.library.bank_dir.iterdir()) == [final]
+        assert list(second_app.state.library.temp_dir.iterdir()) == []
+
+
+def test_startup_removes_stale_final_file_after_successful_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = settings_for(tmp_path / "library")
+    first_app = create_app(settings)
+    with TestClient(first_app):
+        repository = first_app.state.repository
+        library = first_app.state.library
+        record = repository.insert(
+            VideoRecord(
+                platform="youtube", platform_video_id="retry-final", source_url="https://example.test",
+                canonical_url="https://example.test", title="Retry Final",
+            )
+        )
+        record = repository.transition(record.id, "downloading")
+        record = repository.transition(record.id, "processing")
+        failed_job = library.temp_dir / "failed-final-job"
+        failed_job.mkdir()
+        failed_source = failed_job / "normalized.mp4"
+        failed_source.write_bytes(b"failed final")
+        stale_relative = library.place_completed(
+            failed_source,
+            library.safe_filename(record.platform, record.platform_video_id, record.title),
+            record.platform,
+            record.platform_video_id,
+            record_id=record.id,
+        )
+
+        original_transition = repository.transition
+
+        def fail_bank_transition(
+            video_id: int | None, target_status: str, **changes: object
+        ) -> VideoRecord:
+            if target_status == "bank":
+                raise sqlite3.OperationalError("simulated database failure")
+            return original_transition(video_id, target_status, **changes)
+
+        monkeypatch.setattr(repository, "transition", fail_bank_transition)
+        with pytest.raises(sqlite3.OperationalError, match="database failure"):
+            repository.transition(record.id, "bank", file_path=str(stale_relative))
+        monkeypatch.setattr(repository, "transition", original_transition)
+
+        original_move = library._move_without_overwrite
+
+        def fail_rollback(_: Path, __: Path) -> None:
+            raise OSError("simulated rollback failure")
+
+        monkeypatch.setattr(library, "_move_without_overwrite", fail_rollback)
+        with pytest.raises(OSError, match="rollback failure"):
+            library.return_completed_to_temp(stale_relative, failed_job / "rolled-back.mp4")
+        monkeypatch.setattr(library, "_move_without_overwrite", original_move)
+        record = repository.transition(record.id, "failed")
+
+        record = repository.transition(record.id, "checking")
+        record = repository.transition(record.id, "downloading")
+        record = repository.transition(record.id, "processing")
+        successful_job = library.temp_dir / "successful-final-job"
+        successful_job.mkdir()
+        successful_source = successful_job / "normalized.mp4"
+        successful_source.write_bytes(b"successful final")
+        tracked_relative = library.place_completed(
+            successful_source,
+            library.safe_filename(record.platform, record.platform_video_id, record.title),
+            record.platform,
+            record.platform_video_id,
+            record_id=record.id,
+        )
+        repository.transition(record.id, "bank", file_path=str(tracked_relative))
+        library.finish_placement(successful_job)
+
+    assert stale_relative != tracked_relative
+    assert len(list(library.bank_dir.iterdir())) == 2
+
+    second_app = create_app(settings)
+    with TestClient(second_app):
+        recovered = second_app.state.repository.get_by_id(record.id)
+        tracked = second_app.state.library.resolve_relative_path(tracked_relative)
+        assert recovered is not None and recovered.file_path == str(tracked_relative)
+        assert tracked.read_bytes() == b"successful final"
+        assert list(second_app.state.library.bank_dir.iterdir()) == [tracked]
         assert list(second_app.state.library.temp_dir.iterdir()) == []

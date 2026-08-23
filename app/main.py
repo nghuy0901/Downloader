@@ -27,7 +27,9 @@ def create_app(
         database.initialize()
         library.recover_pending_placements(
             lambda record_id: (
-                record.status if (record := repository.get_by_id(record_id)) is not None else None
+                (record.status, record.file_path)
+                if (record := repository.get_by_id(record_id)) is not None
+                else (None, None)
             )
         )
         repository.recover_interrupted()
