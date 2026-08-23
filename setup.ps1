@@ -34,6 +34,11 @@ function Get-FreePort {
     throw "Could not find a free port between 20000 and 60000."
 }
 
+function ConvertTo-ComposeDotenvLiteral([string]$Value) {
+    $escapedValue = $Value.Replace("'", "\'")
+    return "'" + $escapedValue + "'"
+}
+
 if (-not $LibraryRoot) {
     $LibraryRoot = Select-LibraryRoot
 }
@@ -64,11 +69,18 @@ if ($AppPort -lt 20000 -or $AppPort -gt 60000) {
 
 $composeRoot = $resolvedRoot -replace '\\', '/'
 $envPath = Join-Path $PSScriptRoot ".env"
-[System.IO.File]::WriteAllText($envPath, "LIBRARY_ROOT=$composeRoot`nAPP_PORT=$AppPort`n", [System.Text.UTF8Encoding]::new($false))
+$libraryRootLiteral = ConvertTo-ComposeDotenvLiteral $composeRoot
+[System.IO.File]::WriteAllText($envPath, "LIBRARY_ROOT=$libraryRootLiteral`nAPP_PORT=$AppPort`n", [System.Text.UTF8Encoding]::new($false))
 
 $url = "http://127.0.0.1:$AppPort"
 if (-not $SkipDocker) {
+    if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
+        throw "Docker Desktop must be installed and available on PATH."
+    }
     docker compose -f (Join-Path $PSScriptRoot "compose.yaml") --project-directory $PSScriptRoot up -d --build
+    if ($LASTEXITCODE -ne 0) {
+        throw "Docker Compose failed with exit code $LASTEXITCODE."
+    }
     $deadline = (Get-Date).AddMinutes(2)
     $healthy = $false
     do {
@@ -84,6 +96,8 @@ if (-not $SkipDocker) {
     } while ((Get-Date) -lt $deadline)
 
     if (-not $healthy) {
+        docker compose -f (Join-Path $PSScriptRoot "compose.yaml") --project-directory $PSScriptRoot ps
+        docker compose -f (Join-Path $PSScriptRoot "compose.yaml") --project-directory $PSScriptRoot logs --tail 50 app
         throw "Service did not become healthy at $url."
     }
 }
