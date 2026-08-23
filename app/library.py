@@ -229,18 +229,15 @@ class Library:
             if status == "bank" and tracked == final and not pending.exists():
                 continue
             if pending.exists():
-                if status != "bank" and final is not None and final.exists():
-                    try:
-                        if pending.samefile(final):
-                            final.unlink()
-                    except OSError:
-                        pass
                 if source.exists():
                     pending.unlink()
                 else:
                     self._move_without_overwrite(pending, source)
-            elif final is not None and final.exists() and not source.exists():
-                self._move_without_overwrite(final, source)
+            if final is not None and final.exists() and (status != "bank" or final != tracked):
+                if source.exists():
+                    final.unlink()
+                else:
+                    self._move_without_overwrite(final, source)
 
     def return_completed_to_temp(self, source_relative_path: Path, destination: Path) -> None:
         """Roll an uncommitted Bank placement back into its managed job directory."""

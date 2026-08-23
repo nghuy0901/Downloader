@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 
 from app.config import Settings
 from app.database import VideoRecord
-from app.library import Library, LibraryInitializationError
+from app.library import Library, LibraryInitializationError, LibraryMoveRollbackError
 from app.main import create_app
 
 
@@ -344,5 +344,77 @@ def test_startup_removes_stale_final_file_after_successful_retry(
         tracked = second_app.state.library.resolve_relative_path(tracked_relative)
         assert recovered is not None and recovered.file_path == str(tracked_relative)
         assert tracked.read_bytes() == b"successful final"
+        assert list(second_app.state.library.bank_dir.iterdir()) == [tracked]
+        assert list(second_app.state.library.temp_dir.iterdir()) == []
+
+
+def test_startup_removes_stale_pending_and_final_hardlinks_after_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = settings_for(tmp_path / "library")
+    first_app = create_app(settings)
+    with TestClient(first_app):
+        repository = first_app.state.repository
+        library = first_app.state.library
+        record = repository.insert(
+            VideoRecord(
+                platform="youtube", platform_video_id="retry-links", source_url="https://example.test",
+                canonical_url="https://example.test", title="Retry Links",
+            )
+        )
+        record = repository.transition(record.id, "downloading")
+        record = repository.transition(record.id, "processing")
+        failed_job = library.temp_dir / "failed-links-job"
+        failed_job.mkdir()
+        failed_source = failed_job / "normalized.mp4"
+        failed_source.write_bytes(b"failed links")
+        filename = library.safe_filename(record.platform, record.platform_video_id, record.title)
+        stale_final = library.bank_dir / filename
+        original_unlink = Path.unlink
+
+        def fail_hardlink_cleanup(path: Path, *args: object, **kwargs: object) -> None:
+            if path.name.startswith(".pending-") or path == stale_final:
+                raise OSError("simulated hardlink cleanup failure")
+            original_unlink(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "unlink", fail_hardlink_cleanup)
+        with pytest.raises(LibraryMoveRollbackError, match="rollback failed"):
+            library.place_completed(
+                failed_source,
+                filename,
+                record.platform,
+                record.platform_video_id,
+                record_id=record.id,
+            )
+        monkeypatch.setattr(Path, "unlink", original_unlink)
+        pending = next(library.bank_dir.glob(".pending-*"))
+        assert pending.samefile(stale_final)
+        record = repository.transition(record.id, "failed")
+
+        record = repository.transition(record.id, "checking")
+        record = repository.transition(record.id, "downloading")
+        record = repository.transition(record.id, "processing")
+        successful_job = library.temp_dir / "successful-links-job"
+        successful_job.mkdir()
+        successful_source = successful_job / "normalized.mp4"
+        successful_source.write_bytes(b"successful links")
+        tracked_relative = library.place_completed(
+            successful_source,
+            filename,
+            record.platform,
+            record.platform_video_id,
+            record_id=record.id,
+        )
+        repository.transition(record.id, "bank", file_path=str(tracked_relative))
+        library.finish_placement(successful_job)
+
+    assert len(list(library.bank_dir.iterdir())) == 3
+
+    second_app = create_app(settings)
+    with TestClient(second_app):
+        recovered = second_app.state.repository.get_by_id(record.id)
+        tracked = second_app.state.library.resolve_relative_path(tracked_relative)
+        assert recovered is not None and recovered.file_path == str(tracked_relative)
+        assert tracked.read_bytes() == b"successful links"
         assert list(second_app.state.library.bank_dir.iterdir()) == [tracked]
         assert list(second_app.state.library.temp_dir.iterdir()) == []
