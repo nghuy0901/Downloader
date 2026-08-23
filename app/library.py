@@ -95,24 +95,37 @@ class Library:
         if not source.is_file():
             raise ManagedFileMissingError(f"Managed file does not exist: {source}")
 
-        destination = destination_dir / source.name
-        collision_stem = (
-            f"{source.stem}_{self._sanitize_component(platform)}_"
-            f"{self._sanitize_component(platform_video_id)}"
-        )
-        suffix = 1
+        collision_number = 0
         while True:
-            if suffix == 1:
-                candidate = destination
-            else:
-                number_suffix = "" if suffix == 2 else f"_{suffix - 1}"
-                candidate = destination_dir / f"{collision_stem}{number_suffix}{source.suffix}"
+            candidate = self._collision_candidate(
+                source, destination_dir, platform, platform_video_id, collision_number
+            )
             try:
                 self._move_without_overwrite(source, candidate)
             except FileExistsError:
-                suffix += 1
+                collision_number += 1
                 continue
             return candidate
+
+    def _collision_candidate(
+        self,
+        source: Path,
+        destination_dir: Path,
+        platform: str,
+        platform_video_id: str,
+        collision_number: int,
+    ) -> Path:
+        if collision_number == 0:
+            return destination_dir / source.name
+        suffix = f"_{self._sanitize_component(platform)}_{self._sanitize_component(platform_video_id)}"
+        if collision_number > 1:
+            suffix += f"_{collision_number}"
+        extension = source.suffix
+        suffix_limit = self.max_filename_length - len(extension.encode("utf-8"))
+        suffix = self._truncate_utf8(suffix, suffix_limit)
+        stem_limit = suffix_limit - len(suffix.encode("utf-8"))
+        stem = self._truncate_utf8(source.stem, stem_limit)
+        return destination_dir / f"{stem}{suffix}{extension}"
 
     def _move_without_overwrite(self, source: Path, destination: Path) -> None:
         try:

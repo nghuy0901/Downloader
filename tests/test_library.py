@@ -71,6 +71,27 @@ def test_move_between_never_overwrites_a_collision(tmp_path: Path) -> None:
     assert "youtube_abc123" in destination.name
 
 
+def test_move_between_bounds_long_multibyte_collision_names_and_numeric_suffixes(tmp_path: Path) -> None:
+    library = Library(tmp_path)
+    library.ensure_structure()
+    stem = "你" * 78 + "aa"  # 236 UTF-8 bytes; with .mp4 this is exactly 240 bytes.
+    source = library.bank_dir / f"{stem}.mp4"
+    source.write_bytes(b"new")
+    existing = library.used_dir / source.name
+    existing.write_bytes(b"existing")
+    first_collision = library.used_dir / f"{'\u4f60' * 73}_youtube_abc123.mp4"
+    first_collision.write_bytes(b"first collision")
+
+    destination = library.move_between(Path("Bank") / source.name, "used", "youtube", "abc123")
+
+    assert not source.exists()
+    assert len(destination.name.encode("utf-8")) <= 240
+    assert destination.name.endswith("_youtube_abc123_2.mp4")
+    assert destination.read_bytes() == b"new"
+    assert existing.read_bytes() == b"existing"
+    assert first_collision.read_bytes() == b"first collision"
+
+
 def test_move_between_copies_exclusively_when_hard_links_are_unsupported(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
