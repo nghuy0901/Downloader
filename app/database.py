@@ -184,6 +184,7 @@ class VideoRepository:
                 progress_percent=None,
                 error_code=None,
                 error_message=None,
+                file_size=None,
                 file_path=None,
                 thumbnail_path=None,
                 downloaded_at=None,

@@ -185,6 +185,7 @@ def test_retry_transition_clears_failed_download_state(tmp_path: Path) -> None:
             error_message="Connection dropped",
             file_path="Bank/video.mp4",
             thumbnail_path=".downloader/thumbnails/video.jpg",
+            file_size=1234,
             downloaded_at="2026-01-01T00:00:00+00:00",
             used_at="2026-01-02T00:00:00+00:00",
         )
@@ -198,6 +199,7 @@ def test_retry_transition_clears_failed_download_state(tmp_path: Path) -> None:
     assert retried.error_message is None
     assert retried.file_path is None
     assert retried.thumbnail_path is None
+    assert retried.file_size is None
     assert retried.downloaded_at is None
     assert retried.used_at is None
 

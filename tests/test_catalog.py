@@ -1,0 +1,171 @@
+import sqlite3
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from app.catalog import VideoCatalog
+from app.database import Database, VideoRecord, VideoRepository
+from app.downloader import MediaMetadata, MetadataExtractionError
+
+
+def repository(tmp_path: Path) -> VideoRepository:
+    database = Database(tmp_path / ".downloader" / "library.db")
+    database.initialize()
+    return VideoRepository(database)
+
+
+def metadata(url: str) -> MediaMetadata:
+    return MediaMetadata(
+        platform="youtube",
+        video_id="dQw4w9WgXcQ",
+        source_url=url,
+        canonical_url="https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        title="Fresh title",
+        uploader="Fresh uploader",
+        duration_seconds=212.0,
+        width=1920,
+        height=1080,
+        thumbnail_url="https://cdn.example/thumbnail.jpg",
+    )
+
+
+def catalog(repo: VideoRepository) -> VideoCatalog:
+    return VideoCatalog(repo, metadata_extractor=metadata)
+
+
+def stored_record(status: str = "checking") -> VideoRecord:
+    return VideoRecord(
+        platform="youtube",
+        platform_video_id="dQw4w9WgXcQ",
+        source_url="https://youtu.be/dQw4w9WgXcQ",
+        canonical_url="https://youtu.be/dQw4w9WgXcQ",
+        title="Old title",
+        status=status,
+        uploader="Old uploader",
+    )
+
+
+def test_prepare_inserts_a_checking_record_from_metadata(tmp_path: Path) -> None:
+    repo = repository(tmp_path)
+
+    result = catalog(repo).prepare("https://youtu.be/dQw4w9WgXcQ?feature=share")
+
+    assert result.duplicate is False
+    assert result.location == "new"
+    assert result.record.status == "checking"
+    assert result.record.title == "Fresh title"
+    assert result.record.duration_seconds == 212.0
+    assert result.metadata.video_id == result.record.platform_video_id
+
+
+@pytest.mark.parametrize("status", ["checking", "downloading", "processing", "bank", "used", "missing"])
+def test_prepare_returns_existing_blocking_status_without_mutating_it(
+    tmp_path: Path, status: str
+) -> None:
+    repo = repository(tmp_path)
+    existing = repo.insert(stored_record(status))
+
+    result = catalog(repo).prepare("https://youtu.be/dQw4w9WgXcQ")
+
+    assert result.duplicate is True
+    assert result.location == status
+    assert result.record == existing
+    assert repo.get_by_id(existing.id) == existing
+
+
+def test_prepare_retries_failed_record_with_fresh_metadata_and_cleared_retry_fields(tmp_path: Path) -> None:
+    repo = repository(tmp_path)
+    failed = repo.insert(
+        replace(
+            stored_record("failed"),
+            progress_percent=40.0,
+            error_code="network_error",
+            error_message="Old failure",
+            file_path="Bank/old.mp4",
+            thumbnail_path=".downloader/thumbnails/old.jpg",
+            file_size=1234,
+        )
+    )
+
+    result = catalog(repo).prepare("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+
+    assert result.duplicate is False
+    assert result.location == "retry"
+    assert result.record.id == failed.id
+    assert result.record.status == "checking"
+    assert result.record.title == "Fresh title"
+    assert result.record.uploader == "Fresh uploader"
+    assert result.record.file_path is None
+    assert result.record.thumbnail_path is None
+    assert result.record.file_size is None
+    assert result.record.error_code is None
+    assert result.record.error_message is None
+    assert result.record.progress_percent is None
+
+
+def test_url_variants_with_one_extracted_id_reuse_the_same_record(tmp_path: Path) -> None:
+    repo = repository(tmp_path)
+    service = catalog(repo)
+
+    first = service.prepare("https://www.youtube.com/shorts/dQw4w9WgXcQ")
+    second = service.prepare("https://youtu.be/dQw4w9WgXcQ")
+
+    assert first.duplicate is False
+    assert second.duplicate is True
+    assert second.record.id == first.record.id
+
+
+def test_prepare_does_not_create_a_record_when_metadata_extraction_fails(tmp_path: Path) -> None:
+    repo = repository(tmp_path)
+
+    def broken(_: str) -> MediaMetadata:
+        raise MetadataExtractionError("Video is unavailable")
+
+    with pytest.raises(MetadataExtractionError, match="unavailable"):
+        VideoCatalog(repo, metadata_extractor=broken).prepare("https://youtu.be/dQw4w9WgXcQ")
+
+    assert repo.list_videos()[1] == 0
+
+
+def test_prepare_returns_the_unique_insert_winner_when_another_request_wins_the_race(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = repository(tmp_path)
+    original_insert = repo.insert
+
+    def lose_race(record: VideoRecord) -> VideoRecord:
+        original_insert(record)
+        raise sqlite3.IntegrityError("UNIQUE constraint failed")
+
+    monkeypatch.setattr(repo, "insert", lose_race)
+
+    result = catalog(repo).prepare("https://youtu.be/dQw4w9WgXcQ")
+
+    assert result.duplicate is True
+    assert result.location == "checking"
+    assert result.record.status == "checking"
+
+
+def test_concurrent_failed_retries_return_the_checking_winner_as_a_duplicate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = repository(tmp_path)
+    repo.insert(stored_record("failed"))
+    original_transition = repo.transition
+    barrier = threading.Barrier(2)
+
+    def synchronized_transition(*args: object, **kwargs: object) -> VideoRecord:
+        barrier.wait(timeout=5)
+        return original_transition(*args, **kwargs)
+
+    monkeypatch.setattr(repo, "transition", synchronized_transition)
+    service = catalog(repo)
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = list(executor.map(lambda _: service.prepare("https://youtu.be/dQw4w9WgXcQ"), range(2)))
+
+    assert sorted(result.duplicate for result in results) == [False, True]
+    assert {result.record.status for result in results} == {"checking"}
