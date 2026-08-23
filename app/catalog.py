@@ -5,7 +5,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from app.database import VideoRecord, VideoRepository
-from app.downloader import MediaMetadata, extract_metadata
+from app.downloader import MediaMetadata, MetadataExtractionError, extract_metadata
 from app.platforms import classify_url
 
 
@@ -32,6 +32,8 @@ class VideoCatalog:
     def prepare(self, url: str) -> PreparationResult:
         hint = classify_url(url)
         metadata = self.metadata_extractor(hint.normalized_url)
+        if metadata.platform != hint.platform:
+            raise MetadataExtractionError("The link resolved to a different platform")
         existing = self.repository.get_by_platform_video_id(metadata.platform, metadata.video_id)
         if existing is not None:
             return self._existing(existing, metadata)

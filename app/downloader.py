@@ -3,15 +3,7 @@
 from dataclasses import dataclass
 from typing import Any
 
-try:
-    import yt_dlp
-except ModuleNotFoundError:  # Allows the metadata boundary to be unit tested without the runtime extra.
-    class _MissingYtDlp:
-        class YoutubeDL:
-            def __init__(self, *_: object, **__: object) -> None:
-                raise ModuleNotFoundError("yt-dlp is required to extract video metadata")
-
-    yt_dlp = _MissingYtDlp()  # type: ignore[assignment]
+import yt_dlp
 
 
 class MetadataExtractionError(RuntimeError):

@@ -130,6 +130,22 @@ def test_prepare_does_not_create_a_record_when_metadata_extraction_fails(tmp_pat
     assert repo.list_videos()[1] == 0
 
 
+def test_prepare_rejects_metadata_from_a_different_platform_before_creating_a_record(
+    tmp_path: Path,
+) -> None:
+    repo = repository(tmp_path)
+
+    def wrong_platform(url: str) -> MediaMetadata:
+        return replace(metadata(url), platform="tiktok", video_id="1234567890")
+
+    with pytest.raises(MetadataExtractionError, match="different platform"):
+        VideoCatalog(repo, metadata_extractor=wrong_platform).prepare(
+            "https://youtu.be/dQw4w9WgXcQ"
+        )
+
+    assert repo.list_videos()[1] == 0
+
+
 def test_prepare_returns_the_unique_insert_winner_when_another_request_wins_the_race(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
