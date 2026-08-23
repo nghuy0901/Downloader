@@ -1,6 +1,6 @@
 # Local Video Downloader - Implementation Plan
 
-> Trạng thái: Đang triển khai. Phase 0 đã hoàn tất và được review; Phase 1 đang thực hiện.
+> Trạng thái: Đang triển khai. Phase 0-1 đã hoàn tất và được review; Phase 2 đang thực hiện.
 >
 > Cập nhật lần cuối: 2026-08-23
 
@@ -242,19 +242,19 @@ nội bộ và phải nằm trong `/library`.
 - [ ] Nhận diện Instagram Reel và từ chối profile/carousel/album.
 - [ ] Nhận diện YouTube watch, `youtu.be`, Shorts và từ chối playlist/channel.
 - [ ] Chuẩn hóa unique key và phát hiện các biến thể URL trùng nhau.
-- [ ] Filename sanitation, path containment và xử lý tên Unicode/dài.
-- [ ] State transition hợp lệ và startup recovery.
-- [ ] Quy tắc retry cho `failed`, chặn cho `bank/used/missing`.
+- [x] Filename sanitation, path containment và xử lý tên Unicode/dài.
+- [x] State transition hợp lệ và startup recovery.
+- [x] Quy tắc retry cho `failed`, chặn cho `bank/used/missing`.
 
 ### Integration tests
 
-- [ ] Khởi tạo database và migration trên thư mục tạm.
+- [x] Khởi tạo database và migration trên thư mục tạm.
 - [ ] Metadata extraction được stub trả về dữ liệu của ba nền tảng.
 - [ ] Download/FFmpeg được stub để kiểm tra `tmp -> Bank`.
 - [ ] Move đơn và move batch `Bank <-> Used`.
 - [ ] Batch partial failure không rollback item đã thành công.
 - [ ] Xóa file thủ công chuyển record thành `missing` và vẫn chặn duplicate.
-- [ ] Restart ứng dụng giữ SQLite và thư viện.
+- [x] Restart ứng dụng giữ SQLite và thư viện.
 - [ ] Video streaming trả HTTP Range đúng.
 
 ### API/UI tests
@@ -272,8 +272,8 @@ nội bộ và phải nằm trong `/library`.
 - [ ] Port ngẫu nhiên được chọn từ port đang trống và được giữ cố định.
 - [ ] Docker image build thành công.
 - [ ] Health check chuyển sang healthy.
-- [ ] Container tạo đúng cấu trúc folder.
-- [ ] Restart/recreate container không mất lịch sử.
+- [x] Container tạo đúng cấu trúc folder.
+- [x] Restart/recreate container không mất lịch sử.
 - [ ] Port chỉ bind `127.0.0.1`.
 - [ ] `restart: unless-stopped` hoạt động sau Docker Desktop restart.
 
@@ -301,11 +301,11 @@ nền tảng. Trước khi nghiệm thu sẽ chạy thủ công:
 
 ### Phase 1 - Thư viện và database
 
-- [ ] Tạo/validate `Bank`, `Used`, `.downloader/thumbnails` và `.downloader/tmp`.
-- [ ] Tạo SQLite schema và repository cho `videos`.
-- [ ] Implement state transitions và startup recovery.
-- [ ] Implement filename/path safety.
-- [ ] Viết unit và integration tests cho phase.
+- [x] Tạo/validate `Bank`, `Used`, `.downloader/thumbnails` và `.downloader/tmp`.
+- [x] Tạo SQLite schema và repository cho `videos`.
+- [x] Implement state transitions và startup recovery.
+- [x] Implement filename/path safety.
+- [x] Viết unit và integration tests cho phase.
 
 ### Phase 2 - URL, metadata và duplicate
 
