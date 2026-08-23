@@ -1,8 +1,8 @@
 # Local Video Downloader - Implementation Plan
 
-> Trạng thái: Đang triển khai. Phase 0-2 đã hoàn tất và được review; Phase 3 đang thực hiện.
+> Trạng thái: Đang triển khai. Phase 0-3 đã hoàn tất và được review; Phase 4 đang thực hiện.
 >
-> Cập nhật lần cuối: 2026-08-23
+> Cập nhật lần cuối: 2026-08-24
 
 ## 1. Mục tiêu
 
@@ -317,11 +317,11 @@ nền tảng. Trước khi nghiệm thu sẽ chạy thủ công:
 
 ### Phase 3 - Download pipeline
 
-- [ ] Implement single-download lock và progress hook.
-- [ ] Chọn format tối đa 1080p, ưu tiên H.264/AAC MP4.
-- [ ] Implement FFmpeg merge/remux/transcode và cleanup temp.
-- [ ] Implement error mapping, retry và crash recovery.
-- [ ] Viết unit/integration tests với downloader và FFmpeg stub.
+- [x] Implement single-download lock và progress hook.
+- [x] Chọn format tối đa 1080p, ưu tiên H.264/AAC MP4.
+- [x] Implement FFmpeg merge/remux/transcode và cleanup temp.
+- [x] Implement error mapping, retry và crash recovery.
+- [x] Viết unit/integration tests với downloader và FFmpeg stub.
 
 ### Phase 4 - Quản lý Bank/Used
 
