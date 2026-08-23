@@ -193,3 +193,72 @@ def test_startup_keeps_a_journaled_bank_move_after_database_commit(tmp_path: Pat
         assert list(second_app.state.library.temp_dir.iterdir()) == []
 
     assert committed is not None and committed.status == "bank"
+
+
+def test_startup_removes_stale_pending_file_after_successful_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = settings_for(tmp_path / "library")
+    first_app = create_app(settings)
+    with TestClient(first_app):
+        repository = first_app.state.repository
+        library = first_app.state.library
+        record = repository.insert(
+            VideoRecord(
+                platform="youtube", platform_video_id="retried", source_url="https://example.test",
+                canonical_url="https://example.test", title="Retried",
+            )
+        )
+        record = repository.transition(record.id, "downloading")
+        record = repository.transition(record.id, "processing")
+        failed_job = library.temp_dir / "failed-job"
+        failed_job.mkdir()
+        failed_source = failed_job / "normalized.mp4"
+        failed_source.write_bytes(b"failed placement")
+        original_move = library._move_without_overwrite
+        moves = 0
+
+        def fail_final_move(source: Path, destination: Path) -> None:
+            nonlocal moves
+            moves += 1
+            if moves == 2:
+                raise OSError("simulated pending-to-final failure")
+            original_move(source, destination)
+
+        monkeypatch.setattr(library, "_move_without_overwrite", fail_final_move)
+        with pytest.raises(OSError, match="pending-to-final"):
+            library.place_completed(
+                failed_source,
+                library.safe_filename(record.platform, record.platform_video_id, record.title),
+                record.platform,
+                record.platform_video_id,
+                record_id=record.id,
+            )
+        monkeypatch.setattr(library, "_move_without_overwrite", original_move)
+        record = repository.transition(record.id, "failed")
+
+        record = repository.transition(record.id, "checking")
+        record = repository.transition(record.id, "downloading")
+        record = repository.transition(record.id, "processing")
+        successful_job = library.temp_dir / "successful-job"
+        successful_job.mkdir()
+        successful_source = successful_job / "normalized.mp4"
+        successful_source.write_bytes(b"successful retry")
+        relative = library.place_completed(
+            successful_source,
+            library.safe_filename(record.platform, record.platform_video_id, record.title),
+            record.platform,
+            record.platform_video_id,
+            record_id=record.id,
+        )
+        repository.transition(record.id, "bank", file_path=str(relative))
+        library.finish_placement(successful_job)
+
+    assert len(list(library.bank_dir.iterdir())) == 2
+
+    second_app = create_app(settings)
+    with TestClient(second_app):
+        final = second_app.state.library.resolve_relative_path(relative)
+        assert final.read_bytes() == b"successful retry"
+        assert list(second_app.state.library.bank_dir.iterdir()) == [final]
+        assert list(second_app.state.library.temp_dir.iterdir()) == []

@@ -218,10 +218,11 @@ class Library:
                 raise LibraryInitializationError(
                     f"Pending placement journal '{journal}' is invalid: {error}"
                 ) from error
-            if status_for(record_id) == "bank":
+            status = status_for(record_id)
+            if status == "bank" and not pending.exists():
                 continue
             if pending.exists():
-                if final is not None and final.exists():
+                if status != "bank" and final is not None and final.exists():
                     try:
                         if pending.samefile(final):
                             final.unlink()
