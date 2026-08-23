@@ -9,7 +9,7 @@ services:
         protocol: tcp
     environment:
       LIBRARY_ROOT: /library
-      APP_PORT: 8000
+      APP_PORT: ${APP_PORT}
     volumes:
       - type: bind
         source: ${LIBRARY_ROOT}
