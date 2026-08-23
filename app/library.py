@@ -117,15 +117,15 @@ class Library:
     ) -> Path:
         if collision_number == 0:
             return destination_dir / source.name
-        suffix = f"_{self._sanitize_component(platform)}_{self._sanitize_component(platform_video_id)}"
-        if collision_number > 1:
-            suffix += f"_{collision_number}"
         extension = source.suffix
-        suffix_limit = self.max_filename_length - len(extension.encode("utf-8"))
-        suffix = self._truncate_utf8(suffix, suffix_limit)
-        stem_limit = suffix_limit - len(suffix.encode("utf-8"))
+        numeric_suffix = "" if collision_number == 1 else f"_{collision_number}"
+        content_limit = self.max_filename_length - len(extension.encode("utf-8"))
+        identity_limit = content_limit - len(numeric_suffix.encode("utf-8"))
+        identity = f"_{self._sanitize_component(platform)}_{self._sanitize_component(platform_video_id)}"
+        identity = self._truncate_utf8(identity, identity_limit)
+        stem_limit = identity_limit - len(identity.encode("utf-8"))
         stem = self._truncate_utf8(source.stem, stem_limit)
-        return destination_dir / f"{stem}{suffix}{extension}"
+        return destination_dir / f"{stem}{identity}{numeric_suffix}{extension}"
 
     def _move_without_overwrite(self, source: Path, destination: Path) -> None:
         try:

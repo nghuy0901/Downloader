@@ -1,5 +1,7 @@
 import errno
 from pathlib import Path
+import subprocess
+import sys
 
 import pytest
 
@@ -90,6 +92,44 @@ def test_move_between_bounds_long_multibyte_collision_names_and_numeric_suffixes
     assert destination.read_bytes() == b"new"
     assert existing.read_bytes() == b"existing"
     assert first_collision.read_bytes() == b"first collision"
+
+
+def test_move_between_keeps_numeric_discriminators_for_long_multibyte_identities(tmp_path: Path) -> None:
+    library = Library(tmp_path)
+    library.ensure_structure()
+    platform = "平台" * 100
+    platform_video_id = "视频" * 100
+    source = library.bank_dir / "clip.mp4"
+    source.write_bytes(b"new")
+    existing = library.used_dir / source.name
+    existing.write_bytes(b"existing")
+    first_collision = library._collision_candidate(
+        source, library.used_dir, platform, platform_video_id, 1
+    )
+    first_collision.write_bytes(b"first collision")
+    second_collision = library._collision_candidate(
+        source, library.used_dir, platform, platform_video_id, 2
+    )
+    second_collision.write_bytes(b"second collision")
+    result_path = tmp_path / "result.txt"
+    script = f"""
+from pathlib import Path
+from app.library import Library
+
+library = Library(Path({str(tmp_path)!r}))
+destination = library.move_between(Path('Bank/clip.mp4'), 'used', {platform!r}, {platform_video_id!r})
+Path({str(result_path)!r}).write_text(destination.name, encoding='utf-8')
+"""
+
+    subprocess.run([sys.executable, "-c", script], check=True, timeout=3)
+
+    destination = library.used_dir / result_path.read_text(encoding="utf-8")
+    assert destination.name.endswith("_3.mp4")
+    assert len(destination.name.encode("utf-8")) <= 240
+    assert destination.read_bytes() == b"new"
+    assert existing.read_bytes() == b"existing"
+    assert first_collision.read_bytes() == b"first collision"
+    assert second_collision.read_bytes() == b"second collision"
 
 
 def test_move_between_copies_exclusively_when_hard_links_are_unsupported(
