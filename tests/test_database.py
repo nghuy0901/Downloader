@@ -1,0 +1,129 @@
+import sqlite3
+from pathlib import Path
+
+import pytest
+
+from app.database import Database, VideoRecord, VideoRepository
+
+
+def video(**changes: object) -> VideoRecord:
+    values: dict[str, object] = {
+        "platform": "youtube",
+        "platform_video_id": "video-1",
+        "source_url": "https://youtube.example/watch?v=video-1",
+        "canonical_url": "https://youtube.example/watch?v=video-1",
+        "title": "First video",
+        "status": "checking",
+    }
+    values.update(changes)
+    return VideoRecord(**values)  # type: ignore[arg-type]
+
+
+def repository(tmp_path: Path) -> VideoRepository:
+    database = Database(tmp_path / ".downloader" / "library.db")
+    database.initialize()
+    return VideoRepository(database)
+
+
+def test_initialize_creates_the_videos_schema_and_unique_platform_video_key(tmp_path: Path) -> None:
+    repo = repository(tmp_path)
+    stored = repo.insert(video())
+
+    connection = sqlite3.connect(tmp_path / ".downloader" / "library.db")
+    columns = {row[1] for row in connection.execute("PRAGMA table_info(videos)")}
+    connection.close()
+
+    assert stored.id is not None
+    assert {"id", "platform", "platform_video_id", "status", "updated_at"} <= columns
+    with pytest.raises(sqlite3.IntegrityError):
+        repo.insert(video(title="Duplicate"))
+
+
+def test_records_persist_across_database_and_repository_recreation(tmp_path: Path) -> None:
+    repo = repository(tmp_path)
+    stored = repo.insert(video(title="Persistent"))
+
+    recreated_database = Database(tmp_path / ".downloader" / "library.db")
+    recreated_database.initialize()
+    found = VideoRepository(recreated_database).get_by_platform_video_id("youtube", "video-1")
+
+    assert found is not None
+    assert found.id == stored.id
+    assert found.title == "Persistent"
+
+
+def test_update_changes_metadata_status_progress_error_and_file_paths(tmp_path: Path) -> None:
+    repo = repository(tmp_path)
+    stored = repo.insert(video())
+
+    updated = repo.update(
+        stored.id,
+        title="Updated title",
+        uploader="Uploader",
+        status="failed",
+        progress_percent=42.5,
+        error_code="network_error",
+        error_message="Connection dropped",
+        file_path="Bank/video.mp4",
+        thumbnail_path=".downloader/thumbnails/video.jpg",
+    )
+
+    assert updated.title == "Updated title"
+    assert updated.uploader == "Uploader"
+    assert updated.status == "failed"
+    assert updated.progress_percent == 42.5
+    assert updated.error_code == "network_error"
+    assert updated.error_message == "Connection dropped"
+    assert updated.file_path == "Bank/video.mp4"
+    assert updated.thumbnail_path == ".downloader/thumbnails/video.jpg"
+
+
+def test_list_filters_searches_and_paginates_with_a_total_count(tmp_path: Path) -> None:
+    repo = repository(tmp_path)
+    repo.insert(video(platform_video_id="1", title="Ocean walk", uploader="Alice", status="bank"))
+    repo.insert(video(platform_video_id="2", title="City lights", uploader="Bob", status="used"))
+    repo.insert(video(platform="tiktok", platform_video_id="3", title="Ocean waves", uploader="Cara", status="bank"))
+
+    records, total = repo.list_videos(status="bank", search="ocean", page=1, page_size=1)
+    second_page, _ = repo.list_videos(status="bank", search="ocean", page=2, page_size=1)
+    tiktok_records, tiktok_total = repo.list_videos(platform="tiktok", page=1, page_size=10)
+
+    assert total == 2
+    assert len(records) == 1
+    assert len(second_page) == 1
+    assert records[0].id != second_page[0].id
+    assert tiktok_total == 1
+    assert tiktok_records[0].platform_video_id == "3"
+
+
+def test_recover_interrupted_records_marks_only_incomplete_work_as_failed(tmp_path: Path) -> None:
+    repo = repository(tmp_path)
+    interrupted = [
+        repo.insert(video(platform_video_id="checking", status="checking")),
+        repo.insert(video(platform_video_id="downloading", status="downloading")),
+        repo.insert(video(platform_video_id="processing", status="processing")),
+    ]
+    preserved = [
+        repo.insert(video(platform_video_id="bank", status="bank")),
+        repo.insert(video(platform_video_id="used", status="used")),
+        repo.insert(video(platform_video_id="missing", status="missing")),
+    ]
+
+    assert repo.recover_interrupted() == 3
+    for record in interrupted:
+        recovered = repo.get_by_id(record.id)
+        assert recovered is not None
+        assert recovered.status == "failed"
+        assert "interrupted" in (recovered.error_message or "").lower()
+    for record in preserved:
+        assert repo.get_by_id(record.id).status == record.status  # type: ignore[union-attr]
+
+
+def test_failed_records_are_retryable_but_successful_or_missing_records_block_duplicates(tmp_path: Path) -> None:
+    repo = repository(tmp_path)
+    failed = repo.insert(video(status="failed"))
+
+    assert repo.is_retryable(failed)
+    for status in ("bank", "used", "missing"):
+        record = repo.insert(video(platform_video_id=status, status=status))
+        assert repo.blocks_duplicate(record)

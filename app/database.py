@@ -1,0 +1,254 @@
+"""Small SQLite persistence layer for the local video library."""
+
+import sqlite3
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+
+INTERRUPTED_STATUSES = ("checking", "downloading", "processing")
+DUPLICATE_BLOCKING_STATUSES = frozenset({"bank", "used", "missing"})
+
+
+@dataclass(frozen=True, slots=True)
+class VideoRecord:
+    platform: str
+    platform_video_id: str
+    source_url: str
+    canonical_url: str
+    title: str
+    status: str = "checking"
+    id: int | None = None
+    uploader: str | None = None
+    duration_seconds: float | None = None
+    width: int | None = None
+    height: int | None = None
+    file_size: int | None = None
+    thumbnail_path: str | None = None
+    file_path: str | None = None
+    progress_percent: float | None = None
+    error_code: str | None = None
+    error_message: str | None = None
+    created_at: str | None = None
+    updated_at: str | None = None
+    downloaded_at: str | None = None
+    used_at: str | None = None
+
+
+class Database:
+    """Creates short-lived, thread-safe SQLite connections for one library."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+
+    def connect(self) -> sqlite3.Connection:
+        connection = sqlite3.connect(self.path, timeout=5.0)
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA busy_timeout = 5000")
+        connection.execute("PRAGMA journal_mode = WAL")
+        return connection
+
+    def initialize(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self.connect() as connection:
+            connection.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS videos (
+                    id INTEGER PRIMARY KEY,
+                    platform TEXT NOT NULL,
+                    platform_video_id TEXT NOT NULL,
+                    source_url TEXT NOT NULL,
+                    canonical_url TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    uploader TEXT,
+                    duration_seconds REAL,
+                    width INTEGER,
+                    height INTEGER,
+                    file_size INTEGER,
+                    thumbnail_path TEXT,
+                    file_path TEXT,
+                    status TEXT NOT NULL CHECK (status IN (
+                        'checking', 'downloading', 'processing', 'bank', 'used', 'missing', 'failed'
+                    )),
+                    progress_percent REAL,
+                    error_code TEXT,
+                    error_message TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    downloaded_at TEXT,
+                    used_at TEXT,
+                    UNIQUE(platform, platform_video_id)
+                );
+                CREATE INDEX IF NOT EXISTS idx_videos_status_updated_at
+                    ON videos(status, updated_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_videos_platform_updated_at
+                    ON videos(platform, updated_at DESC);
+                """
+            )
+
+
+class VideoRepository:
+    """Video CRUD operations; every call owns and closes its SQLite connection."""
+
+    _updatable_fields = frozenset(
+        {
+            "source_url",
+            "canonical_url",
+            "title",
+            "uploader",
+            "duration_seconds",
+            "width",
+            "height",
+            "file_size",
+            "thumbnail_path",
+            "file_path",
+            "status",
+            "progress_percent",
+            "error_code",
+            "error_message",
+            "downloaded_at",
+            "used_at",
+        }
+    )
+
+    def __init__(self, database: Database) -> None:
+        self.database = database
+
+    def insert(self, record: VideoRecord) -> VideoRecord:
+        now = _timestamp()
+        values = _record_values(record)
+        values["created_at"] = record.created_at or now
+        values["updated_at"] = record.updated_at or now
+        columns = ", ".join(values)
+        placeholders = ", ".join(f":{column}" for column in values)
+        with self.database.connect() as connection:
+            cursor = connection.execute(
+                f"INSERT INTO videos ({columns}) VALUES ({placeholders})", values
+            )
+            record_id = cursor.lastrowid
+        return self.get_by_id(record_id)  # type: ignore[arg-type]
+
+    def get_by_id(self, video_id: int | None) -> VideoRecord | None:
+        if video_id is None:
+            return None
+        with self.database.connect() as connection:
+            row = connection.execute("SELECT * FROM videos WHERE id = ?", (video_id,)).fetchone()
+        return _record_from_row(row) if row else None
+
+    def get_by_platform_video_id(self, platform: str, platform_video_id: str) -> VideoRecord | None:
+        with self.database.connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM videos WHERE platform = ? AND platform_video_id = ?",
+                (platform, platform_video_id),
+            ).fetchone()
+        return _record_from_row(row) if row else None
+
+    def update(self, video_id: int | None, **changes: Any) -> VideoRecord:
+        if video_id is None:
+            raise KeyError("Video id is required")
+        unknown_fields = set(changes) - self._updatable_fields
+        if unknown_fields:
+            raise ValueError(f"Video fields cannot be updated: {', '.join(sorted(unknown_fields))}")
+        if not changes:
+            record = self.get_by_id(video_id)
+            if record is None:
+                raise KeyError(f"Video {video_id} does not exist")
+            return record
+        changes["updated_at"] = _timestamp()
+        assignments = ", ".join(f"{field} = :{field}" for field in changes)
+        changes["id"] = video_id
+        with self.database.connect() as connection:
+            cursor = connection.execute(f"UPDATE videos SET {assignments} WHERE id = :id", changes)
+            if cursor.rowcount != 1:
+                raise KeyError(f"Video {video_id} does not exist")
+        record = self.get_by_id(video_id)
+        if record is None:
+            raise KeyError(f"Video {video_id} does not exist")
+        return record
+
+    def list_videos(
+        self,
+        *,
+        status: str | None = None,
+        search: str | None = None,
+        platform: str | None = None,
+        page: int = 1,
+        page_size: int = 50,
+    ) -> tuple[list[VideoRecord], int]:
+        if page < 1 or page_size < 1:
+            raise ValueError("page and page_size must be positive")
+        clauses: list[str] = []
+        parameters: list[object] = []
+        if status is not None:
+            clauses.append("status = ?")
+            parameters.append(status)
+        if platform is not None:
+            clauses.append("platform = ?")
+            parameters.append(platform)
+        if search:
+            clauses.append("(title LIKE ? OR uploader LIKE ?)")
+            term = f"%{search}%"
+            parameters.extend((term, term))
+        where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self.database.connect() as connection:
+            total = connection.execute(f"SELECT COUNT(*) FROM videos{where}", parameters).fetchone()[0]
+            rows = connection.execute(
+                f"SELECT * FROM videos{where} ORDER BY id DESC LIMIT ? OFFSET ?",
+                [*parameters, page_size, (page - 1) * page_size],
+            ).fetchall()
+        return [_record_from_row(row) for row in rows], total
+
+    def recover_interrupted(self) -> int:
+        message = "The previous operation was interrupted when the application stopped. Retry this video."
+        placeholders = ", ".join("?" for _ in INTERRUPTED_STATUSES)
+        with self.database.connect() as connection:
+            cursor = connection.execute(
+                f"""
+                UPDATE videos
+                SET status = 'failed', error_code = 'startup_interrupted',
+                    error_message = ?, updated_at = ?
+                WHERE status IN ({placeholders})
+                """,
+                (message, _timestamp(), *INTERRUPTED_STATUSES),
+            )
+        return cursor.rowcount
+
+    @staticmethod
+    def is_retryable(record: VideoRecord) -> bool:
+        return record.status == "failed"
+
+    @staticmethod
+    def blocks_duplicate(record: VideoRecord) -> bool:
+        return record.status in DUPLICATE_BLOCKING_STATUSES
+
+
+def _timestamp() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+def _record_values(record: VideoRecord) -> dict[str, object]:
+    return {
+        "platform": record.platform,
+        "platform_video_id": record.platform_video_id,
+        "source_url": record.source_url,
+        "canonical_url": record.canonical_url,
+        "title": record.title,
+        "uploader": record.uploader,
+        "duration_seconds": record.duration_seconds,
+        "width": record.width,
+        "height": record.height,
+        "file_size": record.file_size,
+        "thumbnail_path": record.thumbnail_path,
+        "file_path": record.file_path,
+        "status": record.status,
+        "progress_percent": record.progress_percent,
+        "error_code": record.error_code,
+        "error_message": record.error_message,
+        "downloaded_at": record.downloaded_at,
+        "used_at": record.used_at,
+    }
+
+
+def _record_from_row(row: sqlite3.Row) -> VideoRecord:
+    return VideoRecord(**dict(row))
