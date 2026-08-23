@@ -1,6 +1,15 @@
+from pathlib import Path
+
 import pytest
 
-from app.downloader import PlaylistNotSupportedError, extract_metadata, metadata_from_info
+from app.downloader import (
+    MediaDownloadError,
+    PlaylistNotSupportedError,
+    download_media,
+    extract_metadata,
+    metadata_from_info,
+    select_download_formats,
+)
 
 
 @pytest.mark.parametrize(
@@ -126,3 +135,174 @@ def test_extract_metadata_rejects_playlist_results(monkeypatch: pytest.MonkeyPat
 
     with pytest.raises(PlaylistNotSupportedError):
         extract_metadata("https://www.youtube.com/watch?v=abc")
+
+
+def test_format_selector_prefers_compatible_video_and_audio_with_orientation_caps() -> None:
+    formats = [
+        {"format_id": "4k", "ext": "mp4", "vcodec": "avc1.640033", "acodec": "none", "width": 3840, "height": 2160, "tbr": 9000},
+        {"format_id": "landscape", "ext": "mp4", "vcodec": "avc1.640028", "acodec": "none", "width": 1920, "height": 1080, "tbr": 5000},
+        {"format_id": "portrait-too-wide", "ext": "mp4", "vcodec": "avc1.640028", "acodec": "none", "width": 1200, "height": 1920, "tbr": 6000},
+        {"format_id": "portrait", "ext": "webm", "vcodec": "vp9", "acodec": "none", "width": 1080, "height": 1920, "tbr": 4000},
+        {"format_id": "aac", "ext": "m4a", "vcodec": "none", "acodec": "mp4a.40.2", "abr": 128},
+        {"format_id": "opus", "ext": "webm", "vcodec": "none", "acodec": "opus", "abr": 160},
+    ]
+
+    selected = list(select_download_formats({"formats": formats}))
+
+    assert len(selected) == 1
+    assert [item["format_id"] for item in selected[0]["requested_formats"]] == [
+        "landscape",
+        "aac",
+    ]
+
+
+def test_format_selector_supports_portrait_up_to_1080_by_1920_without_unbounded_fallback() -> None:
+    formats = [
+        {"format_id": "portrait-2k", "ext": "mp4", "vcodec": "avc1", "acodec": "mp4a", "width": 1440, "height": 2560, "tbr": 8000},
+        {"format_id": "portrait-1080", "ext": "mp4", "vcodec": "avc1", "acodec": "mp4a", "width": 1080, "height": 1920, "tbr": 5000},
+    ]
+
+    selected = list(select_download_formats({"formats": formats}))
+
+    assert selected[0]["format_id"] == "portrait-1080"
+
+
+def test_format_selector_fails_when_only_unbounded_video_exists() -> None:
+    formats = [
+        {"format_id": "4k", "ext": "mp4", "vcodec": "avc1", "acodec": "mp4a", "width": 3840, "height": 2160},
+    ]
+
+    with pytest.raises(MediaDownloadError, match="1080-class limit"):
+        list(select_download_formats({"formats": formats}))
+
+
+def test_format_selector_prefers_separate_aac_over_progressive_incompatible_audio() -> None:
+    formats = [
+        {"format_id": "progressive-opus", "ext": "mp4", "vcodec": "avc1", "acodec": "opus", "width": 1920, "height": 1080, "tbr": 6000},
+        {"format_id": "video-only", "ext": "mp4", "vcodec": "avc1", "acodec": "none", "width": 1920, "height": 1080, "tbr": 5000},
+        {"format_id": "aac", "ext": "m4a", "vcodec": "none", "acodec": "mp4a.40.2", "abr": 128},
+    ]
+
+    selected = list(select_download_formats({"formats": formats}))
+
+    assert [item["format_id"] for item in selected[0]["requested_formats"]] == [
+        "video-only",
+        "aac",
+    ]
+
+
+def test_format_selector_keeps_a_bounded_unknown_codec_as_a_last_resort() -> None:
+    formats = [
+        {"format_id": "unknown", "ext": "mov", "vcodec": None, "acodec": None, "width": 640, "height": 360, "tbr": 500},
+    ]
+
+    selected = list(select_download_formats({"formats": formats}))
+
+    assert selected[0]["format_id"] == "unknown"
+
+
+def test_format_selector_keeps_incompatible_fallback_merge_in_a_safe_container() -> None:
+    formats = [
+        {"format_id": "vp8", "format": "VP8", "ext": "webm", "vcodec": "vp8", "acodec": "none", "width": 1280, "height": 720, "tbr": 1000},
+        {"format_id": "vorbis", "format": "Vorbis", "ext": "webm", "vcodec": "none", "acodec": "vorbis", "abr": 128},
+    ]
+
+    selected = list(select_download_formats({"formats": formats}))
+
+    assert selected[0]["ext"] == "webm"
+
+
+def test_download_media_uses_python_api_hooks_and_returns_the_single_output(tmp_path: Path) -> None:
+    captured: dict[str, object] = {}
+    progress_events: list[dict[str, object]] = []
+    postprocessor_events: list[dict[str, object]] = []
+
+    class FakeYoutubeDL:
+        def __init__(self, options: dict[str, object]) -> None:
+            captured.update(options)
+
+        def __enter__(self) -> "FakeYoutubeDL":
+            return self
+
+        def __exit__(self, *_: object) -> None:
+            pass
+
+        def extract_info(self, url: str, *, download: bool) -> dict[str, object]:
+            assert url == "https://youtu.be/video"
+            assert download is True
+            output = tmp_path / "job" / "video.mp4"
+            output.parent.mkdir(exist_ok=True)
+            output.write_bytes(b"media")
+            captured["progress_hooks"][0]({"status": "finished", "filename": str(output)})  # type: ignore[index]
+            captured["postprocessor_hooks"][0]({"status": "finished", "info_dict": {"filepath": str(output)}})  # type: ignore[index]
+            return {"id": "video", "filepath": str(output), "requested_downloads": [{"filepath": str(output)}]}
+
+    output = download_media(
+        "https://youtu.be/video",
+        tmp_path / "job",
+        progress_hook=progress_events.append,
+        postprocessor_hook=postprocessor_events.append,
+        client_factory=FakeYoutubeDL,
+    )
+
+    assert output == tmp_path / "job" / "video.mp4"
+    assert captured["noplaylist"] is True
+    assert captured["quiet"] is True
+    assert captured["format"] is select_download_formats
+    assert captured["outtmpl"] == str(tmp_path / "job" / "%(id)s.%(ext)s")
+    assert "merge_output_format" not in captured
+    assert progress_events[0]["status"] == "finished"
+    assert postprocessor_events[0]["status"] == "finished"
+
+
+def test_download_media_rejects_missing_or_multiple_final_outputs(tmp_path: Path) -> None:
+    class MissingYoutubeDL:
+        def __init__(self, _: dict[str, object]) -> None:
+            pass
+
+        def __enter__(self) -> "MissingYoutubeDL":
+            return self
+
+        def __exit__(self, *_: object) -> None:
+            pass
+
+        def extract_info(self, _: str, *, download: bool) -> dict[str, object]:
+            assert download is True
+            return {"id": "video"}
+
+    with pytest.raises(MediaDownloadError, match="exactly one media file"):
+        download_media("https://youtu.be/video", tmp_path / "missing", client_factory=MissingYoutubeDL)
+
+    class MultipleYoutubeDL(MissingYoutubeDL):
+        def extract_info(self, _: str, *, download: bool) -> dict[str, object]:
+            job_dir = tmp_path / "multiple"
+            job_dir.mkdir(exist_ok=True)
+            (job_dir / "one.mp4").write_bytes(b"one")
+            (job_dir / "two.mkv").write_bytes(b"two")
+            return {"id": "video"}
+
+    with pytest.raises(MediaDownloadError, match="exactly one media file"):
+        download_media("https://youtu.be/video", tmp_path / "multiple", client_factory=MultipleYoutubeDL)
+
+
+def test_download_media_resolves_the_default_ytdlp_factory_at_call_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Client:
+        def __init__(self, _: dict[str, object]) -> None:
+            pass
+
+        def __enter__(self) -> "Client":
+            return self
+
+        def __exit__(self, *_: object) -> None:
+            pass
+
+        def extract_info(self, _: str, *, download: bool) -> dict[str, object]:
+            assert download is True
+            (tmp_path / "job" / "video.mp4").write_bytes(b"video")
+            return {"id": "video"}
+
+    monkeypatch.setattr("app.downloader.yt_dlp.YoutubeDL", Client)
+
+    assert download_media("https://youtu.be/video", tmp_path / "job").name == "video.mp4"

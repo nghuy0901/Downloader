@@ -302,3 +302,58 @@ def test_move_between_reports_a_missing_managed_source(tmp_path: Path) -> None:
 
     with pytest.raises(ManagedFileMissingError, match="Managed file does not exist"):
         library.move_between(Path("Bank") / "missing.mp4", "used", "youtube", "abc123")
+
+
+def test_place_completed_moves_a_temp_file_to_bank_without_overwriting(tmp_path: Path) -> None:
+    library = Library(tmp_path)
+    library.ensure_structure()
+    first_job = library.temp_dir / "one"
+    second_job = library.temp_dir / "two"
+    first_job.mkdir()
+    second_job.mkdir()
+    first = first_job / "normalized.mp4"
+    second = second_job / "normalized.mp4"
+    first.write_bytes(b"first")
+    second.write_bytes(b"second")
+    filename = library.safe_filename("youtube", "abc123", "Title")
+
+    first_path = library.place_completed(first, filename, "youtube", "abc123")
+    second_path = library.place_completed(second, filename, "youtube", "abc123")
+
+    assert first_path == Path("Bank") / filename
+    assert second_path.parent == Path("Bank")
+    assert second_path != first_path
+    assert len(second_path.name.encode("utf-8")) <= library.max_filename_length
+    assert library.resolve_relative_path(first_path).read_bytes() == b"first"
+    assert library.resolve_relative_path(second_path).read_bytes() == b"second"
+
+
+def test_place_completed_rejects_sources_outside_temp_and_symlinks(tmp_path: Path) -> None:
+    library = Library(tmp_path / "library")
+    library.ensure_structure()
+    outside = tmp_path / "outside.mp4"
+    outside.write_bytes(b"outside")
+
+    with pytest.raises(LibraryPathError, match="managed temp"):
+        library.place_completed(outside, "clip.mp4", "youtube", "abc123")
+
+    target = library.temp_dir / "target.mp4"
+    target.write_bytes(b"target")
+    source_link = library.temp_dir / "linked.mp4"
+    try:
+        source_link.symlink_to(target)
+    except OSError as error:
+        pytest.skip(f"symlinks are unavailable: {error}")
+
+    with pytest.raises(LibraryPathError, match="symlink"):
+        library.place_completed(source_link, "clip.mp4", "youtube", "abc123")
+
+
+def test_place_completed_rejects_a_nested_destination_filename(tmp_path: Path) -> None:
+    library = Library(tmp_path)
+    library.ensure_structure()
+    source = library.temp_dir / "source.mp4"
+    source.write_bytes(b"source")
+
+    with pytest.raises(LibraryPathError, match="filename"):
+        library.place_completed(source, "../outside.mp4", "youtube", "abc123")

@@ -1,11 +1,14 @@
 """Filesystem boundaries for the managed video library."""
 
 import errno
+import json
 import os
 import re
 import shutil
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
+from uuid import uuid4
 
 
 class LibraryInitializationError(RuntimeError):
@@ -66,6 +69,20 @@ class Library:
                 f"Library root '{self.root}' cannot be prepared for writing: {error}"
             ) from error
 
+    def clear_temp(self) -> None:
+        """Remove abandoned files from the managed temp directory without following links."""
+        temp_dir = self._managed_directory(self.temp_dir, require_real=True)
+        try:
+            for entry in temp_dir.iterdir():
+                if self._is_link(entry) or not entry.is_dir():
+                    entry.unlink()
+                else:
+                    shutil.rmtree(entry)
+        except OSError as error:
+            raise LibraryInitializationError(
+                f"Managed temp directory '{temp_dir}' could not be cleaned: {error}"
+            ) from error
+
     def safe_filename(self, platform: str, platform_video_id: str, title: str) -> str:
         prefix = f"{self._sanitize_component(platform)}_{self._sanitize_component(platform_video_id)}"
         safe_title = self._sanitize_component(title) or "video"
@@ -117,6 +134,141 @@ class Library:
                 collision_number += 1
                 continue
             return candidate.relative_to(self.root)
+
+    def place_completed(
+        self,
+        source_path: Path,
+        filename: str,
+        platform: str,
+        platform_video_id: str,
+        *,
+        record_id: int | None = None,
+    ) -> Path:
+        """Move a completed regular file from managed temp into Bank without overwrite."""
+        source_entry = source_path.absolute()
+        if self._is_link(source_entry):
+            raise LibraryPathError("Completed source files cannot be symlinks or junctions")
+        source = source_entry.resolve()
+        temp_dir = self._managed_directory(self.temp_dir, require_real=True)
+        try:
+            source.relative_to(temp_dir)
+        except ValueError as error:
+            raise LibraryPathError("Completed files must come from managed temp") from error
+        if not source.is_file():
+            raise ManagedFileMissingError(f"Managed file does not exist: {source}")
+        destination_dir = self._managed_directory(self.bank_dir, require_real=True)
+        if not filename or Path(filename).name != filename:
+            raise LibraryPathError("Completed destination filename must be one plain filename")
+        filename = self._truncate_utf8(filename, self.max_filename_length)
+        candidate_source = source.with_name(filename)
+        moving_source = source
+        journal = source.parent / "placement.json" if record_id is not None else None
+        if journal is not None:
+            pending = destination_dir / f".pending-{record_id}-{uuid4().hex}.mp4"
+            self._write_placement_journal(journal, record_id, source, pending, None)
+            self._move_without_overwrite(source, pending)
+            moving_source = pending
+        collision_number = 0
+        while True:
+            candidate = self._collision_candidate(
+                candidate_source, destination_dir, platform, platform_video_id, collision_number
+            )
+            if journal is not None:
+                self._write_placement_journal(
+                    journal, record_id, source, moving_source, candidate
+                )
+            try:
+                self._move_without_overwrite(moving_source, candidate)
+            except FileExistsError:
+                collision_number += 1
+                continue
+            return candidate.relative_to(self.root)
+
+    def recover_pending_placements(self, status_for: Callable[[int], str | None]) -> None:
+        """Roll back journaled Bank moves whose database transition never committed."""
+        temp_dir = self._managed_directory(self.temp_dir, require_real=True)
+        bank_dir = self._managed_directory(self.bank_dir, require_real=True)
+        for journal in temp_dir.glob("*/placement.json"):
+            try:
+                data = json.loads(journal.read_text(encoding="utf-8"))
+                record_id = int(data["record_id"])
+                source = self.resolve_relative_path(Path(data["source_path"]))
+                pending = self.resolve_relative_path(Path(data["pending_path"]))
+                final_value = data.get("final_path")
+                final = self.resolve_relative_path(Path(final_value)) if final_value else None
+                source.relative_to(temp_dir)
+                if pending.parent != bank_dir or (final is not None and final.parent != bank_dir):
+                    raise ValueError("placement paths are outside managed directories")
+            except Exception as error:
+                raise LibraryInitializationError(
+                    f"Pending placement journal '{journal}' is invalid: {error}"
+                ) from error
+            if status_for(record_id) == "bank":
+                continue
+            if pending.exists():
+                if final is not None and final.exists():
+                    try:
+                        if pending.samefile(final):
+                            final.unlink()
+                    except OSError:
+                        pass
+                if source.exists():
+                    pending.unlink()
+                else:
+                    self._move_without_overwrite(pending, source)
+            elif final is not None and final.exists() and not source.exists():
+                self._move_without_overwrite(final, source)
+
+    def return_completed_to_temp(self, source_relative_path: Path, destination: Path) -> None:
+        """Roll an uncommitted Bank placement back into its managed job directory."""
+        source = self.resolve_relative_path(source_relative_path)
+        source_entry = self.root / source_relative_path
+        bank_dir = self._managed_directory(self.bank_dir, require_real=True)
+        temp_dir = self._managed_directory(self.temp_dir, require_real=True)
+        destination = destination.absolute()
+        try:
+            destination.parent.resolve(strict=True).relative_to(temp_dir)
+        except (FileNotFoundError, ValueError) as error:
+            raise LibraryPathError("Rollback destination must be inside managed temp") from error
+        if self._is_link(source_entry) or self._is_link(destination):
+            raise LibraryPathError("Rollback files cannot be symlinks or junctions")
+        if source.parent != bank_dir or not source.is_file():
+            raise ManagedFileMissingError(f"Managed Bank file does not exist: {source}")
+        self._move_without_overwrite(source, destination)
+
+    def _write_placement_journal(
+        self,
+        journal: Path,
+        record_id: int | None,
+        source: Path,
+        pending: Path,
+        final: Path | None,
+    ) -> None:
+        temporary: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                "w", encoding="utf-8", dir=journal.parent, delete=False
+            ) as file:
+                temporary = Path(file.name)
+                json.dump(
+                    {
+                        "record_id": record_id,
+                        "source_path": str(source.relative_to(self.root)),
+                        "pending_path": str(pending.relative_to(self.root)),
+                        "final_path": str(final.relative_to(self.root)) if final else None,
+                    },
+                    file,
+                )
+                file.flush()
+                os.fsync(file.fileno())
+            os.replace(temporary, journal)
+        except Exception:
+            if temporary is not None:
+                try:
+                    temporary.unlink()
+                except FileNotFoundError:
+                    pass
+            raise
 
     def _collision_candidate(
         self,

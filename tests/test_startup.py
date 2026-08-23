@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 
 from app.config import Settings
 from app.database import VideoRecord
-from app.library import LibraryInitializationError
+from app.library import Library, LibraryInitializationError
 from app.main import create_app
 
 
@@ -86,3 +86,110 @@ def test_startup_places_database_under_the_validated_library_metadata_directory(
         assert app.state.db.path.is_file()
 
     assert not (tmp_path / "outside" / "library.db").exists()
+
+
+def test_startup_creates_and_shutdown_closes_injected_download_manager(tmp_path: Path) -> None:
+    created: list[object] = []
+
+    class Manager:
+        def __init__(self, repository: object, library: object) -> None:
+            self.repository = repository
+            self.library = library
+            self.closed = False
+            created.append(self)
+
+        def close(self) -> None:
+            self.closed = True
+
+    app = create_app(settings_for(tmp_path / "library"), manager_factory=Manager)
+
+    with TestClient(app):
+        assert app.state.manager is created[0]
+        assert app.state.manager.repository is app.state.repository
+        assert app.state.manager.library is app.state.library
+
+    assert app.state.manager.closed is True
+
+
+def test_startup_removes_abandoned_managed_temp_jobs(tmp_path: Path) -> None:
+    settings = settings_for(tmp_path / "library")
+    library = Library(settings.library_root)
+    library.ensure_structure()
+    abandoned = library.temp_dir / "old-job"
+    abandoned.mkdir()
+    (abandoned / "video.part").write_bytes(b"partial")
+    (library.temp_dir / "orphan.tmp").write_bytes(b"temporary")
+
+    with TestClient(create_app(settings)):
+        assert list(library.temp_dir.iterdir()) == []
+
+
+def test_startup_rolls_back_a_journaled_bank_move_for_an_interrupted_record(tmp_path: Path) -> None:
+    settings = settings_for(tmp_path / "library")
+    first_app = create_app(settings)
+    with TestClient(first_app):
+        repository = first_app.state.repository
+        library = first_app.state.library
+        record = repository.insert(
+            VideoRecord(
+                platform="youtube", platform_video_id="crash", source_url="https://example.test",
+                canonical_url="https://example.test", title="Crash",
+            )
+        )
+        record = repository.transition(record.id, "downloading")
+        record = repository.transition(record.id, "processing")
+        job_dir = library.temp_dir / "crashed-job"
+        job_dir.mkdir()
+        source = job_dir / "normalized.mp4"
+        source.write_bytes(b"video")
+        library.place_completed(
+            source,
+            library.safe_filename(record.platform, record.platform_video_id, record.title),
+            record.platform,
+            record.platform_video_id,
+            record_id=record.id,
+        )
+
+    second_app = create_app(settings)
+    with TestClient(second_app):
+        recovered = second_app.state.repository.get_by_id(record.id)
+        assert list(second_app.state.library.bank_dir.iterdir()) == []
+        assert list(second_app.state.library.temp_dir.iterdir()) == []
+
+    assert recovered is not None and recovered.status == "failed"
+
+
+def test_startup_keeps_a_journaled_bank_move_after_database_commit(tmp_path: Path) -> None:
+    settings = settings_for(tmp_path / "library")
+    first_app = create_app(settings)
+    with TestClient(first_app):
+        repository = first_app.state.repository
+        library = first_app.state.library
+        record = repository.insert(
+            VideoRecord(
+                platform="youtube", platform_video_id="committed", source_url="https://example.test",
+                canonical_url="https://example.test", title="Committed",
+            )
+        )
+        record = repository.transition(record.id, "downloading")
+        record = repository.transition(record.id, "processing")
+        job_dir = library.temp_dir / "committed-job"
+        job_dir.mkdir()
+        source = job_dir / "normalized.mp4"
+        source.write_bytes(b"video")
+        relative = library.place_completed(
+            source,
+            library.safe_filename(record.platform, record.platform_video_id, record.title),
+            record.platform,
+            record.platform_video_id,
+            record_id=record.id,
+        )
+        repository.transition(record.id, "bank", file_path=str(relative))
+
+    second_app = create_app(settings)
+    with TestClient(second_app):
+        committed = second_app.state.repository.get_by_id(record.id)
+        assert second_app.state.library.resolve_relative_path(relative).read_bytes() == b"video"
+        assert list(second_app.state.library.temp_dir.iterdir()) == []
+
+    assert committed is not None and committed.status == "bank"

@@ -1,6 +1,8 @@
-"""Metadata-only wrapper around yt-dlp."""
+"""Small Python API boundary around yt-dlp metadata and media downloads."""
 
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import yt_dlp
@@ -16,6 +18,14 @@ class MetadataExtractionError(RuntimeError):
 
 class PlaylistNotSupportedError(MetadataExtractionError):
     """The result represents a playlist instead of one video."""
+
+
+class MediaDownloadError(RuntimeError):
+    """yt-dlp did not produce one usable media file."""
+
+    def __init__(self, message: str, *, cause: Exception | None = None) -> None:
+        super().__init__(message)
+        self.cause = cause
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,6 +56,74 @@ def extract_metadata(url: str) -> MediaMetadata:
         raise
     except Exception as error:
         raise MetadataExtractionError("Unable to read video metadata", cause=error) from error
+
+
+def select_download_formats(context: dict[str, Any]) -> Iterator[dict[str, Any]]:
+    """Select one bounded source, preferring browser-compatible codecs and containers."""
+    formats = context.get("formats") or []
+    videos = [item for item in formats if _is_video(item) and _within_resolution_cap(item)]
+    if not videos:
+        raise MediaDownloadError("No video format is available within the 1080-class limit")
+    audios = [item for item in formats if _is_audio(item)]
+    progressive = [item for item in videos if item.get("acodec") not in (None, "none")]
+    video_only = [item for item in videos if item.get("acodec") in (None, "none")]
+    best_progressive = max(progressive, key=_video_score) if progressive else None
+    if not video_only or not audios:
+        yield best_progressive or max(videos, key=_video_score)
+        return
+    video = max(video_only, key=_video_score)
+    audio = max(audios, key=_audio_score)
+    if best_progressive is not None and _video_score(best_progressive) >= _merged_score(video, audio):
+        yield best_progressive
+        return
+    yield {
+        "format_id": f"{video.get('format_id')}+{audio.get('format_id')}",
+        "format": "+".join(
+            str(value) for value in (video.get("format"), audio.get("format")) if value
+        ),
+        "ext": _merge_extension(video, audio),
+        "requested_formats": [video, audio],
+        "protocol": "+".join(
+            str(value) for value in (video.get("protocol"), audio.get("protocol")) if value
+        ),
+        "width": video.get("width"),
+        "height": video.get("height"),
+        "vcodec": video.get("vcodec"),
+        "acodec": audio.get("acodec"),
+        "tbr": float(video.get("tbr") or 0) + float(audio.get("tbr") or audio.get("abr") or 0),
+    }
+
+
+def download_media(
+    url: str,
+    job_dir: Path,
+    *,
+    progress_hook: Callable[[dict[str, Any]], None] | None = None,
+    postprocessor_hook: Callable[[dict[str, Any]], None] | None = None,
+    client_factory: Callable[[dict[str, Any]], Any] | None = None,
+) -> Path:
+    """Download exactly one video into an isolated job directory."""
+    job_dir.mkdir(parents=True, exist_ok=True)
+    options: dict[str, Any] = {
+        "noplaylist": True,
+        "quiet": True,
+        "no_warnings": True,
+        "format": select_download_formats,
+        "outtmpl": str(job_dir / "%(id)s.%(ext)s"),
+        "progress_hooks": [progress_hook] if progress_hook else [],
+        "postprocessor_hooks": [postprocessor_hook] if postprocessor_hook else [],
+    }
+    try:
+        with (client_factory or yt_dlp.YoutubeDL)(options) as client:
+            client.extract_info(url, download=True)
+    except MediaDownloadError:
+        raise
+    except Exception as error:
+        raise MediaDownloadError("Unable to download the video", cause=error) from error
+    outputs = [path for path in job_dir.rglob("*") if _is_final_media_file(path)]
+    if len(outputs) != 1:
+        raise MediaDownloadError("The download did not produce exactly one media file")
+    return outputs[0]
 
 
 def metadata_from_info(source_url: str, info: dict[str, Any]) -> MediaMetadata:
@@ -90,3 +168,95 @@ def _number(value: object) -> float | None:
 
 def _integer(value: object) -> int | None:
     return int(value) if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _is_video(item: object) -> bool:
+    return (
+        isinstance(item, dict)
+        and item.get("vcodec") != "none"
+        and isinstance(item.get("width"), (int, float))
+        and isinstance(item.get("height"), (int, float))
+    )
+
+
+def _is_audio(item: object) -> bool:
+    return (
+        isinstance(item, dict)
+        and item.get("vcodec") == "none"
+        and item.get("acodec") not in (None, "none")
+    )
+
+
+def _within_resolution_cap(item: dict[str, Any]) -> bool:
+    width = item.get("width")
+    height = item.get("height")
+    if not isinstance(width, (int, float)) or not isinstance(height, (int, float)):
+        return False
+    if width >= height:
+        return width <= 1920 and height <= 1080
+    return width <= 1080 and height <= 1920
+
+
+def _video_score(item: dict[str, Any]) -> tuple[bool, bool, bool, float, float]:
+    codec = str(item.get("vcodec") or "").lower()
+    audio = str(item.get("acodec") or "").lower()
+    return (
+        codec.startswith(("avc1", "h264")),
+        item.get("ext") == "mp4",
+        audio.startswith(("mp4a", "aac")),
+        float(item.get("width") or 0) * float(item.get("height") or 0),
+        float(item.get("tbr") or 0),
+    )
+
+
+def _audio_score(item: dict[str, Any]) -> tuple[bool, bool, float]:
+    codec = str(item.get("acodec") or "").lower()
+    return (
+        codec.startswith(("mp4a", "aac")),
+        item.get("ext") in {"m4a", "mp4"},
+        float(item.get("abr") or item.get("tbr") or 0),
+    )
+
+
+def _merged_score(
+    video: dict[str, Any], audio: dict[str, Any]
+) -> tuple[bool, bool, bool, float, float]:
+    video_score = _video_score(video)
+    audio_codec = str(audio.get("acodec") or "").lower()
+    return (
+        video_score[0],
+        video_score[1],
+        audio_codec.startswith(("mp4a", "aac")),
+        video_score[3],
+        video_score[4],
+    )
+
+
+def _merge_extension(video: dict[str, Any], audio: dict[str, Any]) -> str:
+    video_codec = str(video.get("vcodec") or "").lower()
+    audio_codec = str(audio.get("acodec") or "").lower()
+    if (
+        video.get("ext") in {"mp4", "m4v", "mov"}
+        and audio.get("ext") in {"m4a", "mp4"}
+        and video_codec.startswith(("avc1", "h264"))
+        and audio_codec.startswith(("mp4a", "aac"))
+    ):
+        return "mp4"
+    if video.get("ext") == audio.get("ext") == "webm":
+        return "webm"
+    return "mkv"
+
+
+def _is_final_media_file(path: Path) -> bool:
+    if not path.is_file() or path.is_symlink():
+        return False
+    return path.suffix.lower() not in {
+        ".part",
+        ".ytdl",
+        ".json",
+        ".jpg",
+        ".jpeg",
+        ".png",
+        ".webp",
+        ".description",
+    }
