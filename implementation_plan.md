@@ -1,6 +1,6 @@
 # Local Video Downloader - Implementation Plan
 
-> Trạng thái: Bản thiết kế đã được thống nhất, đang chờ người dùng duyệt tài liệu trước khi triển khai.
+> Trạng thái: Đang triển khai. Phase 0 đã hoàn tất và được review; Phase 1 đang thực hiện.
 >
 > Cập nhật lần cuối: 2026-08-23
 
@@ -293,11 +293,11 @@ nền tảng. Trước khi nghiệm thu sẽ chạy thủ công:
 
 ### Phase 0 - Nền tảng project
 
-- [ ] Khởi tạo cấu trúc Python tối thiểu và dependency lock.
-- [ ] Tạo FastAPI app, config loader và health endpoint.
-- [ ] Tạo Dockerfile, Compose và `.env.example`.
-- [ ] Tạo `setup.ps1` cho folder/port/bootstrap.
-- [ ] Thêm test runner và các lệnh kiểm tra cơ bản.
+- [x] Khởi tạo cấu trúc Python tối thiểu và dependency lock.
+- [x] Tạo FastAPI app, config loader và health endpoint.
+- [x] Tạo Dockerfile, Compose và `.env.example`.
+- [x] Tạo `setup.ps1` cho folder/port/bootstrap.
+- [x] Thêm test runner và các lệnh kiểm tra cơ bản.
 
 ### Phase 1 - Thư viện và database
 
