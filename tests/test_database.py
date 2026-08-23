@@ -52,7 +52,7 @@ def test_records_persist_across_database_and_repository_recreation(tmp_path: Pat
     assert found.title == "Persistent"
 
 
-def test_update_changes_metadata_status_progress_error_and_file_paths(tmp_path: Path) -> None:
+def test_update_changes_metadata_progress_error_and_file_paths(tmp_path: Path) -> None:
     repo = repository(tmp_path)
     stored = repo.insert(video())
 
@@ -60,7 +60,6 @@ def test_update_changes_metadata_status_progress_error_and_file_paths(tmp_path: 
         stored.id,
         title="Updated title",
         uploader="Uploader",
-        status="failed",
         progress_percent=42.5,
         error_code="network_error",
         error_message="Connection dropped",
@@ -70,7 +69,7 @@ def test_update_changes_metadata_status_progress_error_and_file_paths(tmp_path: 
 
     assert updated.title == "Updated title"
     assert updated.uploader == "Uploader"
-    assert updated.status == "failed"
+    assert updated.status == "checking"
     assert updated.progress_percent == 42.5
     assert updated.error_code == "network_error"
     assert updated.error_message == "Connection dropped"
@@ -119,11 +118,98 @@ def test_recover_interrupted_records_marks_only_incomplete_work_as_failed(tmp_pa
         assert repo.get_by_id(record.id).status == record.status  # type: ignore[union-attr]
 
 
-def test_failed_records_are_retryable_but_successful_or_missing_records_block_duplicates(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("source_status", "target_status"),
+    [
+        ("checking", "downloading"),
+        ("checking", "failed"),
+        ("downloading", "processing"),
+        ("downloading", "failed"),
+        ("processing", "bank"),
+        ("processing", "failed"),
+        ("bank", "used"),
+        ("bank", "missing"),
+        ("used", "bank"),
+        ("used", "missing"),
+        ("failed", "checking"),
+    ],
+)
+def test_transition_allows_each_supported_status_change(
+    tmp_path: Path, source_status: str, target_status: str
+) -> None:
     repo = repository(tmp_path)
-    failed = repo.insert(video(status="failed"))
+    record = repo.insert(video(status=source_status))
 
-    assert repo.is_retryable(failed)
-    for status in ("bank", "used", "missing"):
-        record = repo.insert(video(platform_video_id=status, status=status))
-        assert repo.blocks_duplicate(record)
+    transitioned = repo.transition(record.id, target_status)
+
+    assert transitioned.status == target_status
+
+
+@pytest.mark.parametrize(
+    ("source_status", "target_status"),
+    [("checking", "bank"), ("bank", "processing"), ("missing", "bank")],
+)
+def test_transition_rejects_illegal_status_changes(
+    tmp_path: Path, source_status: str, target_status: str
+) -> None:
+    repo = repository(tmp_path)
+    record = repo.insert(video(status=source_status))
+
+    with pytest.raises(ValueError, match="not allowed"):
+        repo.transition(record.id, target_status)
+
+
+def test_transition_rejects_an_unknown_target_status(tmp_path: Path) -> None:
+    repo = repository(tmp_path)
+    record = repo.insert(video())
+
+    with pytest.raises(ValueError, match="Unknown target status"):
+        repo.transition(record.id, "unknown")
+
+
+def test_update_rejects_status_changes(tmp_path: Path) -> None:
+    repo = repository(tmp_path)
+    record = repo.insert(video())
+
+    with pytest.raises(ValueError, match="cannot be updated"):
+        repo.update(record.id, status="failed")
+
+
+def test_retry_transition_clears_failed_download_state(tmp_path: Path) -> None:
+    repo = repository(tmp_path)
+    record = repo.insert(
+        video(
+            status="failed",
+            progress_percent=73,
+            error_code="network_error",
+            error_message="Connection dropped",
+            file_path="Bank/video.mp4",
+            thumbnail_path=".downloader/thumbnails/video.jpg",
+            downloaded_at="2026-01-01T00:00:00+00:00",
+            used_at="2026-01-02T00:00:00+00:00",
+        )
+    )
+
+    retried = repo.transition(record.id, "checking")
+
+    assert retried.status == "checking"
+    assert retried.progress_percent is None
+    assert retried.error_code is None
+    assert retried.error_message is None
+    assert retried.file_path is None
+    assert retried.thumbnail_path is None
+    assert retried.downloaded_at is None
+    assert retried.used_at is None
+
+
+@pytest.mark.parametrize(
+    "status", ["checking", "downloading", "processing", "bank", "used", "missing", "failed"],
+)
+def test_only_failed_records_are_retryable_and_all_other_statuses_block_duplicates(
+    tmp_path: Path, status: str
+) -> None:
+    repo = repository(tmp_path)
+    record = repo.insert(video(status=status))
+
+    assert repo.is_retryable(record) is (status == "failed")
+    assert repo.blocks_duplicate(record) is (status != "failed")

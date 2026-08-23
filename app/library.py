@@ -1,7 +1,9 @@
 """Filesystem boundaries for the managed video library."""
 
+import errno
 import os
 import re
+import shutil
 import tempfile
 from pathlib import Path
 
@@ -34,6 +36,8 @@ class Library:
     def ensure_structure(self) -> None:
         """Create every managed directory and prove that it accepts writes."""
         try:
+            self.root.mkdir(parents=True, exist_ok=True)
+            self.root = self.root.resolve(strict=True)
             for directory in (
                 self.bank_dir,
                 self.used_dir,
@@ -42,8 +46,13 @@ class Library:
                 self.temp_dir,
             ):
                 directory.mkdir(parents=True, exist_ok=True)
-                with tempfile.NamedTemporaryFile(dir=directory, prefix=".write-check-", delete=True):
+                resolved_directory = self._managed_directory(directory)
+                with tempfile.NamedTemporaryFile(
+                    dir=resolved_directory, prefix=".write-check-", delete=True
+                ):
                     pass
+        except LibraryPathError:
+            raise
         except OSError as error:
             raise LibraryInitializationError(
                 f"Library root '{self.root}' cannot be prepared for writing: {error}"
@@ -52,8 +61,13 @@ class Library:
     def safe_filename(self, platform: str, platform_video_id: str, title: str) -> str:
         prefix = f"{self._sanitize_component(platform)}_{self._sanitize_component(platform_video_id)}"
         safe_title = self._sanitize_component(title) or "video"
-        base = f"{prefix}_{safe_title}".rstrip(". ")
-        return f"{base[: self.max_filename_length - len('.mp4')].rstrip('. ')}.mp4"
+        extension = ".mp4"
+        limit = self.max_filename_length - len(extension.encode("utf-8"))
+        safe_prefix = self._truncate_utf8(prefix, limit)
+        remaining = limit - len(safe_prefix.encode("utf-8"))
+        title_prefix = "_" if safe_prefix and remaining else ""
+        safe_title = self._truncate_utf8(safe_title, remaining - len(title_prefix.encode("utf-8")))
+        return f"{safe_prefix}{title_prefix}{safe_title}".rstrip(". ") + extension
 
     def resolve_relative_path(self, relative_path: Path) -> Path:
         if relative_path.is_absolute():
@@ -74,6 +88,8 @@ class Library:
     ) -> Path:
         source = self.resolve_relative_path(source_relative_path)
         destination_dir, source_dir = self._move_directories(destination_status)
+        source_dir = self._managed_directory(source_dir)
+        destination_dir = self._managed_directory(destination_dir)
         if source.parent != source_dir:
             raise LibraryPathError("Managed files can move only between Bank and Used")
         if not source.is_file():
@@ -92,13 +108,48 @@ class Library:
                 number_suffix = "" if suffix == 2 else f"_{suffix - 1}"
                 candidate = destination_dir / f"{collision_stem}{number_suffix}{source.suffix}"
             try:
-                # Hard-link first makes destination creation exclusive, so no file is overwritten.
-                os.link(source, candidate)
+                self._move_without_overwrite(source, candidate)
             except FileExistsError:
                 suffix += 1
                 continue
-            source.unlink()
             return candidate
+
+    def _move_without_overwrite(self, source: Path, destination: Path) -> None:
+        try:
+            # Hard-link first makes destination creation exclusive, so no file is overwritten.
+            os.link(source, destination)
+        except OSError as error:
+            if error.errno not in _HARD_LINK_UNSUPPORTED_ERRORS:
+                raise
+            self._copy_without_overwrite(source, destination)
+            return
+        source.unlink()
+
+    @staticmethod
+    def _copy_without_overwrite(source: Path, destination: Path) -> None:
+        created_destination = False
+        completed = False
+        try:
+            with source.open("rb") as source_file:
+                destination_file = destination.open("xb")
+                created_destination = True
+                with destination_file:
+                    shutil.copyfileobj(source_file, destination_file)
+                    destination_file.flush()
+                    os.fsync(destination_file.fileno())
+            try:
+                shutil.copystat(source, destination, follow_symlinks=False)
+            except OSError:
+                pass
+            completed = True
+        except Exception:
+            if created_destination and not completed:
+                try:
+                    destination.unlink()
+                except FileNotFoundError:
+                    pass
+            raise
+        source.unlink()
 
     def _move_directories(self, destination_status: str) -> tuple[Path, Path]:
         if destination_status == "used":
@@ -107,8 +158,35 @@ class Library:
             return self.bank_dir, self.used_dir
         raise LibraryPathError("Destination status must be 'bank' or 'used'")
 
+    def _managed_directory(self, directory: Path) -> Path:
+        resolved = directory.resolve(strict=True)
+        try:
+            resolved.relative_to(self.root)
+        except ValueError as error:
+            raise LibraryPathError("Managed directory escapes the library root") from error
+        if not resolved.is_dir():
+            raise LibraryPathError("Managed library path is not a directory")
+        return resolved
+
     @staticmethod
     def _sanitize_component(value: str) -> str:
         value = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", value)
         value = re.sub(r"\s+", " ", value).strip(". ")
         return value
+
+    @staticmethod
+    def _truncate_utf8(value: str, byte_limit: int) -> str:
+        result: list[str] = []
+        used = 0
+        for character in value:
+            character_bytes = len(character.encode("utf-8"))
+            if used + character_bytes > byte_limit:
+                break
+            result.append(character)
+            used += character_bytes
+        return "".join(result)
+
+
+_HARD_LINK_UNSUPPORTED_ERRORS = frozenset(
+    {errno.EPERM, errno.EACCES, errno.EXDEV, errno.EOPNOTSUPP, errno.ENOTSUP}
+)

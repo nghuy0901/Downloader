@@ -8,7 +8,16 @@ from typing import Any
 
 
 INTERRUPTED_STATUSES = ("checking", "downloading", "processing")
-DUPLICATE_BLOCKING_STATUSES = frozenset({"bank", "used", "missing"})
+VIDEO_STATUSES = frozenset({"checking", "downloading", "processing", "bank", "used", "missing", "failed"})
+STATUS_TRANSITIONS = {
+    "checking": frozenset({"downloading", "failed"}),
+    "downloading": frozenset({"processing", "failed"}),
+    "processing": frozenset({"bank", "failed"}),
+    "bank": frozenset({"used", "missing"}),
+    "used": frozenset({"bank", "missing"}),
+    "failed": frozenset({"checking"}),
+    "missing": frozenset(),
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,7 +112,6 @@ class VideoRepository:
             "file_size",
             "thumbnail_path",
             "file_path",
-            "status",
             "progress_percent",
             "error_code",
             "error_message",
@@ -155,12 +163,49 @@ class VideoRepository:
             if record is None:
                 raise KeyError(f"Video {video_id} does not exist")
             return record
+        return self._update_fields(video_id, changes)
+
+    def transition(self, video_id: int | None, target_status: str, **changes: Any) -> VideoRecord:
+        if video_id is None:
+            raise KeyError("Video id is required")
+        if target_status not in VIDEO_STATUSES:
+            raise ValueError(f"Unknown target status: {target_status}")
+        unknown_fields = set(changes) - self._updatable_fields
+        if unknown_fields:
+            raise ValueError(f"Video fields cannot be updated: {', '.join(sorted(unknown_fields))}")
+        current = self.get_by_id(video_id)
+        if current is None:
+            raise KeyError(f"Video {video_id} does not exist")
+        if target_status not in STATUS_TRANSITIONS[current.status]:
+            raise ValueError(f"Transition from {current.status} to {target_status} is not allowed")
+        changes["status"] = target_status
+        if current.status == "failed" and target_status == "checking":
+            changes.update(
+                progress_percent=None,
+                error_code=None,
+                error_message=None,
+                file_path=None,
+                thumbnail_path=None,
+                downloaded_at=None,
+                used_at=None,
+            )
+        return self._update_fields(video_id, changes, expected_status=current.status)
+
+    def _update_fields(
+        self, video_id: int, changes: dict[str, Any], expected_status: str | None = None
+    ) -> VideoRecord:
         changes["updated_at"] = _timestamp()
         assignments = ", ".join(f"{field} = :{field}" for field in changes)
         changes["id"] = video_id
+        where = "id = :id"
+        if expected_status is not None:
+            changes["expected_status"] = expected_status
+            where += " AND status = :expected_status"
         with self.database.connect() as connection:
-            cursor = connection.execute(f"UPDATE videos SET {assignments} WHERE id = :id", changes)
+            cursor = connection.execute(f"UPDATE videos SET {assignments} WHERE {where}", changes)
             if cursor.rowcount != 1:
+                if expected_status is not None:
+                    raise ValueError("Video state changed before the transition could be applied")
                 raise KeyError(f"Video {video_id} does not exist")
         record = self.get_by_id(video_id)
         if record is None:
@@ -220,7 +265,7 @@ class VideoRepository:
 
     @staticmethod
     def blocks_duplicate(record: VideoRecord) -> bool:
-        return record.status in DUPLICATE_BLOCKING_STATUSES
+        return not VideoRepository.is_retryable(record)
 
 
 def _timestamp() -> str:

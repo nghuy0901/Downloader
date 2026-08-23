@@ -1,3 +1,4 @@
+import errno
 from pathlib import Path
 
 import pytest
@@ -34,6 +35,16 @@ def test_safe_filename_has_a_bounded_component_length(tmp_path: Path) -> None:
     assert filename.endswith(".mp4")
 
 
+def test_safe_filename_limits_utf8_bytes_without_splitting_unicode(tmp_path: Path) -> None:
+    library = Library(tmp_path)
+
+    filename = library.safe_filename("youtube", "video", "你好🚀" * 200)
+
+    assert len(filename.encode("utf-8")) <= 240
+    assert filename.endswith(".mp4")
+    assert "🚀" in filename
+
+
 def test_resolve_relative_path_rejects_traversal_and_absolute_paths(tmp_path: Path) -> None:
     library = Library(tmp_path)
 
@@ -58,6 +69,55 @@ def test_move_between_never_overwrites_a_collision(tmp_path: Path) -> None:
     assert destination.parent == library.used_dir
     assert destination.read_bytes() == b"new"
     assert "youtube_abc123" in destination.name
+
+
+def test_move_between_copies_exclusively_when_hard_links_are_unsupported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library = Library(tmp_path)
+    library.ensure_structure()
+    source = library.bank_dir / "clip.mp4"
+    source.write_bytes(b"new")
+    existing = library.used_dir / "clip.mp4"
+    existing.write_bytes(b"existing")
+    monkeypatch.setattr("app.library.os.link", lambda *_: (_ for _ in ()).throw(OSError(errno.EPERM, "unsupported")))
+
+    destination = library.move_between(Path("Bank") / source.name, "used", "youtube", "abc123")
+
+    assert not source.exists()
+    assert existing.read_bytes() == b"existing"
+    assert destination.read_bytes() == b"new"
+
+
+def test_ensure_structure_rejects_a_managed_directory_symlink_that_escapes_root(tmp_path: Path) -> None:
+    root = tmp_path / "library"
+    root.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    try:
+        (root / "Bank").symlink_to(outside, target_is_directory=True)
+    except OSError as error:
+        pytest.skip(f"symlinks are unavailable: {error}")
+
+    with pytest.raises(LibraryPathError, match="escapes the library root"):
+        Library(root).ensure_structure()
+
+
+def test_move_between_rejects_a_destination_symlink_that_escapes_root(tmp_path: Path) -> None:
+    library = Library(tmp_path / "library")
+    library.ensure_structure()
+    source = library.bank_dir / "clip.mp4"
+    source.write_bytes(b"new")
+    library.used_dir.rmdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    try:
+        library.used_dir.symlink_to(outside, target_is_directory=True)
+    except OSError as error:
+        pytest.skip(f"symlinks are unavailable: {error}")
+
+    with pytest.raises(LibraryPathError, match="escapes the library root"):
+        library.move_between(Path("Bank") / source.name, "used", "youtube", "abc123")
 
 
 def test_move_between_reports_a_missing_managed_source(tmp_path: Path) -> None:
