@@ -1,6 +1,6 @@
 # Local Video Downloader - Implementation Plan
 
-> Trạng thái: Đang triển khai. Phase 0-1 đã hoàn tất và được review; Phase 2 đang thực hiện.
+> Trạng thái: Đang triển khai. Phase 0-2 đã hoàn tất và được review; Phase 3 đang thực hiện.
 >
 > Cập nhật lần cuối: 2026-08-23
 
@@ -238,10 +238,10 @@ nội bộ và phải nằm trong `/library`.
 
 ### Unit tests
 
-- [ ] Nhận diện URL TikTok thường, `vm`, `vt` và từ chối profile/tag.
-- [ ] Nhận diện Instagram Reel và từ chối profile/carousel/album.
-- [ ] Nhận diện YouTube watch, `youtu.be`, Shorts và từ chối playlist/channel.
-- [ ] Chuẩn hóa unique key và phát hiện các biến thể URL trùng nhau.
+- [x] Nhận diện URL TikTok thường, `vm`, `vt` và từ chối profile/tag.
+- [x] Nhận diện Instagram Reel và từ chối profile/carousel/album.
+- [x] Nhận diện YouTube watch, `youtu.be`, Shorts và từ chối playlist/channel.
+- [x] Chuẩn hóa unique key và phát hiện các biến thể URL trùng nhau.
 - [x] Filename sanitation, path containment và xử lý tên Unicode/dài.
 - [x] State transition hợp lệ và startup recovery.
 - [x] Quy tắc retry cho `failed`, chặn cho `bank/used/missing`.
@@ -249,7 +249,7 @@ nội bộ và phải nằm trong `/library`.
 ### Integration tests
 
 - [x] Khởi tạo database và migration trên thư mục tạm.
-- [ ] Metadata extraction được stub trả về dữ liệu của ba nền tảng.
+- [x] Metadata extraction được stub trả về dữ liệu của ba nền tảng.
 - [ ] Download/FFmpeg được stub để kiểm tra `tmp -> Bank`.
 - [ ] Move đơn và move batch `Bank <-> Used`.
 - [ ] Batch partial failure không rollback item đã thành công.
@@ -309,11 +309,11 @@ nền tảng. Trước khi nghiệm thu sẽ chạy thủ công:
 
 ### Phase 2 - URL, metadata và duplicate
 
-- [ ] Implement URL classifier cho ba nền tảng.
-- [ ] Tích hợp metadata extraction của `yt-dlp`.
-- [ ] Implement canonical platform/video ID và unique constraint.
-- [ ] Implement duplicate response cho Bank/Used/Missing/Failed.
-- [ ] Viết unit và integration tests cho phase.
+- [x] Implement URL classifier cho ba nền tảng.
+- [x] Tích hợp metadata extraction của `yt-dlp`.
+- [x] Implement canonical platform/video ID và unique constraint.
+- [x] Implement duplicate response cho Bank/Used/Missing/Failed.
+- [x] Viết unit và integration tests cho phase.
 
 ### Phase 3 - Download pipeline
 
