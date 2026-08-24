@@ -91,6 +91,8 @@ def install_routes(
         if record is None:
             raise HTTPException(status_code=404, detail={"code": "not_found"})
         record = _reconcile_record(repository, library, record)
+        if library.move_recovery_pending(record.id):
+            raise HTTPException(status_code=503, detail={"code": "move_recovery_required"})
         if record.status == "missing":
             raise HTTPException(status_code=404, detail={"code": "file_missing"})
         if record.status not in {"bank", "used"}:
@@ -116,6 +118,8 @@ def install_routes(
             if record is None:
                 raise HTTPException(status_code=404, detail={"code": "not_found"})
             record = _reconcile_record(repository, library, record)
+            if library.move_recovery_pending(record.id):
+                raise HTTPException(status_code=503, detail={"code": "move_recovery_required"})
             if record.status == "missing":
                 raise HTTPException(status_code=404, detail={"code": "file_missing"})
             if record.status not in {"bank", "used"} or not record.file_path:
@@ -232,6 +236,8 @@ def _reconcile_record(
         current = repository.get_by_id(record.id)
         if current is None or current.status not in {"bank", "used"}:
             return current or record
+        if library.move_recovery_pending(current.id):
+            return current
         if not current.file_path:
             return _mark_missing(repository, current)
         try:
@@ -272,7 +278,13 @@ def _move_one(
             _mark_missing(repository, record)
             return _move_error(video_id, "file_missing", "The managed video file is missing")
         try:
-            journal = library.new_move_journal()
+            journal = library.new_move_journal(video_id)
+        except FileExistsError:
+            return _move_error(
+                video_id,
+                "move_recovery_required",
+                "A previous move must be recovered at startup before retrying",
+            )
         except (LibraryPathError, OSError):
             return _move_error(video_id, "file_unavailable", "The managed library is unavailable")
         try:
@@ -315,11 +327,38 @@ def _move_one(
             )
         except Exception:
             try:
-                rollback_path = library.move_between(
-                    moved_path, record.status, record.platform, record.platform_video_id
+                current = repository.get_by_id(record.id)
+            except Exception:
+                return _move_error(
+                    video_id,
+                    "move_recovery_required",
+                    "The move database state is unavailable and requires startup recovery",
                 )
-                if str(rollback_path) != record.file_path:
-                    repository.update(record.id, file_path=str(rollback_path))
+            try:
+                current_path = (
+                    library.resolve_relative_path(Path(current.file_path))
+                    if current is not None and current.file_path
+                    else None
+                )
+                moved_absolute = library.resolve_relative_path(moved_path)
+                source_absolute = library.resolve_relative_path(Path(record.file_path))
+            except (LibraryPathError, OSError):
+                return _move_error(
+                    video_id,
+                    "move_recovery_required",
+                    "The move database path requires startup recovery",
+                )
+            if current is not None and current.status == destination and current_path == moved_absolute:
+                _finish_move_journal(library, journal)
+                return {"id": video_id, "success": True, "status": current.status}
+            if current is None or current.status != record.status or current_path != source_absolute:
+                return _move_error(
+                    video_id,
+                    "move_recovery_required",
+                    "The move database state requires startup recovery",
+                )
+            try:
+                library.restore_move(moved_path, Path(record.file_path), record.status)
             except Exception:
                 return _move_error(
                     video_id,

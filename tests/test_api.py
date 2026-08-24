@@ -219,6 +219,86 @@ def test_move_rolls_file_back_when_database_transition_fails(
         assert list(app.state.library.used_dir.iterdir()) == []
 
 
+def test_move_keeps_committed_destination_when_transition_raises_after_commit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = create_app(settings_for(tmp_path / "library"))
+    with TestClient(app) as client:
+        record = add_video(app, name="committed-then-raised", content=b"committed")
+        original_transition = app.state.repository.transition
+
+        def commit_then_raise(
+            video_id: int, target_status: str, **changes: object
+        ) -> VideoRecord:
+            result = original_transition(video_id, target_status, **changes)
+            if target_status == "used":
+                raise RuntimeError("response lost after commit")
+            return result
+
+        monkeypatch.setattr(app.state.repository, "transition", commit_then_raise)
+        response = client.post(
+            "/api/videos/move", json={"ids": [record.id], "destination": "used"}
+        )
+
+        assert response.json()["results"][0] == {
+            "id": record.id,
+            "success": True,
+            "status": "used",
+        }
+        persisted = app.state.repository.get_by_id(record.id)
+        assert persisted is not None and persisted.status == "used"
+        assert app.state.library.resolve_relative_path(Path(persisted.file_path)).read_bytes() == b"committed"  # type: ignore[arg-type]
+        assert list(app.state.library.bank_dir.iterdir()) == []
+        assert list(app.state.library.temp_dir.glob("move-*.json")) == []
+
+
+def test_collision_rollback_restores_exact_source_when_journal_cleanup_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = settings_for(tmp_path / "library")
+    first_app = create_app(settings)
+    with TestClient(first_app) as client:
+        record = add_video(first_app, name="collision-rollback", content=b"tracked")
+        unrelated = first_app.state.library.used_dir / "collision-rollback.mp4"
+        unrelated.write_bytes(b"unrelated")
+        original_transition = first_app.state.repository.transition
+        original_finish = first_app.state.library.finish_move
+        cleanup_calls = 0
+
+        def fail_database(video_id: int, target_status: str, **changes: object) -> VideoRecord:
+            if target_status == "used":
+                raise RuntimeError("database unavailable")
+            return original_transition(video_id, target_status, **changes)
+
+        def fail_final_cleanup(journal: Path) -> None:
+            nonlocal cleanup_calls
+            cleanup_calls += 1
+            if cleanup_calls == 2:
+                raise OSError("final cleanup unavailable")
+            original_finish(journal)
+
+        monkeypatch.setattr(first_app.state.repository, "transition", fail_database)
+        monkeypatch.setattr(first_app.state.library, "finish_move", fail_final_cleanup)
+        response = client.post(
+            "/api/videos/move", json={"ids": [record.id], "destination": "used"}
+        )
+        assert response.json()["results"][0]["error"]["code"] == "database_update_failed"
+        persisted = first_app.state.repository.get_by_id(record.id)
+        assert persisted is not None and persisted.file_path == record.file_path
+        assert first_app.state.library.resolve_relative_path(Path(record.file_path)).read_bytes() == b"tracked"
+        assert unrelated.read_bytes() == b"unrelated"
+        assert len(list(first_app.state.library.temp_dir.glob("move-*.json"))) == 1
+
+    second_app = create_app(settings)
+    with TestClient(second_app):
+        recovered = second_app.state.repository.get_by_id(record.id)
+        assert recovered is not None and recovered.status == "bank"
+        assert recovered.file_path == record.file_path
+        assert second_app.state.library.resolve_relative_path(Path(record.file_path)).read_bytes() == b"tracked"
+        assert unrelated.read_bytes() == b"unrelated"
+        assert list(second_app.state.library.temp_dir.glob("move-*.json")) == []
+
+
 def test_move_journal_recovers_after_database_and_rollback_failures(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -227,23 +307,17 @@ def test_move_journal_recovers_after_database_and_rollback_failures(
     with TestClient(first_app) as client:
         record = add_video(first_app, name="recover", content=b"preserved")
         original_transition = first_app.state.repository.transition
-        original_move = first_app.state.library.move_between
-        move_calls = 0
 
         def fail_database(video_id: int, target_status: str, **changes: object) -> VideoRecord:
             if target_status == "used":
                 raise RuntimeError("database unavailable")
             return original_transition(video_id, target_status, **changes)
 
-        def fail_rollback(*args: object, **kwargs: object) -> Path:
-            nonlocal move_calls
-            move_calls += 1
-            if move_calls == 2:
-                raise OSError("rollback unavailable")
-            return original_move(*args, **kwargs)
+        def fail_rollback(*_: object, **__: object) -> Path:
+            raise OSError("rollback unavailable")
 
         monkeypatch.setattr(first_app.state.repository, "transition", fail_database)
-        monkeypatch.setattr(first_app.state.library, "move_between", fail_rollback)
+        monkeypatch.setattr(first_app.state.library, "restore_move", fail_rollback)
         response = client.post(
             "/api/videos/move", json={"ids": [record.id], "destination": "used"}
         )
@@ -251,6 +325,18 @@ def test_move_journal_recovers_after_database_and_rollback_failures(
         assert len(list(first_app.state.library.temp_dir.glob("move-*.json"))) == 1
         assert list(first_app.state.library.bank_dir.iterdir()) == []
         assert len(list(first_app.state.library.used_dir.iterdir())) == 1
+        listed = client.get("/api/videos", params={"status": "bank"})
+        streamed = client.get(f"/api/videos/{record.id}/stream")
+        assert [item["id"] for item in listed.json()["items"]] == [record.id]
+        assert streamed.status_code == 503
+        assert streamed.json()["detail"]["code"] == "move_recovery_required"
+        assert first_app.state.repository.get_by_id(record.id).status == "bank"
+        retry = client.post(
+            "/api/videos/move", json={"ids": [record.id], "destination": "used"}
+        )
+        assert retry.json()["results"][0]["error"]["code"] == "move_recovery_required"
+        assert first_app.state.repository.get_by_id(record.id).status == "bank"
+        assert len(list(first_app.state.library.temp_dir.glob("move-*.json"))) == 1
 
     second_app = create_app(settings)
     with TestClient(second_app):

@@ -217,9 +217,35 @@ class Library:
                 continue
             return candidate.relative_to(self.root)
 
-    def new_move_journal(self) -> Path:
+    def new_move_journal(self, record_id: int) -> Path:
         self._managed_directory(self.temp_dir, require_real=True)
-        return self.temp_dir / f"move-{uuid4().hex}.json"
+        if record_id < 1:
+            raise ValueError("Move journal record id must be positive")
+        journal = self.temp_dir / f"move-{record_id}.json"
+        if journal.exists():
+            raise FileExistsError("A move recovery is already pending for this video")
+        return journal
+
+    def move_recovery_pending(self, record_id: int | None) -> bool:
+        if record_id is None or record_id < 1:
+            return False
+        journal = self.temp_dir / f"move-{record_id}.json"
+        return journal.exists() or self._is_link(journal)
+
+    def restore_move(
+        self,
+        destination_relative_path: Path,
+        source_relative_path: Path,
+        source_status: str,
+    ) -> Path:
+        destination_status = "used" if source_status == "bank" else "bank"
+        destination = self.managed_video_path(destination_relative_path, destination_status)
+        source = self._managed_move_path(source_relative_path, source_status)
+        source_entry = self.root / source_relative_path
+        if source.exists() or self._is_link(source_entry):
+            raise FileExistsError("Original move source is no longer available")
+        self._move_without_overwrite(destination, source)
+        return source.relative_to(self.root)
 
     def finish_move(self, journal: Path) -> None:
         self._validate_move_journal_path(journal)
@@ -518,6 +544,8 @@ class Library:
         self._validate_move_journal_path(journal)
         if record_id is None:
             raise ValueError("Move journal record id is required")
+        if journal.name != f"move-{record_id}.json":
+            raise LibraryPathError("Move journal does not belong to its record")
         temporary: Path | None = None
         try:
             with tempfile.NamedTemporaryFile(
@@ -588,7 +616,7 @@ class Library:
     def _validate_move_journal_path(self, journal: Path) -> None:
         temp_dir = self._managed_directory(self.temp_dir, require_real=True)
         if journal.parent.resolve(strict=True) != temp_dir or not re.fullmatch(
-            r"move-[0-9a-f]{32}\.json", journal.name
+            r"move-(?:[1-9][0-9]*|[0-9a-f]{32})\.json", journal.name
         ):
             raise LibraryPathError("Move journal is outside managed temp")
 
