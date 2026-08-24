@@ -2,10 +2,12 @@
 
 from collections.abc import Callable, Iterator
 from copy import copy
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from http.cookiejar import Cookie
 from pathlib import Path
+from threading import Lock
 from typing import Any
+from weakref import ReferenceType, ref
 
 import yt_dlp
 
@@ -30,15 +32,7 @@ class MediaDownloadError(RuntimeError):
         self.cause = cause
 
 
-class _DownloadInfo(dict[str, Any]):
-    __slots__ = ("_cookies",)
-
-    def __init__(self, info: Any = (), *, cookies: tuple[Cookie, ...] = ()) -> None:
-        super().__init__(info)
-        self._cookies = cookies
-
-
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, weakref_slot=True)
 class MediaMetadata:
     platform: str
     video_id: str
@@ -53,6 +47,38 @@ class MediaMetadata:
     download_info: dict[str, Any] | None = field(default=None, repr=False, compare=False)
 
 
+_download_cookie_registry: dict[
+    int, tuple[ReferenceType[MediaMetadata], tuple[Cookie, ...]]
+] = {}
+_download_cookie_lock = Lock()
+
+
+def _remember_download_cookies(
+    metadata: MediaMetadata, cookies: tuple[Cookie, ...]
+) -> None:
+    if not cookies:
+        return
+    metadata_id = id(metadata)
+
+    def cleanup(reference: ReferenceType[MediaMetadata]) -> None:
+        with _download_cookie_lock:
+            current = _download_cookie_registry.get(metadata_id)
+            if current is not None and current[0] is reference:
+                _download_cookie_registry.pop(metadata_id, None)
+
+    reference = ref(metadata, cleanup)
+    with _download_cookie_lock:
+        _download_cookie_registry[metadata_id] = (reference, cookies)
+
+
+def _take_download_cookies(metadata: MediaMetadata) -> tuple[Cookie, ...]:
+    with _download_cookie_lock:
+        entry = _download_cookie_registry.pop(id(metadata), None)
+    if entry is None or entry[0]() is not metadata:
+        return ()
+    return entry[1]
+
+
 def extract_metadata(url: str) -> MediaMetadata:
     """Extract one video's metadata without downloading media or playlists."""
     try:
@@ -63,9 +89,9 @@ def extract_metadata(url: str) -> MediaMetadata:
             if info.get("_type") == "playlist" or info.get("entries") is not None:
                 raise PlaylistNotSupportedError("Playlists are not supported")
             cookies = tuple(copy(cookie) for cookie in client.cookiejar)
-        return replace(
-            metadata_from_info(url, info), download_info=_DownloadInfo(info, cookies=cookies)
-        )
+        metadata = metadata_from_info(url, info)
+        _remember_download_cookies(metadata, cookies)
+        return metadata
     except MetadataExtractionError:
         raise
     except Exception as error:
@@ -118,6 +144,26 @@ def download_media(
     client_factory: Callable[[dict[str, Any]], Any] | None = None,
 ) -> Path:
     """Download exactly one video into an isolated job directory."""
+    return _download_media(
+        url,
+        job_dir,
+        info=info,
+        progress_hook=progress_hook,
+        postprocessor_hook=postprocessor_hook,
+        client_factory=client_factory,
+    )
+
+
+def _download_media(
+    url: str,
+    job_dir: Path,
+    *,
+    info: dict[str, Any] | None = None,
+    cookies: tuple[Cookie, ...] = (),
+    progress_hook: Callable[[dict[str, Any]], None] | None = None,
+    postprocessor_hook: Callable[[dict[str, Any]], None] | None = None,
+    client_factory: Callable[[dict[str, Any]], Any] | None = None,
+) -> Path:
     job_dir.mkdir(parents=True, exist_ok=True)
     options: dict[str, Any] = {
         "noplaylist": True,
@@ -130,7 +176,6 @@ def download_media(
     }
     try:
         with (client_factory or yt_dlp.YoutubeDL)(options) as client:
-            cookies = info._cookies if isinstance(info, _DownloadInfo) else ()
             for cookie in cookies:
                 client.cookiejar.set_cookie(copy(cookie))
             if info is None:

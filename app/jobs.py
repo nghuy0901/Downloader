@@ -16,7 +16,7 @@ from uuid import uuid4
 
 from app.catalog import VideoCatalog
 from app.database import VideoRecord, VideoRepository
-from app.downloader import download_media
+from app.downloader import _download_media, _take_download_cookies, download_media
 from app.library import Library
 from app.media import MediaProcessingError, MediaResult, normalize_media
 from app.platforms import UnsupportedUrlError
@@ -132,9 +132,18 @@ class DownloadManager:
             }
             if prepared.metadata.download_info is not None:
                 download_options["info"] = prepared.metadata.download_info
-            source = self.media_downloader(
-                prepared.metadata.canonical_url, job_dir, **download_options
-            )
+            cookies = _take_download_cookies(prepared.metadata)
+            if self.media_downloader is download_media:
+                source = _download_media(
+                    prepared.metadata.canonical_url,
+                    job_dir,
+                    cookies=cookies,
+                    **download_options,
+                )
+            else:
+                source = self.media_downloader(
+                    prepared.metadata.canonical_url, job_dir, **download_options
+                )
             record = self.repository.transition(record.id, "processing", progress_percent=100.0)
             self._set_snapshot(
                 JobSnapshot(stage="processing", url=url, record_id=record.id, progress_percent=100.0)

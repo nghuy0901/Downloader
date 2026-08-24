@@ -142,6 +142,36 @@ def test_manager_passes_extracted_info_to_the_media_downloader(tmp_path: Path) -
     assert repository.get_by_id(completed.record_id).status == "bank"  # type: ignore[union-attr]
 
 
+def test_manager_consumes_cookie_state_for_the_default_downloader(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cookie_state = (object(),)
+
+    def download(
+        _: str,
+        job_dir: Path,
+        *,
+        cookies: tuple[object, ...],
+        progress_hook: object,
+        postprocessor_hook: object,
+    ) -> Path:
+        assert cookies is cookie_state
+        source = job_dir / "source.mkv"
+        source.write_bytes(b"source")
+        return source
+
+    monkeypatch.setattr("app.jobs._take_download_cookies", lambda _: cookie_state)
+    monkeypatch.setattr("app.jobs._download_media", download)
+    _, repository, manager = services(tmp_path, normalizer=successful_normalizer)
+    try:
+        manager.start("https://youtu.be/abc123DEF45")
+        completed = wait_for(manager, "completed")
+    finally:
+        manager.close()
+
+    assert repository.get_by_id(completed.record_id).status == "bank"  # type: ignore[union-attr]
+
+
 def test_duplicate_skips_media_download(tmp_path: Path) -> None:
     calls: list[str] = []
     library, repository, manager = services(tmp_path, media_downloader=successful_downloader(calls))

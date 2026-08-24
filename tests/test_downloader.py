@@ -1,7 +1,11 @@
+from copy import deepcopy
 from dataclasses import asdict, fields
+from gc import collect
 from inspect import signature
-from json import dumps
+from json import dumps as json_dumps
 from pathlib import Path
+from pickle import dumps as pickle_dumps
+from weakref import ref
 
 import pytest
 
@@ -149,7 +153,7 @@ def test_extract_metadata_uses_metadata_only_client_options(monkeypatch: pytest.
     assert captured["url"] == "https://youtu.be/abc"
     assert captured["download"] is False
     assert captured["options"] == {"noplaylist": True, "quiet": True, "no_warnings": True}
-    assert metadata.download_info == raw_info
+    assert metadata.download_info is raw_info
 
 
 def test_extracted_cookie_state_is_copied_into_the_reused_info_download(
@@ -191,19 +195,51 @@ def test_extracted_cookie_state_is_copied_into_the_reused_info_download(
     monkeypatch.setattr(downloader_module.yt_dlp.YoutubeDL, "close", close)
 
     metadata = extract_metadata("https://www.tiktok.com/@creator/video/123")
-    serialized = asdict(metadata)
 
-    assert "fresh-session" not in dumps(serialized, default=str)
-    assert "fresh-session" not in dumps(dict(metadata.download_info or {}), default=str)
+    assert metadata.download_info is raw_info
+    assert "fresh-session" not in json_dumps(asdict(metadata), default=str)
+    assert "fresh-session" not in repr(deepcopy(metadata))
+    assert b"fresh-session" not in pickle_dumps(metadata)
 
-    output = download_media(
+    cookies = downloader_module._take_download_cookies(metadata)
+    output = downloader_module._download_media(
         metadata.canonical_url,
         tmp_path / "job",
         info=metadata.download_info,
+        cookies=cookies,
     )
 
     assert output.name == "123.mp4"
     assert closed == [clients["extract"], clients["download"]]
+    assert downloader_module._take_download_cookies(metadata) == ()
+
+
+def test_cookie_registry_consumes_once_by_metadata_identity() -> None:
+    first = metadata_from_info("https://youtu.be/x", {"extractor": "youtube", "id": "x"})
+    second = metadata_from_info("https://youtu.be/x", {"extractor": "youtube", "id": "x"})
+
+    assert first == second
+    downloader_module._remember_download_cookies(first, ("first-secret",))
+    downloader_module._remember_download_cookies(second, ("second-secret",))
+
+    assert downloader_module._take_download_cookies(first) == ("first-secret",)
+    assert downloader_module._take_download_cookies(first) == ()
+    assert downloader_module._take_download_cookies(second) == ("second-secret",)
+
+
+def test_cookie_registry_cleans_unconsumed_state_when_metadata_is_collected() -> None:
+    metadata = metadata_from_info("https://youtu.be/x", {"extractor": "youtube", "id": "x"})
+    metadata_id = id(metadata)
+    downloader_module._remember_download_cookies(metadata, ("session-secret",))
+    metadata_ref = ref(metadata)
+
+    assert metadata_id in downloader_module._download_cookie_registry
+
+    del metadata
+    collect()
+
+    assert metadata_ref() is None
+    assert metadata_id not in downloader_module._download_cookie_registry
 
 
 def test_extract_metadata_rejects_playlist_results(monkeypatch: pytest.MonkeyPatch) -> None:
