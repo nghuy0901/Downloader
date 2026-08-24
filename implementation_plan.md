@@ -1,6 +1,7 @@
 # Local Video Downloader - Implementation Plan
 
-> Trạng thái: Đang triển khai. Phase 0-5 đã hoàn tất và được review; Phase 6 đang thực hiện.
+> Trạng thái: Đang triển khai. Phase 0-5 đã hoàn tất và được review; Phase 6 đã
+> pass final image regression cho cả ba nền tảng, còn hai kiểm tra thủ công Windows.
 >
 > Cập nhật lần cuối: 2026-08-24
 
@@ -352,9 +353,11 @@ nền tảng. Trước khi nghiệm thu sẽ chạy thủ công:
 - [x] Ghi hướng dẫn cài đặt, cập nhật `yt-dlp`, backup và xử lý lỗi.
 - [ ] Đánh dấu tất cả tiêu chí nghiệm thu đã đạt.
 
-Phase 6 tổng hợp vẫn chưa hoàn tất: kiểm tra thủ công `FolderBrowserDialog` và xác nhận
-`restart: unless-stopped` sau khi Docker Desktop tự khởi động cùng Windows chưa được thực hiện.
-Không đánh dấu hai mục này chỉ từ automated test hoặc container restart/recreate.
+Phase 6 tổng hợp vẫn chưa hoàn tất: final image tại commit `36b0f28` đã pass
+Docker system test và live regression TikTok, Instagram Reel, YouTube Short.
+Kiểm tra thủ công `FolderBrowserDialog` và xác nhận `restart: unless-stopped`
+sau khi Docker Desktop tự khởi động cùng Windows chưa được thực hiện. Không đánh
+dấu hai mục này chỉ từ automated test hoặc container restart/recreate.
 
 ## 11. Định nghĩa hoàn thành
 

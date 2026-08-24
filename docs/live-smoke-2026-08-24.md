@@ -8,6 +8,7 @@ Trạng thái: **DONE_WITH_CONCERNS**.
 - YouTube Short: PASS với một video có H.264 và AAC, được hạ kích thước đúng giới hạn.
 - TikTok: PASS end-to-end một lượt sau bugfix giữ lại metadata extraction đã thành công để tải, với MP4 H.264/AAC 1080x1920.
 - TikTok tracking duplicate: PASS sau bugfix tra ID trực tiếp trước network. Sau restart, cùng record trả duplicate ngay trong `bank`, `used` và `missing` mà không phụ thuộc JS challenge.
+- Final image sau chuỗi sửa cookie/session: PASS live regression lại cả TikTok, Instagram Reel và YouTube Short trên cùng một image. Cookie do extractor tạo được giữ cho bước tải nhưng không còn nằm trong metadata công khai.
 - TikTok vẫn có concern bên ngoài cho video chưa có trong database: metadata probe đầu của follow-up mới vẫn có thể fail ngẫu nhiên ở JS challenge trước khi app có `record_id`. Không dùng cookie, đăng nhập, proxy, retry production hay dịch vụ tải bên thứ ba.
 - Cả ba nền tảng đã tải thành công ít nhất một video thực tế và duplicate biến thể TikTok đã được xác nhận live. Phase 6 tổng hợp vẫn để trống vì hai kiểm tra thủ công Windows chưa hoàn tất.
 
@@ -18,6 +19,7 @@ Trạng thái: **DONE_WITH_CONCERNS**.
 - Stack cô lập: project `lvdl_smoke_2a257f0bc3`, bind `127.0.0.1:53872`, thư viện tạm `%TEMP%\lvdl-smoke-2a257f0bc3`.
 - Follow-up single-extraction: project `lvdl_single_extract_mt6updq1`, bind `127.0.0.1:57349`, thư viện tạm `%TEMP%\lvdl_single_extract_mt6updq1`.
 - Follow-up duplicate pre-network: project `lvdl_duplicate_0824a`, bind `127.0.0.1:56271`, thư viện tạm `%TEMP%\lvdl-duplicate-0824a`.
+- Final cookie/session regression: project `lvdl_final_0c12d879e2`, bind `127.0.0.1:52246`, thư viện tạm `%TEMP%\lvdl-final-0c12d879e2`.
 - Container: Python 3.13.15 trên Linux/WSL2; `yt-dlp` stable 2026.08.19 (`594bd50c2`); FFmpeg/ffprobe 7.1.5.
 - Health: container ở trạng thái `healthy`; `GET /health` trả `{"status":"ok"}`; thư viện writable.
 
@@ -178,6 +180,45 @@ File và thumbnail đều tồn tại. Đầu ra được hạ từ metadata ngu
 - 32 byte đầu: `000000206674797069736F6D0000020069736F6D69736F32617663316D703431`, chứa chữ ký `ftypisom` hợp lệ.
 - UI localhost hiển thị đúng Bank/Used. Mở player cho Instagram record 3: `readyState=4`, duration `13.504`, `videoWidth=720`, `videoHeight=1280`, `error=null`; browser đã nạp stream thành công.
 
+## Final image regression sau sửa cookie/session
+
+Image cuối tại commit `36b0f28` được build lại và chạy trên một project Compose cô
+lập. Docker system test build/health/restart/recreate/persistence pass trước khi chạy
+live regression.
+
+Ba URL acceptance đều hoàn tất ngay lượt đầu:
+
+| Nền tảng | Record | Kết quả ffprobe |
+| --- | ---: | --- |
+| TikTok `7675417576897252639` | 1 | MP4, H.264 yuv420p 1080x1920, AAC stereo 44.1 kHz, 22.105011 giây, 11,676,003 byte |
+| Instagram `CDUMkliABpa` | 2 | MP4, H.264 yuv420p 720x1280, AAC stereo 48 kHz, 13.504 giây, 3,257,605 byte |
+| YouTube `18NGQq7p3LY` | 3 | MP4, H.264 yuv420p 1080x1482, AAC stereo 44.1 kHz, 3.366893 giây, 1,946,972 byte |
+
+Thumbnail của cả ba trả HTTP 200. Request `Range: bytes=0-31` của cả ba trả
+`206 Partial Content`, đúng `Content-Range` và chữ ký `ftypisom`.
+
+Batch move cả ba từ Bank sang Used thành công; YouTube được chuyển ngược về Bank.
+Sau restart container, tracking variants trả duplicate mà không gọi extractor:
+
+| Nền tảng | Vị trí | Thời gian |
+| --- | --- | ---: |
+| TikTok | `used` | 99 ms |
+| Instagram | `used` | 77 ms |
+| YouTube | `bank` | 77 ms |
+
+Tổng record vẫn là 3. Container ở trạng thái `healthy`, bind
+`127.0.0.1:52246`, dùng `restart: unless-stopped` và log không có
+`ERROR`, traceback hay exception.
+
+UI live hiển thị đúng `Bank 1` và `Used 2`. Player YouTube nạp thành công với
+`readyState=4`, duration `3.366893`, kích thước `1080x1482`, `error=null`.
+Chọn tất cả hai video trong Used làm hiện đúng thanh batch và nút
+`Chuyển về Bank`.
+
 ## Cleanup
 
-Container, network, image build riêng và thư viện tạm của smoke test ban đầu, follow-up single-extraction và follow-up duplicate pre-network đều được xóa sau khi lưu báo cáo. Thư viện follow-up cuối được gửi vào Recycle Bin sau khi xác nhận không còn container/image liên quan. Không có video, thumbnail, database hoặc log lớn nào được thêm vào Git.
+Container, network, image build riêng và thư viện tạm của smoke test ban đầu,
+follow-up single-extraction, follow-up duplicate pre-network và final cookie/session
+regression đều được xóa sau khi lưu báo cáo. Thư viện follow-up cuối được dọn sau
+khi xác nhận không còn container/image liên quan. Không có video, thumbnail,
+database hoặc log lớn nào được thêm vào Git.
