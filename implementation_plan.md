@@ -1,6 +1,6 @@
 # Local Video Downloader - Implementation Plan
 
-> Trạng thái: Đang triển khai. Phase 0-3 đã hoàn tất và được review; Phase 4 đang thực hiện.
+> Trạng thái: Đang triển khai. Phase 0-5 đã hoàn tất và được review; Phase 6 đang thực hiện.
 >
 > Cập nhật lần cuối: 2026-08-24
 
@@ -260,11 +260,11 @@ nội bộ và phải nằm trong `/library`.
 ### API/UI tests
 
 - [x] Link hợp lệ bắt đầu download; link ngoài phạm vi bị từ chối.
-- [ ] UI hiển thị đúng badge, progress, duplicate và error state.
-- [ ] Tìm kiếm, lọc, phân trang và tab Bank/Used.
-- [ ] Checkbox và batch action.
-- [ ] Player mở và phát file MP4.
-- [ ] Settings hiển thị cấu hình read-only.
+- [x] UI hiển thị đúng badge, progress, duplicate và error state.
+- [x] Tìm kiếm, lọc, phân trang và tab Bank/Used.
+- [x] Checkbox và batch action.
+- [x] Player mở và phát file MP4.
+- [x] Settings hiển thị cấu hình read-only.
 
 ### Docker/system tests
 
@@ -333,11 +333,11 @@ nền tảng. Trước khi nghiệm thu sẽ chạy thủ công:
 
 ### Phase 5 - UI
 
-- [ ] Xây download bar, platform badge, progress và thông báo.
-- [ ] Xây tab Bank/Used và compact video rows.
-- [ ] Xây checkbox batch action, search, filter và pagination.
-- [ ] Xây video player và Settings.
-- [ ] Kiểm tra desktop và cửa sổ trình duyệt hẹp.
+- [x] Xây download bar, platform badge, progress và thông báo.
+- [x] Xây tab Bank/Used và compact video rows.
+- [x] Xây checkbox batch action, search, filter và pagination.
+- [x] Xây video player và Settings.
+- [x] Kiểm tra desktop và cửa sổ trình duyệt hẹp.
 
 ### Phase 6 - Docker và nghiệm thu
 
