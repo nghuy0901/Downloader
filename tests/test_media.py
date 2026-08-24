@@ -80,7 +80,7 @@ def test_framing_validates_original_and_framed_modes() -> None:
     ],
 )
 def test_framing_rejects_invalid_ratio_mode_and_focus(framing: Framing) -> None:
-    with pytest.raises(MediaProcessingError):
+    with pytest.raises(ValueError):
         framing.validate()
 
 

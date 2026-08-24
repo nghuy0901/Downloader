@@ -53,14 +53,17 @@ class Framing:
 
     def validate(self) -> None:
         if self.ratio != "original" and self.ratio not in FRAME_CAPS:
-            raise MediaProcessingError("The selected frame ratio is not supported")
+            raise ValueError("The selected frame ratio is not supported")
         if self.ratio == "original":
             if self.mode is not None:
-                raise MediaProcessingError("Original framing does not accept a fit mode")
+                raise ValueError("Original framing does not accept a fit mode")
         elif self.mode not in {"fit", "crop"}:
-            raise MediaProcessingError("Framed video requires fit or crop mode")
-        _validate_focus(self.focus_x)
-        _validate_focus(self.focus_y)
+            raise ValueError("Framed video requires fit or crop mode")
+        try:
+            _validate_focus(self.focus_x)
+            _validate_focus(self.focus_y)
+        except MediaProcessingError as error:
+            raise ValueError(str(error)) from error
 
 
 Runner = Callable[..., subprocess.CompletedProcess[str]]
