@@ -521,12 +521,13 @@ def test_setup_cleans_up_after_health_failure_before_deciding_env_rollback(
         f"LIBRARY_ROOT='{str(library_root).replace('\\', '/')}'\nAPP_PORT=34567\n"
     )
     if expect_rollback:
-        assert commands[-6].endswith(" down --remove-orphans")
-        assert commands[-5].endswith(
+        assert commands[-7].endswith(" down --remove-orphans")
+        assert commands[-6].endswith(
             "image tag sha256:old-image local-video-downloader-app"
         )
-        assert commands[-4].endswith(" up -d --wait --wait-timeout 120")
-        assert commands[-3].endswith(" ps -a -q --orphans")
+        assert commands[-5].endswith(" up -d --wait --wait-timeout 120")
+        assert commands[-4].endswith(" ps -a -q --orphans")
+        assert "com.docker.compose.service" in commands[-3]
         assert "{{.State.Status}} active-container" in commands[-2]
         assert "{{.State.Health.Status}} active-container" in commands[-1]
         assert "Ứng dụng không khởi động thành công" in result.stderr
@@ -646,24 +647,31 @@ def test_setup_cleans_up_partial_deployment_after_compose_up_failure(
     (
         "restore_exit",
         "second_cleanup_exit",
+        "restored_service",
+        "restored_service_exit",
         "restored_state",
         "restored_health",
         "expect_restored",
         "expected_command_count",
     ),
     [
-        (0, 0, "running", "healthy", True, 14),
-        (43, 0, None, None, False, 12),
-        (43, 47, None, None, False, 12),
-        (0, 0, "exited", None, False, 14),
-        (0, 0, "running", "unhealthy", False, 15),
-        (0, 0, "running", None, False, 15),
+        pytest.param(0, 0, "app", 0, "running", "healthy", True, 15, id="healthy"),
+        pytest.param(43, 0, None, 0, None, None, False, 12, id="command-failure"),
+        pytest.param(43, 47, None, 0, None, None, False, 12, id="cleanup-failure"),
+        pytest.param(0, 0, "app", 0, "exited", None, False, 15, id="exited"),
+        pytest.param(0, 0, "app", 0, "running", "unhealthy", False, 16, id="unhealthy"),
+        pytest.param(0, 0, "app", 0, "running", None, False, 16, id="missing-health"),
+        pytest.param(0, 0, "helper", 0, "running", "healthy", False, 14, id="wrong-service"),
+        pytest.param(0, 0, None, 0, "running", "healthy", False, 14, id="missing-service"),
+        pytest.param(0, 0, None, 44, "running", "healthy", False, 14, id="service-inspect-failure"),
     ],
 )
 def test_setup_restores_preexisting_active_deployment_after_failed_compose_up(
     tmp_path: Path,
     restore_exit: int,
     second_cleanup_exit: int,
+    restored_service: str | None,
+    restored_service_exit: int,
     restored_state: str | None,
     restored_health: str | None,
     expect_restored: bool,
@@ -691,8 +699,13 @@ def test_setup_restores_preexisting_active_deployment_after_failed_compose_up(
     second_cleanup_env = tmp_path / "second-cleanup.env"
     restore_ready = int(
         restore_exit == 0
+        and restored_service_exit == 0
+        and restored_service == "app"
         and restored_state == "running"
         and restored_health == "healthy"
+    )
+    restored_service_command = (
+        f"    echo {restored_service}\r\n" if restored_service is not None else ""
     )
     restored_state_output = restored_state or "exited"
     restored_health_command = (
@@ -710,6 +723,11 @@ def test_setup_restores_preexisting_active_deployment_after_failed_compose_up(
         ")\r\n"
         "echo %*|findstr /c:\"com.docker.compose.service\" >nul\r\n"
         "if not errorlevel 1 (\r\n"
+        "  echo %*|findstr /c:\"restored-container\" >nul\r\n"
+        "  if not errorlevel 1 (\r\n"
+        f"{restored_service_command}"
+        f"    exit /b {restored_service_exit}\r\n"
+        "  )\r\n"
         "  echo app\r\n"
         "  exit /b 0\r\n"
         ")\r\n"
@@ -804,9 +822,11 @@ def test_setup_restores_preexisting_active_deployment_after_failed_compose_up(
     assert commands[10].endswith(" up -d --wait --wait-timeout 120")
     if restore_exit == 0:
         assert commands[11].endswith(" ps -a -q --orphans")
-        assert "{{.State.Status}} restored-container" in commands[12]
-        if restored_state == "running":
-            assert "{{.State.Health.Status}} restored-container" in commands[13]
+        assert "com.docker.compose.service" in commands[12]
+        if restored_service_exit == 0 and restored_service == "app":
+            assert "{{.State.Status}} restored-container" in commands[13]
+            if restored_state == "running":
+                assert "{{.State.Health.Status}} restored-container" in commands[14]
     if not expect_restored:
         if restore_exit == 0:
             assert commands[-1].endswith(" down --remove-orphans")

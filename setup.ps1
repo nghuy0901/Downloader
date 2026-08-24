@@ -278,14 +278,20 @@ if (-not $SkipDocker) {
                     $restoreErrorMessage = "$($setupError.Exception.Message) Khôi phục ứng dụng trước đó không đạt trạng thái running/healthy: project không có đúng một container."
                 }
                 else {
-                    $restoredContainerState = [string](docker inspect --format '{{.State.Status}}' $restoredContainers[0])
-                    if ($LASTEXITCODE -ne 0 -or ([string]$restoredContainerState).Trim() -ne "running") {
-                        $restoreErrorMessage = "$($setupError.Exception.Message) Khôi phục ứng dụng trước đó không đạt trạng thái running/healthy: container không running."
+                    $restoredContainerService = [string](docker inspect --format '{{ index .Config.Labels "com.docker.compose.service" }}' $restoredContainers[0])
+                    if ($LASTEXITCODE -ne 0 -or ([string]$restoredContainerService).Trim() -ne "app") {
+                        $restoreErrorMessage = "$($setupError.Exception.Message) Khôi phục ứng dụng trước đó không đạt trạng thái running/healthy: container không thuộc service app."
                     }
                     else {
-                        $restoredContainerHealth = [string](docker inspect --format '{{.State.Health.Status}}' $restoredContainers[0])
-                        if ($LASTEXITCODE -ne 0 -or ([string]$restoredContainerHealth).Trim() -ne "healthy") {
-                            $restoreErrorMessage = "$($setupError.Exception.Message) Khôi phục ứng dụng trước đó không đạt trạng thái running/healthy: container không healthy."
+                        $restoredContainerState = [string](docker inspect --format '{{.State.Status}}' $restoredContainers[0])
+                        if ($LASTEXITCODE -ne 0 -or ([string]$restoredContainerState).Trim() -ne "running") {
+                            $restoreErrorMessage = "$($setupError.Exception.Message) Khôi phục ứng dụng trước đó không đạt trạng thái running/healthy: container không running."
+                        }
+                        else {
+                            $restoredContainerHealth = [string](docker inspect --format '{{.State.Health.Status}}' $restoredContainers[0])
+                            if ($LASTEXITCODE -ne 0 -or ([string]$restoredContainerHealth).Trim() -ne "healthy") {
+                                $restoreErrorMessage = "$($setupError.Exception.Message) Khôi phục ứng dụng trước đó không đạt trạng thái running/healthy: container không healthy."
+                            }
                         }
                     }
                 }
