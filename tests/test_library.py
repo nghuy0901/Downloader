@@ -342,6 +342,33 @@ def test_place_completed_uses_unique_attempt_owned_filenames_and_journal(tmp_pat
     assert second_journal["final_path"] == str(second_path)
 
 
+def test_place_completed_and_recovery_use_copy_fallback_with_same_ownership(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library = Library(tmp_path / "library")
+    library.ensure_structure()
+    job_dir = library.temp_dir / "copy-attempt"
+    job_dir.mkdir()
+    source = job_dir / "normalized.mp4"
+    source.write_bytes(b"copied video")
+
+    def unsupported_hardlink(*_: object) -> None:
+        raise OSError(errno.EPERM, "hard links unavailable")
+
+    monkeypatch.setattr("app.library.os.link", unsupported_hardlink)
+    relative = library.place_completed(
+        source, "youtube_abc_Title.mp4", "youtube", "abc", record_id=1
+    )
+    final = library.resolve_relative_path(relative)
+    assert final.read_bytes() == b"copied video"
+    assert "__lvdl_" in final.name
+
+    library.recover_attempt_placements(lambda _: ("processing", None))
+    assert not final.exists()
+    assert source.read_bytes() == b"copied video"
+    assert not (job_dir / "placement.json").exists()
+
+
 def test_place_completed_rejects_sources_outside_temp_and_symlinks(tmp_path: Path) -> None:
     library = Library(tmp_path / "library")
     library.ensure_structure()

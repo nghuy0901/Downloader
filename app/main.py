@@ -25,7 +25,7 @@ def create_app(
     async def lifespan(app: FastAPI):
         library.ensure_structure()
         database.initialize()
-        library.recover_pending_placements(
+        library.recover_attempt_placements(
             lambda record_id: (
                 (record.status, record.file_path)
                 if (record := repository.get_by_id(record_id)) is not None

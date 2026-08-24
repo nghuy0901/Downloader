@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 from app.config import Settings
 from app.database import VideoRecord
-from app.library import Library, LibraryInitializationError
+from app.library import Library, LibraryInitializationError, LibraryMoveRollbackError
 from app.main import create_app
 
 
@@ -375,17 +375,68 @@ def test_attempt_recovery_is_idempotent_after_journal_cleanup_failure(
 
     monkeypatch.setattr(Path, "unlink", fail_journal_cleanup)
     with pytest.raises(OSError, match="journal cleanup"):
-        library.recover_pending_placements(lambda _: ("processing", None))
+        library.recover_attempt_placements(lambda _: ("processing", None))
 
     assert source.read_bytes() == b"video"
     assert not final.exists()
     assert journal.is_file()
 
     monkeypatch.setattr(Path, "unlink", original_unlink)
-    library.recover_pending_placements(lambda _: ("processing", None))
-    library.recover_pending_placements(lambda _: ("processing", None))
+    library.recover_attempt_placements(lambda _: ("processing", None))
+    library.recover_attempt_placements(lambda _: ("processing", None))
     assert source.read_bytes() == b"video"
     assert not journal.exists()
+
+
+def test_startup_cleans_attempt_hardlinks_left_by_failed_move_rollback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = settings_for(tmp_path / "library")
+    first_app = create_app(settings)
+    with TestClient(first_app):
+        repository = first_app.state.repository
+        library = first_app.state.library
+        record = repository.insert(
+            VideoRecord(
+                platform="youtube", platform_video_id="hardlinks", source_url="https://example.test",
+                canonical_url="https://example.test", title="Hardlinks",
+            )
+        )
+        record = repository.transition(record.id, "downloading")
+        record = repository.transition(record.id, "processing")
+        job_dir = library.temp_dir / "hardlink-job"
+        job_dir.mkdir()
+        source = job_dir / "normalized.mp4"
+        source.write_bytes(b"video")
+        original_unlink = Path.unlink
+
+        def fail_move_cleanup(path: Path, *args: object, **kwargs: object) -> None:
+            if path == source:
+                raise OSError("simulated source unlink failure")
+            if path.parent == library.bank_dir and "__lvdl_" in path.name:
+                raise OSError("simulated destination rollback failure")
+            original_unlink(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "unlink", fail_move_cleanup)
+        with pytest.raises(LibraryMoveRollbackError, match="rollback failed"):
+            library.place_completed(
+                source,
+                library.safe_filename(record.platform, record.platform_video_id, record.title),
+                record.platform,
+                record.platform_video_id,
+                record_id=record.id,
+            )
+        monkeypatch.setattr(Path, "unlink", original_unlink)
+        final = next(library.bank_dir.iterdir())
+        assert source.samefile(final)
+        assert (job_dir / "placement.json").is_file()
+
+    second_app = create_app(settings)
+    with TestClient(second_app):
+        recovered = second_app.state.repository.get_by_id(record.id)
+        assert recovered is not None and recovered.status == "failed"
+        assert list(second_app.state.library.bank_dir.iterdir()) == []
+        assert list(second_app.state.library.temp_dir.iterdir()) == []
 
 
 def test_startup_removes_stale_final_file_after_successful_retry(

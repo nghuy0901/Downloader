@@ -319,7 +319,7 @@ def test_committed_bank_transition_does_not_depend_on_a_second_read(
     assert library.resolve_relative_path(Path(record.file_path)).read_bytes() == b"normalized"
 
 
-def test_journal_rewrite_failure_rolls_pending_file_back_before_job_cleanup(
+def test_journal_write_failure_leaves_no_bank_file_or_job_directory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     library, repository, manager = services(
@@ -328,17 +328,10 @@ def test_journal_rewrite_failure_rolls_pending_file_back_before_job_cleanup(
         normalizer=successful_normalizer,
         thumbnail_fetcher=lambda *_: None,
     )
-    original_write = library._write_placement_journal
-    writes = 0
+    def fail_journal_write(*_: object, **__: object) -> None:
+        raise OSError("simulated journal write failure")
 
-    def fail_second_write(*args: object, **kwargs: object) -> None:
-        nonlocal writes
-        writes += 1
-        if writes == 2:
-            raise OSError("simulated journal rewrite failure")
-        original_write(*args, **kwargs)
-
-    monkeypatch.setattr(library, "_write_placement_journal", fail_second_write)
+    monkeypatch.setattr(library, "_write_placement_journal", fail_journal_write)
     try:
         manager.start("https://youtu.be/abc123DEF45")
         failed = wait_for(manager, "failed")
@@ -350,46 +343,78 @@ def test_journal_rewrite_failure_rolls_pending_file_back_before_job_cleanup(
     assert list(library.temp_dir.iterdir()) == []
 
 
-def test_unresolved_pending_placement_keeps_its_startup_journal(
+def test_database_and_rollback_failure_keeps_attempt_owned_file_and_journal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    library, _, manager = services(
+    library, repository, manager = services(
         tmp_path,
         media_downloader=successful_downloader([]),
         normalizer=successful_normalizer,
         thumbnail_fetcher=lambda *_: None,
     )
-    original_write = library._write_placement_journal
-    original_move = library._move_without_overwrite
-    writes = 0
-    moves = 0
+    original_transition = repository.transition
 
-    def fail_second_write(*args: object, **kwargs: object) -> None:
-        nonlocal writes
-        writes += 1
-        if writes == 2:
-            raise OSError("simulated journal rewrite failure")
-        original_write(*args, **kwargs)
+    def fail_bank_transition(
+        video_id: int | None, target_status: str, **changes: object
+    ) -> VideoRecord:
+        if target_status == "bank":
+            raise sqlite3.OperationalError("simulated database failure")
+        return original_transition(video_id, target_status, **changes)
 
-    def fail_rollback(source: Path, destination: Path) -> None:
-        nonlocal moves
-        moves += 1
-        if moves == 2:
-            raise OSError("simulated rollback failure")
-        original_move(source, destination)
+    def fail_rollback(_: Path, __: Path) -> None:
+        raise OSError("simulated rollback failure")
 
-    monkeypatch.setattr(library, "_write_placement_journal", fail_second_write)
-    monkeypatch.setattr(library, "_move_without_overwrite", fail_rollback)
+    monkeypatch.setattr(repository, "transition", fail_bank_transition)
+    monkeypatch.setattr(library, "return_completed_to_temp", fail_rollback)
     try:
         manager.start("https://youtu.be/abc123DEF45")
-        wait_for(manager, "failed")
+        failed = wait_for(manager, "failed")
     finally:
         manager.close()
 
+    assert repository.get_by_id(failed.record_id).status == "failed"  # type: ignore[union-attr]
     job_dirs = list(library.temp_dir.iterdir())
     assert len(job_dirs) == 1
     assert (job_dirs[0] / "placement.json").is_file()
-    assert any(path.name.startswith(".pending-") for path in library.bank_dir.iterdir())
+    bank_files = list(library.bank_dir.iterdir())
+    assert len(bank_files) == 1
+    assert "__lvdl_" in bank_files[0].name
+
+
+def test_committed_cleanup_failure_keeps_journal_for_startup_recovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library, repository, manager = services(
+        tmp_path,
+        media_downloader=successful_downloader([]),
+        normalizer=successful_normalizer,
+        thumbnail_fetcher=lambda *_: None,
+    )
+    original_finish = library.finish_placement
+
+    def fail_cleanup(_: Path) -> None:
+        raise OSError("simulated journal cleanup failure")
+
+    monkeypatch.setattr(library, "finish_placement", fail_cleanup)
+    try:
+        manager.start("https://youtu.be/abc123DEF45")
+        completed = wait_for(manager, "completed")
+    finally:
+        manager.close()
+
+    record = repository.get_by_id(completed.record_id)
+    assert record is not None and record.status == "bank" and record.file_path is not None
+    job_dirs = list(library.temp_dir.iterdir())
+    assert len(job_dirs) == 1
+    assert (job_dirs[0] / "placement.json").is_file()
+
+    monkeypatch.setattr(library, "finish_placement", original_finish)
+    library.recover_attempt_placements(lambda _: (record.status, record.file_path))
+    library.clear_temp()
+    final = library.resolve_relative_path(Path(record.file_path))
+    assert final.read_bytes() == b"normalized"
+    assert list(library.bank_dir.iterdir()) == [final]
+    assert list(library.temp_dir.iterdir()) == []
 
 
 def test_thumbnail_failure_is_nonfatal(tmp_path: Path) -> None:

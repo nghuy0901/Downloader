@@ -178,7 +178,7 @@ class Library:
         """Remove a placement journal after its database handoff is resolved."""
         (job_dir / "placement.json").unlink(missing_ok=True)
 
-    def recover_pending_placements(
+    def recover_attempt_placements(
         self, state_for: Callable[[int], tuple[str | None, str | None]]
     ) -> None:
         """Resolve attempt-owned Bank moves whose database handoff was interrupted."""
