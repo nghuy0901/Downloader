@@ -163,13 +163,15 @@ input[type="url"], input[type="search"], select {
 .preview-panel { margin-top: 1.2rem; padding-top: 1rem; border-top: 1px dashed var(--line); }
 .preview-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: 0.8rem; }
 .preview-head h3 { margin: 0; font: 800 1.35rem/1 var(--display); letter-spacing: -0.025em; }
+.preview-stage { display: flex; justify-content: center; max-inline-size: 100%; }
 .preview-frame {
   --preview-ratio: 16 / 9;
   --focus-x: 50%;
   --focus-y: 50%;
   position: relative;
-  width: min(100%, 760px);
-  max-height: 68vh;
+  inline-size: auto;
+  block-size: min(68vh, 520px);
+  max-inline-size: min(100%, 760px);
   aspect-ratio: var(--preview-ratio);
   overflow: hidden;
   border: 2px solid var(--ink);
@@ -199,7 +201,7 @@ input[type="url"], input[type="search"], select {
 #preview-drag-surface:focus-visible { outline: 3px solid var(--vermillion); outline-offset: -5px; }
 .preview-controls {
   display: grid;
-  grid-template-columns: auto minmax(150px, 220px) minmax(230px, 1fr) auto;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
   align-items: end;
   gap: 0.75rem;
   margin-top: 0.8rem;
@@ -208,7 +210,7 @@ input[type="url"], input[type="search"], select {
 .preview-controls > label { align-self: center; }
 .preview-controls fieldset { min-width: 0; margin: 0; padding: 0.45rem 0.65rem 0.55rem; border: 1px solid var(--line); }
 .preview-controls legend { padding: 0 0.25rem; color: var(--muted); }
-.preview-controls fieldset label { margin-right: 0.65rem; white-space: nowrap; }
+.preview-controls fieldset label { display: block; margin: 0.35rem 0; }
 .preview-controls input[type="radio"] { accent-color: var(--cobalt); }
 
 .library-panel { padding: clamp(1rem, 4vw, 2rem); }
@@ -320,7 +322,7 @@ dialog::backdrop { background: rgba(23, 32, 54, 0.65); backdrop-filter: blur(2px
   .section-number { display: none; }
   .section-heading { flex-direction: column; gap: 0.6rem; }
   .download-row, .filters { grid-template-columns: 1fr; }
-  .preview-frame { width: 100%; max-height: 62vh; }
+  .preview-frame { block-size: min(62vh, 520px); }
   .preview-controls { grid-template-columns: 1fr; align-items: stretch; }
   .preview-controls > label { align-self: auto; }
   .preview-controls fieldset label { display: block; margin: 0.35rem 0; }

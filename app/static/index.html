@@ -58,11 +58,13 @@
               <div><p class="kicker">Xem trước</p><h3 id="preview-title">Căn khung video</h3></div>
               <button id="preview-cancel" class="icon-button" type="button" aria-label="Hủy video tạm">×</button>
             </div>
-            <div id="preview-frame" class="preview-frame is-original">
-              <video id="preview-background" muted playsinline aria-hidden="true"></video>
-              <video id="preview-video" controls playsinline preload="metadata"></video>
-              <div id="preview-drag-surface" tabindex="0" role="application"
-                   aria-label="Kéo hoặc dùng phím mũi tên để căn vùng cắt" hidden></div>
+            <div class="preview-stage">
+              <div id="preview-frame" class="preview-frame is-original">
+                <video id="preview-background" muted playsinline aria-hidden="true"></video>
+                <video id="preview-video" controls playsinline preload="metadata"></video>
+                <div id="preview-drag-surface" tabindex="0" role="application"
+                     aria-label="Kéo hoặc dùng phím mũi tên để căn vùng cắt" hidden></div>
+              </div>
             </div>
             <div class="preview-controls">
               <label for="preview-ratio">Tỷ lệ</label>
