@@ -1,7 +1,7 @@
-"""Single-worker background download orchestration."""
+"""Single-worker two-stage preview and download orchestration."""
 
 from collections.abc import Callable
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 import errno
@@ -16,29 +16,52 @@ from uuid import uuid4
 
 from app.catalog import VideoCatalog
 from app.database import VideoRecord, VideoRepository
-from app.downloader import _download_media, _take_download_cookies, download_media
+from app.downloader import (
+    MediaMetadata,
+    SingleVideoNotSupportedError,
+    _download_media,
+    _take_download_cookies,
+    download_media,
+)
 from app.library import Library
-from app.media import MediaProcessingError, MediaResult, normalize_media
+from app.media import Framing, MediaProcessingError, MediaResult, normalize_media, render_media
 from app.platforms import UnsupportedUrlError
 from app.thumbnails import fetch_thumbnail
 
 
 logger = logging.getLogger(__name__)
+PREVIEW_TTL_SECONDS = 3600
 
 
 class DownloadBusyError(RuntimeError):
-    """A second job cannot be queued while the only worker is active."""
+    """The single preview worker or session slot is already occupied."""
+
+
+class PreviewNotFoundError(LookupError):
+    """The requested preview session does not exist."""
+
+
+class PreviewExpiredError(PreviewNotFoundError):
+    """The requested preview session expired from inactivity."""
+
+
+class PreviewInvalidStateError(RuntimeError):
+    """The requested operation is not valid for the preview's current state."""
 
 
 @dataclass(frozen=True, slots=True)
 class JobSnapshot:
     stage: str
     url: str
+    preview_id: str = ""
     record_id: int | None = None
     location: str | None = None
     progress_percent: float | None = None
     speed_bytes_per_second: float | None = None
     total_bytes: int | None = None
+    title: str | None = None
+    width: int | None = None
+    height: int | None = None
     error_code: str | None = None
     error_message: str | None = None
 
@@ -50,13 +73,27 @@ class JobFailure:
     cause: Exception
 
 
+@dataclass(slots=True)
+class PreviewSession:
+    preview_id: str
+    url: str
+    allow_duplicate: bool
+    metadata: MediaMetadata | None
+    job_dir: Path
+    preview_path: Path
+    record_id: int | None
+    touched_at: float
+    snapshot: JobSnapshot
+
+
 MediaDownloader = Callable[..., Path]
 Normalizer = Callable[[Path, Path], MediaResult]
+Renderer = Callable[[Path, Path, Framing], MediaResult]
 ThumbnailFetcher = Callable[[str | None, Library, str, str], Path | None]
 
 
 class DownloadManager:
-    """Run one download at a time and retain its latest immutable snapshot."""
+    """Run one preview session at a time and retain its immutable snapshots."""
 
     def __init__(
         self,
@@ -66,6 +103,7 @@ class DownloadManager:
         catalog: VideoCatalog | None = None,
         media_downloader: MediaDownloader = download_media,
         normalizer: Normalizer = normalize_media,
+        renderer: Renderer = render_media,
         thumbnail_fetcher: ThumbnailFetcher = fetch_thumbnail,
     ) -> None:
         self.repository = repository
@@ -73,86 +111,272 @@ class DownloadManager:
         self.catalog = catalog or VideoCatalog(repository)
         self.media_downloader = media_downloader
         self.normalizer = normalizer
+        self.renderer = renderer
         self.thumbnail_fetcher = thumbnail_fetcher
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="video-download")
         self._lock = threading.Lock()
+        self._session: PreviewSession | None = None
         self._snapshot: JobSnapshot | None = None
-        self._future: Future[None] | None = None
+        self._worker_active = False
         self._closed = False
-        self._last_progress_write = float("-inf")
+        self._expired_ids: set[str] = set()
 
     def start(self, url: str) -> JobSnapshot:
+        """Legacy adapter: start preparing, but do not auto-finalize."""
+        return self.prepare(url)
+
+    def prepare(self, url: str, allow_duplicate: bool = False) -> JobSnapshot:
         with self._lock:
             if self._closed:
                 raise RuntimeError("Download manager is closed")
-            if self._future is not None and not self._future.done():
-                raise DownloadBusyError("A download is already active")
-            snapshot = JobSnapshot(stage="checking", url=url)
+            self._expire_locked()
+            if self._worker_active:
+                raise DownloadBusyError("A preview operation is already active")
+            if self._session is not None:
+                if self._session.snapshot.stage == "preview_ready":
+                    raise DownloadBusyError("A preview is waiting to be finalized or cancelled")
+                if not self._cleanup_session_locked(self._session):
+                    raise DownloadBusyError("A previous placement requires startup recovery")
+            preview_id = str(uuid4())
+            job_dir = self.library.temp_dir / preview_id
+            snapshot = JobSnapshot(stage="checking", url=url, preview_id=preview_id)
+            session = PreviewSession(
+                preview_id=preview_id,
+                url=url,
+                allow_duplicate=allow_duplicate,
+                metadata=None,
+                job_dir=job_dir,
+                preview_path=job_dir / "preview.mp4",
+                record_id=None,
+                touched_at=time.monotonic(),
+                snapshot=snapshot,
+            )
+            self._session = session
             self._snapshot = snapshot
-            self._last_progress_write = float("-inf")
-            self._future = self._executor.submit(self._run, url)
+            self._worker_active = True
+            self._executor.submit(self._run_prepare, preview_id)
             return snapshot
 
-    def get_snapshot(self) -> JobSnapshot | None:
+    def status(self, preview_id: str) -> JobSnapshot:
+        with self._lock:
+            session = self._session_for_locked(preview_id)
+            return session.snapshot
+
+    def get_snapshot(self, preview_id: str | None = None) -> JobSnapshot | None:
+        """Return a named session snapshot, or the latest snapshot for legacy callers."""
+        if preview_id is not None:
+            return self.status(preview_id)
         with self._lock:
             return self._snapshot
+
+    def preview_path(self, preview_id: str) -> Path:
+        with self._lock:
+            session = self._session_for_locked(preview_id)
+            job_dir = session.job_dir
+            preview = session.preview_path
+            try:
+                temp_dir = self.library.temp_dir.resolve(strict=True)
+                if _is_link(job_dir) or _is_link(preview):
+                    raise PreviewInvalidStateError("Preview paths cannot be links")
+                resolved_job = job_dir.resolve(strict=True)
+                expected_job = temp_dir / preview_id
+                if resolved_job != expected_job or not resolved_job.is_dir():
+                    raise PreviewInvalidStateError("Preview directory is outside managed temp")
+                resolved_preview = preview.resolve(strict=True)
+                if resolved_preview.parent != resolved_job or not resolved_preview.is_file():
+                    raise PreviewInvalidStateError("Preview media is missing or invalid")
+            except FileNotFoundError as error:
+                raise PreviewInvalidStateError("Preview media is missing or invalid") from error
+            return resolved_preview
+
+    def finalize(self, preview_id: str, framing: Framing) -> JobSnapshot:
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("Download manager is closed")
+            session = self._session_for_locked(preview_id)
+            framing.validate()
+            if self._worker_active:
+                raise PreviewInvalidStateError("A preview operation is still active")
+            retryable_failure = (
+                session.snapshot.stage == "failed"
+                and session.metadata is not None
+                and session.preview_path.is_file()
+            )
+            if session.snapshot.stage != "preview_ready" and not retryable_failure:
+                raise PreviewInvalidStateError("Preview is not ready to finalize")
+            snapshot = replace(
+                session.snapshot,
+                stage="processing",
+                progress_percent=100.0,
+                speed_bytes_per_second=None,
+                total_bytes=None,
+                error_code=None,
+                error_message=None,
+            )
+            self._set_session_snapshot_locked(session, snapshot)
+            self._worker_active = True
+            self._executor.submit(self._run_finalize, preview_id, framing)
+            return snapshot
+
+    def cancel(self, preview_id: str) -> JobSnapshot:
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("Download manager is closed")
+            session = self._session_for_locked(preview_id)
+            if self._worker_active or session.snapshot.stage not in {
+                "duplicate",
+                "preview_ready",
+                "failed",
+            }:
+                raise PreviewInvalidStateError("Preview cannot be cancelled in its current state")
+            if not self._cleanup_session_locked(session):
+                raise PreviewInvalidStateError("Placement evidence requires startup recovery")
+            snapshot = replace(
+                session.snapshot,
+                stage="cancelled",
+                location=None,
+                error_code=None,
+                error_message=None,
+            )
+            self._set_session_snapshot_locked(session, snapshot)
+            return snapshot
 
     def close(self) -> None:
         with self._lock:
             self._closed = True
         self._executor.shutdown(wait=True)
+        with self._lock:
+            if self._session is not None:
+                self._cleanup_session_locked(self._session)
 
-    def _run(self, url: str) -> None:
-        record: VideoRecord | None = None
-        job_dir: Path | None = None
-        placed_path: Path | None = None
+    def _run_prepare(self, preview_id: str) -> None:
+        session = self._session_for_worker(preview_id)
+        if session is None:
+            return
         try:
-            prepared = self.catalog.prepare(url)
-            record = prepared.record
-            if prepared.duplicate:
-                self._set_snapshot(
+            inspection = self.catalog.inspect(
+                session.url, allow_duplicate=session.allow_duplicate
+            )
+            session.metadata = inspection.metadata
+            if inspection.duplicate is not None and not session.allow_duplicate:
+                record = inspection.duplicate
+                self._finish_worker(
+                    session,
                     JobSnapshot(
                         stage="duplicate",
-                        url=url,
+                        url=session.url,
+                        preview_id=preview_id,
                         record_id=record.id,
-                        location=prepared.location,
+                        location=inspection.location or record.status,
                         progress_percent=record.progress_percent,
-                    )
+                        title=record.title,
+                        width=record.width,
+                        height=record.height,
+                    ),
                 )
                 return
-            record = self.repository.transition(record.id, "downloading", progress_percent=0.0)
-            self._set_snapshot(
-                JobSnapshot(stage="downloading", url=url, record_id=record.id, progress_percent=0.0)
+            session.job_dir.mkdir()
+            self._set_worker_snapshot(
+                session,
+                JobSnapshot(
+                    stage="downloading",
+                    url=session.url,
+                    preview_id=preview_id,
+                    progress_percent=0.0,
+                    title=inspection.metadata.title,
+                    width=inspection.metadata.width,
+                    height=inspection.metadata.height,
+                ),
             )
-            job_dir = self.library.temp_dir / f"{record.id}-{uuid4().hex}"
-            job_dir.mkdir()
-            download_options: dict[str, Any] = {
-                "progress_hook": self._progress_hook,
+            options: dict[str, Any] = {
+                "progress_hook": lambda event: self._progress_hook(preview_id, event),
                 "postprocessor_hook": self._postprocessor_hook,
             }
-            if prepared.metadata.download_info is not None:
-                download_options["info"] = prepared.metadata.download_info
-            cookies = _take_download_cookies(prepared.metadata)
+            if inspection.metadata.download_info is not None:
+                options["info"] = inspection.metadata.download_info
+            cookies = _take_download_cookies(inspection.metadata)
             if self.media_downloader is download_media:
                 source = _download_media(
-                    prepared.metadata.canonical_url,
-                    job_dir,
+                    inspection.metadata.canonical_url,
+                    session.job_dir,
                     cookies=cookies,
-                    **download_options,
+                    **options,
                 )
             else:
                 source = self.media_downloader(
-                    prepared.metadata.canonical_url, job_dir, **download_options
+                    inspection.metadata.canonical_url, session.job_dir, **options
                 )
-            record = self.repository.transition(record.id, "processing", progress_percent=100.0)
-            self._set_snapshot(
-                JobSnapshot(stage="processing", url=url, record_id=record.id, progress_percent=100.0)
+            result = self.normalizer(source, session.preview_path)
+            _require_exact_result(result, session.preview_path, "preview")
+            self._finish_worker(
+                session,
+                JobSnapshot(
+                    stage="preview_ready",
+                    url=session.url,
+                    preview_id=preview_id,
+                    progress_percent=100.0,
+                    title=inspection.metadata.title,
+                    width=result.probe.width,
+                    height=result.probe.height,
+                ),
             )
-            result = self.normalizer(source, job_dir / "normalized.mp4")
+        except Exception as error:
+            failure = map_job_error(error)
+            logger.exception("Preview preparation failed with %s", failure.error_code)
+            self._cleanup_path(session.job_dir)
+            self._finish_worker(
+                session,
+                JobSnapshot(
+                    stage="failed",
+                    url=session.url,
+                    preview_id=preview_id,
+                    progress_percent=self._progress_percent(preview_id),
+                    title=session.metadata.title if session.metadata else None,
+                    error_code=failure.error_code,
+                    error_message=failure.error_message,
+                ),
+            )
+
+    def _run_finalize(self, preview_id: str, framing: Framing) -> None:
+        session = self._session_for_worker(preview_id)
+        if session is None or session.metadata is None:
+            return
+        record: VideoRecord | None = None
+        placed_path: Path | None = None
+        try:
+            reservation = self.catalog.reserve(
+                session.metadata,
+                allow_duplicate=session.allow_duplicate,
+                retry_record_id=session.record_id,
+            )
+            record = reservation.record
+            session.record_id = record.id
+            if reservation.duplicate:
+                self._cleanup_path(session.job_dir)
+                self._finish_worker(
+                    session,
+                    replace(
+                        session.snapshot,
+                        stage="duplicate",
+                        record_id=record.id,
+                        location=reservation.location,
+                        progress_percent=record.progress_percent,
+                    ),
+                )
+                return
+            self._set_finalize_stage(session, "checking", record.id, None)
+            record = self.repository.transition(record.id, "downloading", progress_percent=0.0)
+            self._set_finalize_stage(session, "downloading", record.id, 0.0)
+            record = self.repository.transition(record.id, "processing", progress_percent=100.0)
+            self._set_finalize_stage(session, "processing", record.id, 100.0)
+            final_temp = session.job_dir / "final.mp4"
+            final_temp.unlink(missing_ok=True)
+            result = self.renderer(session.preview_path, final_temp, framing)
+            _require_exact_result(result, final_temp, "final media")
             filename = self.library.safe_filename(
                 record.platform, record.platform_video_id, record.title
             )
-            thumbnail_path = self._thumbnail(prepared.metadata.thumbnail_url, record)
+            thumbnail_path = self._thumbnail(session.metadata.thumbnail_url, record)
             with self.library.operation_lock:
                 relative_path = self.library.place_completed(
                     result.path,
@@ -163,7 +387,6 @@ class DownloadManager:
                 )
                 placed_path = relative_path
                 final_path = self.library.resolve_relative_path(relative_path)
-                downloaded_at = datetime.now(UTC).isoformat()
                 record = self.repository.transition(
                     record.id,
                     "bank",
@@ -172,43 +395,48 @@ class DownloadManager:
                     file_size=final_path.stat().st_size,
                     width=result.probe.width,
                     height=result.probe.height,
-                    downloaded_at=downloaded_at,
+                    downloaded_at=datetime.now(UTC).isoformat(),
                     progress_percent=100.0,
                     error_code=None,
                     error_message=None,
                 )
                 placed_path = None
             try:
-                self.library.finish_placement(job_dir)
+                self.library.finish_placement(session.job_dir)
             except OSError:
                 logger.warning("Committed placement journal will be reconciled at startup", exc_info=True)
-            self._cleanup(job_dir)
-            job_dir = None
-            self._set_snapshot(
-                JobSnapshot(
+            self._cleanup_path(session.job_dir)
+            self._finish_worker(
+                session,
+                replace(
+                    session.snapshot,
                     stage="completed",
-                    url=url,
                     record_id=record.id,
                     location=str(relative_path),
                     progress_percent=100.0,
-                )
+                ),
             )
         except Exception as error:
             failure = map_job_error(error)
-            logger.exception("Download job failed with %s", failure.error_code)
-            if placed_path is not None and job_dir is not None:
+            logger.exception("Preview finalization failed with %s", failure.error_code)
+            if placed_path is not None:
                 try:
-                    self.library.return_completed_to_temp(
-                        placed_path, job_dir / "rolled-back.mp4"
-                    )
-                    self.library.finish_placement(job_dir)
+                    rolled_back = session.job_dir / "rolled-back.mp4"
+                    rolled_back.unlink(missing_ok=True)
+                    self.library.return_completed_to_temp(placed_path, rolled_back)
+                    self.library.finish_placement(session.job_dir)
+                    rolled_back.unlink(missing_ok=True)
                 except Exception:
                     logger.exception("Could not roll back uncommitted Bank file")
-            self._cleanup(job_dir)
-            job_dir = None
+            if not (session.job_dir / "placement.json").exists():
+                (session.job_dir / "final.mp4").unlink(missing_ok=True)
             if record is not None:
                 current = self.repository.get_by_id(record.id)
-                if current is not None and current.status in {"checking", "downloading", "processing"}:
+                if current is not None and current.status in {
+                    "checking",
+                    "downloading",
+                    "processing",
+                }:
                     try:
                         record = self.repository.transition(
                             current.id,
@@ -217,47 +445,42 @@ class DownloadManager:
                             error_message=failure.error_message,
                         )
                     except Exception:
-                        logger.exception("Could not persist failed download state")
-            self._set_snapshot(
-                JobSnapshot(
+                        logger.exception("Could not persist failed finalization state")
+            self._finish_worker(
+                session,
+                replace(
+                    session.snapshot,
                     stage="failed",
-                    url=url,
-                    record_id=record.id if record else None,
-                    progress_percent=self._progress_percent(),
+                    record_id=record.id if record else session.record_id,
+                    progress_percent=self._progress_percent(preview_id),
                     error_code=failure.error_code,
                     error_message=failure.error_message,
-                )
+                ),
             )
-        finally:
-            self._cleanup(job_dir)
 
-    def _progress_hook(self, event: dict[str, Any]) -> None:
+    def _progress_hook(self, preview_id: str, event: dict[str, Any]) -> None:
         downloaded = _positive_number(event.get("downloaded_bytes"))
         total = _positive_number(event.get("total_bytes")) or _positive_number(
             event.get("total_bytes_estimate")
         )
         speed = _positive_number(event.get("speed"))
         with self._lock:
-            current = self._snapshot
-            if current is None:
+            session = self._session
+            if session is None or session.preview_id != preview_id:
                 return
-            percent = current.progress_percent
+            percent = session.snapshot.progress_percent
             if downloaded is not None and total is not None:
                 percent = max(0.0, min(100.0, downloaded * 100.0 / total))
-            self._snapshot = replace(
-                current,
-                stage="downloading",
-                progress_percent=percent,
-                speed_bytes_per_second=speed,
-                total_bytes=int(total) if total is not None else current.total_bytes,
+            self._set_session_snapshot_locked(
+                session,
+                replace(
+                    session.snapshot,
+                    stage="downloading",
+                    progress_percent=percent,
+                    speed_bytes_per_second=speed,
+                    total_bytes=int(total) if total is not None else session.snapshot.total_bytes,
+                ),
             )
-            record_id = current.record_id
-            now = time.monotonic()
-            persist = now - self._last_progress_write >= 1.0
-            if persist:
-                self._last_progress_write = now
-        if persist and record_id is not None:
-            self.repository.update(record_id, progress_percent=percent)
 
     def _postprocessor_hook(self, _: dict[str, Any]) -> None:
         return
@@ -271,17 +494,85 @@ class DownloadManager:
             logger.warning("Thumbnail download failed", exc_info=True)
             return None
 
-    def _set_snapshot(self, snapshot: JobSnapshot) -> None:
-        with self._lock:
-            self._snapshot = snapshot
+    def _set_finalize_stage(
+        self, session: PreviewSession, stage: str, record_id: int | None, progress: float | None
+    ) -> None:
+        self._set_worker_snapshot(
+            session,
+            replace(
+                session.snapshot,
+                stage=stage,
+                record_id=record_id,
+                progress_percent=progress,
+                error_code=None,
+                error_message=None,
+            ),
+        )
 
-    def _progress_percent(self) -> float | None:
+    def _set_worker_snapshot(self, session: PreviewSession, snapshot: JobSnapshot) -> None:
         with self._lock:
-            return self._snapshot.progress_percent if self._snapshot else None
+            if self._session is session:
+                self._set_session_snapshot_locked(session, snapshot)
 
-    def _cleanup(self, job_dir: Path | None) -> None:
-        if job_dir is not None and not (job_dir / "placement.json").exists():
+    def _finish_worker(self, session: PreviewSession, snapshot: JobSnapshot) -> None:
+        with self._lock:
+            if self._session is session:
+                self._set_session_snapshot_locked(session, snapshot)
+                self._worker_active = False
+
+    def _set_session_snapshot_locked(
+        self, session: PreviewSession, snapshot: JobSnapshot
+    ) -> None:
+        session.snapshot = snapshot
+        session.touched_at = time.monotonic()
+        self._snapshot = snapshot
+
+    def _session_for_worker(self, preview_id: str) -> PreviewSession | None:
+        with self._lock:
+            if self._session is None or self._session.preview_id != preview_id:
+                return None
+            return self._session
+
+    def _session_for_locked(self, preview_id: str) -> PreviewSession:
+        self._expire_locked(preview_id)
+        if preview_id in self._expired_ids:
+            raise PreviewExpiredError("Preview session expired")
+        if self._session is None or self._session.preview_id != preview_id:
+            raise PreviewNotFoundError("Preview session was not found")
+        self._session.touched_at = time.monotonic()
+        return self._session
+
+    def _expire_locked(self, requested_id: str | None = None) -> None:
+        session = self._session
+        if session is None or self._worker_active:
+            return
+        if time.monotonic() - session.touched_at <= PREVIEW_TTL_SECONDS:
+            return
+        self._expired_ids.add(session.preview_id)
+        if self._cleanup_session_locked(session):
+            self._session = None
+        else:
+            session.snapshot = replace(session.snapshot, stage="expired")
+            self._snapshot = session.snapshot
+        if requested_id == session.preview_id:
+            raise PreviewExpiredError("Preview session expired")
+
+    def _cleanup_session_locked(self, session: PreviewSession) -> bool:
+        if (session.job_dir / "placement.json").exists():
+            return False
+        self._cleanup_path(session.job_dir)
+        return True
+
+    @staticmethod
+    def _cleanup_path(job_dir: Path) -> None:
+        if job_dir.exists() and not (job_dir / "placement.json").exists():
             shutil.rmtree(job_dir, ignore_errors=True)
+
+    def _progress_percent(self, preview_id: str) -> float | None:
+        with self._lock:
+            if self._session is None or self._session.preview_id != preview_id:
+                return None
+            return self._session.snapshot.progress_percent
 
 
 def map_job_error(error: Exception) -> JobFailure:
@@ -290,19 +581,45 @@ def map_job_error(error: Exception) -> JobFailure:
     if isinstance(error, OSError) and error.errno == errno.ENOSPC or "no space left" in text:
         return JobFailure("disk_full", "The library disk is full. Free space and retry.", error)
     if isinstance(error, MediaProcessingError):
-        return JobFailure("ffmpeg", "The video could not be converted to a compatible MP4. Retry or update FFmpeg.", error)
+        return JobFailure(
+            "ffmpeg",
+            "The video could not be converted to a compatible MP4. Retry or update FFmpeg.",
+            error,
+        )
+    if isinstance(error, SingleVideoNotSupportedError):
+        return JobFailure(
+            "single_video_required", "Use one link that resolves to exactly one video.", error
+        )
     if isinstance(error, UnsupportedUrlError) or "unsupported url" in text:
-        return JobFailure("unsupported", "Use one supported public TikTok, Instagram Reel, or YouTube video link.", error)
+        return JobFailure(
+            "unsupported",
+            "Use one supported public TikTok, Instagram Reel, or YouTube video link.",
+            error,
+        )
     if any(term in text for term in ("private", "log in", "login", "sign in", "cookies")):
-        return JobFailure("login_required", "This video is private or requires login, which is not supported.", error)
+        return JobFailure(
+            "login_required",
+            "This video is private or requires login, which is not supported.",
+            error,
+        )
     if any(term in text for term in ("country", "geo", "region")):
-        return JobFailure("geo_restricted", "This video is not available in the current region.", error)
+        return JobFailure(
+            "geo_restricted", "This video is not available in the current region.", error
+        )
     if re.search(r"\bage[- ]restricted\b|confirm your age|age verification|\bover 18\b", text):
-        return JobFailure("age_restricted", "This age-restricted video cannot be downloaded without login.", error)
+        return JobFailure(
+            "age_restricted",
+            "This age-restricted video cannot be downloaded without login.",
+            error,
+        )
     if any(term in text for term in ("unavailable", "removed", "deleted", "not available")):
-        return JobFailure("unavailable", "The video is unavailable or has been removed.", error)
+        return JobFailure(
+            "unavailable", "The video is unavailable or has been removed.", error
+        )
     if any(term in text for term in ("timeout", "timed out", "network", "connection", "http error")):
-        return JobFailure("network", "The network request failed. Check the connection and retry.", error)
+        return JobFailure(
+            "network", "The network request failed. Check the connection and retry.", error
+        )
     return JobFailure("general", "The download failed. Retry the video or update yt-dlp.", error)
 
 
@@ -322,3 +639,16 @@ def _positive_number(value: object) -> float | None:
     if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0:
         return float(value)
     return None
+
+
+def _is_link(path: Path) -> bool:
+    return path.is_symlink() or path.is_junction()
+
+
+def _require_exact_result(result: MediaResult, expected: Path, label: str) -> None:
+    if (
+        result.path.absolute() != expected.absolute()
+        or _is_link(result.path)
+        or not result.path.is_file()
+    ):
+        raise MediaProcessingError(f"The {label} processor returned an invalid output path")

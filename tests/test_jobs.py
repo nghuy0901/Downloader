@@ -1,8 +1,6 @@
-from pathlib import Path
 from dataclasses import replace
-import json
 import sqlite3
-import subprocess
+from pathlib import Path
 import threading
 import time
 
@@ -10,18 +8,36 @@ import pytest
 
 from app.catalog import VideoCatalog
 from app.database import Database, VideoRecord, VideoRepository
-from app.downloader import MediaDownloadError, MediaMetadata, MetadataExtractionError
-from app.jobs import DownloadBusyError, DownloadManager, map_job_error
+from app.downloader import (
+    MediaDownloadError,
+    MediaMetadata,
+    MetadataExtractionError,
+    PlaylistNotSupportedError,
+    SingleVideoNotSupportedError,
+)
+from app.jobs import (
+    DownloadBusyError,
+    DownloadManager,
+    PreviewExpiredError,
+    PreviewInvalidStateError,
+    PreviewNotFoundError,
+    map_job_error,
+)
 from app.library import Library
-from app.media import MediaProcessingError, MediaProbe, MediaResult, normalize_media
+from app.media import Framing, MediaProcessingError, MediaProbe, MediaResult
 
 
-def metadata(url: str = "https://youtu.be/abc123DEF45") -> MediaMetadata:
+URL = "https://youtu.be/abc123DEF45"
+CANONICAL_URL = "https://www.youtube.com/watch?v=abc123DEF45"
+PROBE = MediaProbe("mov,mp4,m4a,3gp,3g2,mj2", "h264", 1280, 720, True, "aac")
+
+
+def metadata(url: str = URL) -> MediaMetadata:
     return MediaMetadata(
         platform="youtube",
         video_id="abc123DEF45",
         source_url=url,
-        canonical_url="https://www.youtube.com/watch?v=abc123DEF45",
+        canonical_url=CANONICAL_URL,
         title="A title",
         uploader="Creator",
         duration_seconds=12.5,
@@ -31,511 +47,527 @@ def metadata(url: str = "https://youtu.be/abc123DEF45") -> MediaMetadata:
     )
 
 
-def services(tmp_path: Path, **manager_kwargs: object) -> tuple[Library, VideoRepository, DownloadManager]:
+def services(tmp_path: Path, **kwargs: object) -> tuple[Library, VideoRepository, DownloadManager]:
     library = Library(tmp_path / "library")
     library.ensure_structure()
     database = Database(library.metadata_dir / "library.db")
     database.initialize()
     repository = VideoRepository(database)
-    catalog = VideoCatalog(repository, metadata_extractor=metadata)
-    manager = DownloadManager(repository, library, catalog=catalog, **manager_kwargs)
+    manager = DownloadManager(
+        repository,
+        library,
+        catalog=VideoCatalog(repository, metadata_extractor=metadata),
+        **kwargs,
+    )
     return library, repository, manager
 
 
-def wait_for(manager: DownloadManager, stage: str, timeout: float = 5) -> object:
+def wait_for(manager: DownloadManager, preview_id: str, stage: str, timeout: float = 5):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        snapshot = manager.get_snapshot()
-        if snapshot is not None and snapshot.stage == stage:
+        snapshot = manager.status(preview_id)
+        if snapshot.stage == stage:
             return snapshot
         time.sleep(0.01)
-    raise AssertionError(f"job did not reach {stage}: {manager.get_snapshot()}")
+    raise AssertionError(f"preview did not reach {stage}: {manager.status(preview_id)}")
 
 
-def successful_downloader(calls: list[str]):
-    def download(url: str, job_dir: Path, *, progress_hook: object, postprocessor_hook: object) -> Path:
+def downloader(calls: list[str]):
+    def download(url: str, job_dir: Path, *, progress_hook: object, postprocessor_hook: object, **_: object) -> Path:
         calls.append(url)
         source = job_dir / "source.mkv"
         source.write_bytes(b"source")
-        progress_hook({"status": "downloading", "downloaded_bytes": 50, "total_bytes": 100, "speed": 25})
-        progress_hook({"status": "finished", "downloaded_bytes": 100, "total_bytes": 100})
+        progress_hook({"downloaded_bytes": 25, "total_bytes_estimate": 100, "speed": 12.5})
+        progress_hook({"downloaded_bytes": 100, "total_bytes": 100})
         postprocessor_hook({"status": "finished"})
         return source
 
     return download
 
 
-def successful_normalizer(source: Path, output: Path) -> MediaResult:
+def normalize(source: Path, output: Path) -> MediaResult:
     assert source.read_bytes() == b"source"
-    output.write_bytes(b"normalized")
-    return MediaResult(
-        path=output,
-        probe=MediaProbe("mov,mp4,m4a,3gp,3g2,mj2", "h264", 1280, 720, True, "aac"),
-    )
+    assert output.name == "preview.mp4"
+    output.write_bytes(b"preview")
+    return MediaResult(output, PROBE)
 
 
-def test_successful_new_download_reaches_bank_and_persists_relative_paths(tmp_path: Path) -> None:
+def renderer(calls: list[Framing]):
+    def render(source: Path, output: Path, framing: Framing) -> MediaResult:
+        assert source.name == "preview.mp4" and source.read_bytes() == b"preview"
+        calls.append(framing)
+        output.write_bytes(b"final")
+        return MediaResult(output, PROBE)
+
+    return render
+
+
+def ready(manager: DownloadManager, *, allow_duplicate: bool = False):
+    initial = manager.prepare(URL, allow_duplicate=allow_duplicate)
+    assert initial.stage == "checking" and initial.preview_id
+    return wait_for(manager, initial.preview_id, "preview_ready")
+
+
+def completed(manager: DownloadManager, preview_id: str, framing: Framing = Framing()):
+    assert manager.finalize(preview_id, framing).stage == "processing"
+    return wait_for(manager, preview_id, "completed")
+
+
+def test_prepare_creates_preview_without_database_record(tmp_path: Path) -> None:
     calls: list[str] = []
-
-    def thumbnail(_: str, library: Library, platform: str, video_id: str) -> Path:
-        path = Path(f".downloader/thumbnails/{platform}_{video_id}.jpg")
-        library.resolve_relative_path(path).write_bytes(b"thumbnail")
-        return path
-
     library, repository, manager = services(
-        tmp_path,
-        media_downloader=successful_downloader(calls),
-        normalizer=successful_normalizer,
-        thumbnail_fetcher=thumbnail,
+        tmp_path, media_downloader=downloader(calls), normalizer=normalize
     )
     try:
-        initial = manager.start("https://youtu.be/abc123DEF45")
-        completed = wait_for(manager, "completed")
+        snapshot = ready(manager)
+        preview = manager.preview_path(snapshot.preview_id)
+        assert preview.read_bytes() == b"preview"
+        assert preview == library.temp_dir / snapshot.preview_id / "preview.mp4"
+        assert repository.list_videos()[1] == 0
     finally:
         manager.close()
 
-    record = repository.get_by_id(completed.record_id)
-    assert initial.stage == "checking"
-    assert calls == ["https://www.youtube.com/watch?v=abc123DEF45"]
-    assert record is not None
-    assert record.status == "bank"
-    assert record.progress_percent == 100
-    assert record.file_path and not Path(record.file_path).is_absolute()
-    assert record.thumbnail_path and not Path(record.thumbnail_path).is_absolute()
-    assert library.resolve_relative_path(Path(record.file_path)).read_bytes() == b"normalized"
-    assert record.file_size == len(b"normalized")
-    assert (record.width, record.height) == (1280, 720)
-    assert record.downloaded_at and record.downloaded_at.endswith("+00:00")
-    assert record.error_code is None and record.error_message is None
+    assert calls == [CANONICAL_URL]
+    assert snapshot.record_id is None
+    assert snapshot.title == "A title"
+    assert (snapshot.width, snapshot.height) == (1280, 720)
+    assert snapshot.progress_percent == 100
+
+
+def test_normalizer_must_return_the_exact_managed_preview_path(tmp_path: Path) -> None:
+    def wrong_path(source: Path, output: Path) -> MediaResult:
+        assert source.is_file()
+        escaped = output.with_name("wrong-preview.mp4")
+        escaped.write_bytes(b"wrong")
+        return MediaResult(escaped, PROBE)
+
+    library, repository, manager = services(
+        tmp_path, media_downloader=downloader([]), normalizer=wrong_path
+    )
+    try:
+        initial = manager.prepare(URL)
+        failed = wait_for(manager, initial.preview_id, "failed")
+    finally:
+        manager.close()
+
+    assert failed.error_code == "ffmpeg" and failed.record_id is None
+    assert repository.list_videos()[1] == 0
     assert list(library.temp_dir.iterdir()) == []
 
 
-def test_manager_passes_extracted_info_to_the_media_downloader(tmp_path: Path) -> None:
-    raw_info = {"extractor": "youtube", "id": "abc123DEF45", "title": "A title"}
-
-    def metadata_with_info(url: str) -> MediaMetadata:
-        return replace(metadata(url), download_info=raw_info)
-
-    def download(
-        _: str,
-        job_dir: Path,
-        *,
-        progress_hook: object,
-        postprocessor_hook: object,
-        info: dict[str, object],
-    ) -> Path:
-        assert info is raw_info
-        source = job_dir / "source.mkv"
-        source.write_bytes(b"source")
-        return source
-
-    library, repository, manager = services(
-        tmp_path,
-        media_downloader=download,
-        normalizer=successful_normalizer,
-    )
-    manager.catalog = VideoCatalog(repository, metadata_extractor=metadata_with_info)
-    try:
-        manager.start("https://youtu.be/abc123DEF45")
-        completed = wait_for(manager, "completed")
-    finally:
-        manager.close()
-
-    assert repository.get_by_id(completed.record_id).status == "bank"  # type: ignore[union-attr]
-
-
-def test_manager_consumes_cookie_state_for_the_default_downloader(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    cookie_state = (object(),)
-
-    def download(
-        _: str,
-        job_dir: Path,
-        *,
-        cookies: tuple[object, ...],
-        progress_hook: object,
-        postprocessor_hook: object,
-    ) -> Path:
-        assert cookies is cookie_state
-        source = job_dir / "source.mkv"
-        source.write_bytes(b"source")
-        return source
-
-    monkeypatch.setattr("app.jobs._take_download_cookies", lambda _: cookie_state)
-    monkeypatch.setattr("app.jobs._download_media", download)
-    _, repository, manager = services(tmp_path, normalizer=successful_normalizer)
-    try:
-        manager.start("https://youtu.be/abc123DEF45")
-        completed = wait_for(manager, "completed")
-    finally:
-        manager.close()
-
-    assert repository.get_by_id(completed.record_id).status == "bank"  # type: ignore[union-attr]
-
-
-def test_duplicate_skips_media_download(tmp_path: Path) -> None:
-    calls: list[str] = []
-    library, repository, manager = services(tmp_path, media_downloader=successful_downloader(calls))
-    existing = repository.insert(
-        VideoRecord(
-            platform="youtube", platform_video_id="abc123DEF45", source_url="https://youtu.be/abc123DEF45",
-            canonical_url="https://www.youtube.com/watch?v=abc123DEF45", title="Existing", status="bank",
-            file_path="Bank/existing.mp4",
-        )
-    )
-    try:
-        manager.start("https://youtu.be/abc123DEF45")
-        duplicate = wait_for(manager, "duplicate")
-    finally:
-        manager.close()
-
-    assert calls == []
-    assert duplicate.record_id == existing.id
-    assert duplicate.location == "bank"
-    assert repository.get_by_id(existing.id) == existing
-    assert list(library.temp_dir.iterdir()) == []
-
-
-def test_failed_record_is_retryable(tmp_path: Path) -> None:
-    calls: list[str] = []
-    _, repository, manager = services(
-        tmp_path,
-        media_downloader=successful_downloader(calls),
-        normalizer=successful_normalizer,
-    )
-    failed = repository.insert(
-        VideoRecord(
-            platform="youtube", platform_video_id="abc123DEF45", source_url="https://youtu.be/abc123DEF45",
-            canonical_url="https://www.youtube.com/watch?v=abc123DEF45", title="Failed", status="failed",
-            error_code="network", error_message="Retry",
-        )
-    )
-    try:
-        manager.start("https://youtu.be/abc123DEF45")
-        completed = wait_for(manager, "completed")
-    finally:
-        manager.close()
-
-    assert completed.record_id == failed.id
-    assert repository.get_by_id(failed.id).status == "bank"  # type: ignore[union-attr]
-
-
-def test_manager_rejects_a_second_active_download_and_exposes_progress(tmp_path: Path) -> None:
+def test_prepare_progress_is_snapshot_only_and_one_session_is_busy(tmp_path: Path) -> None:
     release = threading.Event()
     progressed = threading.Event()
 
-    def blocking_download(_: str, job_dir: Path, *, progress_hook: object, postprocessor_hook: object) -> Path:
+    def block(_: str, job_dir: Path, *, progress_hook: object, **__: object) -> Path:
         source = job_dir / "source.mkv"
         source.write_bytes(b"source")
-        progress_hook({"status": "downloading", "downloaded_bytes": 25, "total_bytes_estimate": 100, "speed": 12.5})
+        progress_hook({"downloaded_bytes": 25, "total_bytes": 100, "speed": 12.5})
         progressed.set()
         assert release.wait(5)
         return source
 
-    _, repository, manager = services(
-        tmp_path,
-        media_downloader=blocking_download,
-        normalizer=successful_normalizer,
-    )
+    _, repository, manager = services(tmp_path, media_downloader=block, normalizer=normalize)
     try:
-        manager.start("https://youtu.be/abc123DEF45")
+        initial = manager.prepare(URL)
         assert progressed.wait(5)
-        progress = manager.get_snapshot()
+        progress = manager.status(initial.preview_id)
         with pytest.raises(DownloadBusyError):
-            manager.start("https://youtu.be/other")
-        record = repository.get_by_id(progress.record_id)
+            manager.prepare("https://youtu.be/otherVideo1")
+        assert repository.list_videos()[1] == 0
         release.set()
-        wait_for(manager, "completed")
+        wait_for(manager, initial.preview_id, "preview_ready")
+        with pytest.raises(DownloadBusyError):
+            manager.prepare("https://youtu.be/otherVideo1")
     finally:
         release.set()
         manager.close()
 
-    assert progress.stage == "downloading"
-    assert progress.progress_percent == 25
-    assert progress.speed_bytes_per_second == 12.5
-    assert progress.total_bytes == 100
-    assert record is not None and record.progress_percent == 25
+    assert (progress.stage, progress.progress_percent) == ("downloading", 25)
+    assert (progress.speed_bytes_per_second, progress.total_bytes) == (12.5, 100)
 
 
-def test_progress_database_writes_are_throttled(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    update_count = 0
-
-    def noisy_download(_: str, job_dir: Path, *, progress_hook: object, postprocessor_hook: object) -> Path:
-        source = job_dir / "source.mkv"
-        source.write_bytes(b"source")
-        for downloaded in (10, 20, 30, 100):
-            progress_hook({"status": "finished" if downloaded == 100 else "downloading", "downloaded_bytes": downloaded, "total_bytes": 100})
-        return source
-
-    _, repository, manager = services(
-        tmp_path,
-        media_downloader=noisy_download,
-        normalizer=successful_normalizer,
+def test_direct_duplicate_skips_extraction_download_and_temp(tmp_path: Path) -> None:
+    calls: list[str] = []
+    library, repository, manager = services(tmp_path, media_downloader=downloader(calls))
+    existing = repository.insert(
+        VideoRecord(
+            platform="youtube",
+            platform_video_id="abc123DEF45",
+            source_url=URL,
+            canonical_url=CANONICAL_URL,
+            title="Existing",
+            status="bank",
+            file_path="Bank/existing.mp4",
+        )
     )
-    original_update = repository.update
-
-    def counted_update(*args: object, **kwargs: object) -> VideoRecord:
-        nonlocal update_count
-        update_count += 1
-        return original_update(*args, **kwargs)
-
-    monkeypatch.setattr(repository, "update", counted_update)
+    manager.catalog = VideoCatalog(
+        repository,
+        metadata_extractor=lambda _: (_ for _ in ()).throw(AssertionError("must not extract")),
+    )
     try:
-        manager.start("https://youtu.be/abc123DEF45")
-        wait_for(manager, "completed")
+        initial = manager.prepare(URL)
+        duplicate = wait_for(manager, initial.preview_id, "duplicate")
     finally:
         manager.close()
 
-    assert update_count == 1
-
-
-def test_download_failure_marks_record_failed_and_cleans_temp(tmp_path: Path) -> None:
-    def broken_download(_: str, job_dir: Path, **__: object) -> Path:
-        (job_dir / "video.part").write_bytes(b"partial")
-        raise MediaDownloadError("Unable to download", cause=TimeoutError("network timeout"))
-
-    library, repository, manager = services(tmp_path, media_downloader=broken_download)
-    try:
-        manager.start("https://youtu.be/abc123DEF45")
-        failed = wait_for(manager, "failed")
-    finally:
-        manager.close()
-
-    record = repository.get_by_id(failed.record_id)
-    assert failed.error_code == "network"
-    assert record is not None and record.status == "failed"
-    assert record.error_code == "network"
+    assert calls == []
+    assert (duplicate.record_id, duplicate.location) == (existing.id, "bank")
+    assert repository.list_videos()[1] == 1
     assert list(library.temp_dir.iterdir()) == []
 
 
-def test_ffmpeg_failure_marks_record_failed(tmp_path: Path) -> None:
-    def broken_normalizer(_: Path, __: Path) -> MediaResult:
-        raise MediaProcessingError("FFmpeg could not normalize", cause=RuntimeError("codec"))
+@pytest.mark.parametrize(
+    "framing",
+    [Framing(), Framing("4:5", "fit"), Framing("9:16", "crop", 0.2, 0.8)],
+)
+def test_finalize_uses_exact_framing_without_redownload_and_places_bank(
+    tmp_path: Path, framing: Framing
+) -> None:
+    downloads: list[str] = []
+    renders: list[Framing] = []
 
-    _, repository, manager = services(
+    def thumbnail(_: str | None, library: Library, platform: str, video_id: str) -> Path:
+        relative = Path(f".downloader/thumbnails/{platform}_{video_id}.jpg")
+        library.resolve_relative_path(relative).write_bytes(b"thumbnail")
+        return relative
+
+    library, repository, manager = services(
         tmp_path,
-        media_downloader=successful_downloader([]),
-        normalizer=broken_normalizer,
+        media_downloader=downloader(downloads),
+        normalizer=normalize,
+        renderer=renderer(renders),
+        thumbnail_fetcher=thumbnail,
     )
     try:
-        manager.start("https://youtu.be/abc123DEF45")
-        failed = wait_for(manager, "failed")
+        preview = ready(manager)
+        final = completed(manager, preview.preview_id, framing)
+    finally:
+        manager.close()
+
+    record = repository.get_by_id(final.record_id)
+    assert downloads == [CANONICAL_URL] and renders == [framing]
+    assert record is not None and record.status == "bank" and record.progress_percent == 100
+    assert record.file_path and library.resolve_relative_path(Path(record.file_path)).read_bytes() == b"final"
+    assert record.thumbnail_path and not Path(record.thumbnail_path).is_absolute()
+    assert record.file_size == 5 and (record.width, record.height) == (1280, 720)
+    assert record.downloaded_at and record.downloaded_at.endswith("+00:00")
+    assert list(library.temp_dir.iterdir()) == []
+
+
+def test_allow_duplicate_creates_next_copy_and_distinct_file(tmp_path: Path) -> None:
+    library, repository, manager = services(
+        tmp_path,
+        media_downloader=downloader([]),
+        normalizer=normalize,
+        renderer=renderer([]),
+        thumbnail_fetcher=lambda *_: None,
+    )
+    old_path = library.bank_dir / "old.mp4"
+    old_path.write_bytes(b"old")
+    old = repository.insert(
+        VideoRecord(
+            platform="youtube",
+            platform_video_id="abc123DEF45",
+            source_url=URL,
+            canonical_url=CANONICAL_URL,
+            title="Old",
+            status="bank",
+            file_path=str(old_path.relative_to(library.root)),
+        )
+    )
+    try:
+        preview = ready(manager, allow_duplicate=True)
+        final = completed(manager, preview.preview_id)
+    finally:
+        manager.close()
+
+    copy = repository.get_by_id(final.record_id)
+    assert copy is not None and copy.id != old.id and copy.copy_number == 2
+    assert copy.file_path != old.file_path and old_path.read_bytes() == b"old"
+    assert library.resolve_relative_path(Path(copy.file_path)).read_bytes() == b"final"  # type: ignore[arg-type]
+
+
+def test_cancel_cleans_ready_preview_but_rejects_active_worker(tmp_path: Path) -> None:
+    release = threading.Event()
+    started = threading.Event()
+
+    def block(_: str, job_dir: Path, **__: object) -> Path:
+        source = job_dir / "source.mkv"
+        source.write_bytes(b"source")
+        started.set()
+        assert release.wait(5)
+        return source
+
+    library, _, manager = services(tmp_path, media_downloader=block, normalizer=normalize)
+    try:
+        initial = manager.prepare(URL)
+        assert started.wait(5)
+        with pytest.raises(PreviewInvalidStateError):
+            manager.cancel(initial.preview_id)
+        release.set()
+        wait_for(manager, initial.preview_id, "preview_ready")
+        cancelled = manager.cancel(initial.preview_id)
+    finally:
+        release.set()
+        manager.close()
+
+    assert cancelled.stage == "cancelled"
+    assert list(library.temp_dir.iterdir()) == []
+
+
+def test_cancel_rejects_active_finalize(tmp_path: Path) -> None:
+    release = threading.Event()
+    started = threading.Event()
+
+    def block(_: Path, output: Path, __: Framing) -> MediaResult:
+        started.set()
+        assert release.wait(5)
+        output.write_bytes(b"final")
+        return MediaResult(output, PROBE)
+
+    _, _, manager = services(
+        tmp_path,
+        media_downloader=downloader([]),
+        normalizer=normalize,
+        renderer=block,
+        thumbnail_fetcher=lambda *_: None,
+    )
+    try:
+        preview = ready(manager)
+        manager.finalize(preview.preview_id, Framing())
+        assert started.wait(5)
+        with pytest.raises(PreviewInvalidStateError):
+            manager.cancel(preview.preview_id)
+        release.set()
+        wait_for(manager, preview.preview_id, "completed")
+    finally:
+        release.set()
+        manager.close()
+
+
+def test_finalize_failure_keeps_preview_and_retries_exact_record(tmp_path: Path) -> None:
+    render_count = 0
+    retry_ids: list[int | None] = []
+
+    def flaky(_: Path, output: Path, __: Framing) -> MediaResult:
+        nonlocal render_count
+        render_count += 1
+        if render_count == 1:
+            raise MediaProcessingError("render failed")
+        output.write_bytes(b"final")
+        return MediaResult(output, PROBE)
+
+    library, repository, manager = services(
+        tmp_path,
+        media_downloader=downloader([]),
+        normalizer=normalize,
+        renderer=flaky,
+        thumbnail_fetcher=lambda *_: None,
+    )
+    original_reserve = manager.catalog.reserve
+
+    def capture(*args: object, **kwargs: object):
+        retry_ids.append(kwargs.get("retry_record_id"))
+        return original_reserve(*args, **kwargs)
+
+    manager.catalog.reserve = capture  # type: ignore[method-assign]
+    try:
+        preview = ready(manager)
+        manager.finalize(preview.preview_id, Framing("4:5", "fit"))
+        failed = wait_for(manager, preview.preview_id, "failed")
+        failed_record = repository.get_by_id(failed.record_id)
+        assert failed_record is not None and failed_record.status == "failed"
+        assert manager.preview_path(preview.preview_id).read_bytes() == b"preview"
+        unrelated = repository.insert(replace(failed_record, id=None, copy_number=2, title="Other"))
+        final = completed(manager, preview.preview_id, Framing("9:16", "crop", 0.1, 0.9))
+    finally:
+        manager.close()
+
+    assert retry_ids == [None, failed.record_id]
+    assert final.record_id == failed.record_id and render_count == 2
+    assert repository.get_by_id(failed.record_id).status == "bank"  # type: ignore[union-attr]
+    assert repository.get_by_id(unrelated.id).status == "failed"  # type: ignore[union-attr]
+    assert list(library.temp_dir.iterdir()) == []
+
+
+def test_invalid_framing_raises_synchronously(tmp_path: Path) -> None:
+    _, repository, manager = services(tmp_path, media_downloader=downloader([]), normalizer=normalize)
+    try:
+        preview = ready(manager)
+        with pytest.raises(ValueError):
+            manager.finalize(preview.preview_id, Framing("bad", "fit"))
+        assert manager.status(preview.preview_id).stage == "preview_ready"
+        assert repository.list_videos()[1] == 0
+    finally:
+        manager.close()
+
+
+def test_renderer_must_return_the_exact_managed_final_path(tmp_path: Path) -> None:
+    def wrong_path(_: Path, output: Path, __: Framing) -> MediaResult:
+        escaped = output.with_name("wrong-final.mp4")
+        escaped.write_bytes(b"wrong")
+        return MediaResult(escaped, PROBE)
+
+    library, repository, manager = services(
+        tmp_path,
+        media_downloader=downloader([]),
+        normalizer=normalize,
+        renderer=wrong_path,
+        thumbnail_fetcher=lambda *_: None,
+    )
+    try:
+        preview = ready(manager)
+        manager.finalize(preview.preview_id, Framing())
+        failed = wait_for(manager, preview.preview_id, "failed")
     finally:
         manager.close()
 
     assert failed.error_code == "ffmpeg"
     assert repository.get_by_id(failed.record_id).status == "failed"  # type: ignore[union-attr]
+    assert list(library.bank_dir.iterdir()) == []
 
 
-def test_silent_media_fails_without_reaching_bank_and_can_be_retried(tmp_path: Path) -> None:
-    silent_probe = json.dumps(
-        {
-            "format": {"format_name": "mov,mp4,m4a,3gp,3g2,mj2"},
-            "streams": [
-                {
-                    "codec_type": "video",
-                    "codec_name": "h264",
-                    "width": 1280,
-                    "height": 720,
-                    "pix_fmt": "yuv420p",
-                    "bits_per_raw_sample": "8",
-                }
-            ],
-        }
-    )
-
-    def silent_normalizer(source: Path, output: Path) -> MediaResult:
-        def runner(args: list[str], **_: object) -> subprocess.CompletedProcess[str]:
-            if args[0] == "ffprobe":
-                return subprocess.CompletedProcess(args, 0, silent_probe, "")
-            output.write_bytes(b"silent")
-            return subprocess.CompletedProcess(args, 0, "", "")
-
-        return normalize_media(source, output, runner=runner)
-
-    library, repository, manager = services(
-        tmp_path,
-        media_downloader=successful_downloader([]),
-        normalizer=silent_normalizer,
-        thumbnail_fetcher=lambda *_: None,
-    )
+def test_expiry_unknown_missing_and_symlink_paths_are_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = [100.0]
+    library, _, manager = services(tmp_path, media_downloader=downloader([]), normalizer=normalize)
     try:
-        manager.start("https://youtu.be/abc123DEF45")
-        failed = wait_for(manager, "failed", timeout=0.5)
-
-        record = repository.get_by_id(failed.record_id)
-        assert failed.error_code == "ffmpeg"
-        assert record is not None and record.status == "failed"
-        assert list(library.bank_dir.iterdir()) == []
-        assert list(library.temp_dir.iterdir()) == []
-
-        manager.normalizer = successful_normalizer
-        manager.start("https://youtu.be/abc123DEF45")
-        completed = wait_for(manager, "completed")
+        preview = ready(manager)
+        monkeypatch.setattr("app.jobs.time.monotonic", lambda: clock[0])
+        manager.status(preview.preview_id)
+        path = manager.preview_path(preview.preview_id)
+        path.unlink()
+        with pytest.raises(PreviewInvalidStateError):
+            manager.preview_path(preview.preview_id)
+        path.write_bytes(b"preview")
+        outside = tmp_path / "outside.mp4"
+        outside.write_bytes(b"outside")
+        session = manager._session
+        assert session is not None
+        session.preview_path = outside
+        with pytest.raises(PreviewInvalidStateError):
+            manager.preview_path(preview.preview_id)
+        session.preview_path = path
+        monkeypatch.setattr("app.jobs._is_link", lambda candidate: candidate == path)
+        with pytest.raises(PreviewInvalidStateError):
+            manager.preview_path(preview.preview_id)
+        monkeypatch.setattr("app.jobs._is_link", lambda _: False)
+        clock[0] += 3601
+        with pytest.raises(PreviewExpiredError):
+            manager.status(preview.preview_id)
+        with pytest.raises(PreviewNotFoundError):
+            manager.status("unknown")
     finally:
         manager.close()
 
-    assert completed.record_id == failed.record_id
-    assert repository.get_by_id(completed.record_id).status == "bank"  # type: ignore[union-attr]
+    assert list(library.temp_dir.iterdir()) == []
 
 
-def test_bank_file_is_rolled_back_when_final_database_transition_fails(
+def test_expired_session_with_placement_journal_keeps_evidence_and_stays_expired(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = [100.0]
+    library, _, manager = services(tmp_path, media_downloader=downloader([]), normalizer=normalize)
+    preview = ready(manager)
+    monkeypatch.setattr("app.jobs.time.monotonic", lambda: clock[0])
+    manager.status(preview.preview_id)
+    journal = library.temp_dir / preview.preview_id / "placement.json"
+    journal.write_text("evidence", encoding="ascii")
+    clock[0] += 3601
+
+    with pytest.raises(PreviewExpiredError):
+        manager.status(preview.preview_id)
+    with pytest.raises(PreviewExpiredError):
+        manager.status(preview.preview_id)
+    manager.close()
+
+    assert journal.read_text(encoding="ascii") == "evidence"
+
+
+def test_close_waits_cleans_safe_preview_and_prevents_start(tmp_path: Path) -> None:
+    release = threading.Event()
+    started = threading.Event()
+
+    def block(_: str, job_dir: Path, **__: object) -> Path:
+        source = job_dir / "source.mkv"
+        source.write_bytes(b"source")
+        started.set()
+        assert release.wait(5)
+        return source
+
+    library, _, manager = services(tmp_path, media_downloader=block, normalizer=normalize)
+    initial = manager.start(URL)
+    assert started.wait(5)
+    closer = threading.Thread(target=manager.close)
+    closer.start()
+    assert closer.is_alive()
+    release.set()
+    closer.join(5)
+
+    assert not closer.is_alive() and initial.preview_id
+    assert manager.get_snapshot().stage == "preview_ready"  # type: ignore[union-attr]
+    assert list(library.temp_dir.iterdir()) == []
+    with pytest.raises(RuntimeError, match="closed"):
+        manager.start(URL)
+
+
+def test_database_failure_rolls_back_bank_and_keeps_preview(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     library, repository, manager = services(
         tmp_path,
-        media_downloader=successful_downloader([]),
-        normalizer=successful_normalizer,
+        media_downloader=downloader([]),
+        normalizer=normalize,
+        renderer=renderer([]),
         thumbnail_fetcher=lambda *_: None,
     )
-    original_transition = repository.transition
+    original = repository.transition
 
-    def fail_final_transition(video_id: int | None, target_status: str, **changes: object) -> VideoRecord:
-        if target_status == "bank":
-            raise sqlite3.OperationalError("simulated database failure")
-        return original_transition(video_id, target_status, **changes)
+    def fail_bank(video_id: int | None, target: str, **changes: object) -> VideoRecord:
+        if target == "bank":
+            raise sqlite3.OperationalError("database failure")
+        return original(video_id, target, **changes)
 
-    monkeypatch.setattr(repository, "transition", fail_final_transition)
+    monkeypatch.setattr(repository, "transition", fail_bank)
     try:
-        manager.start("https://youtu.be/abc123DEF45")
-        failed = wait_for(manager, "failed")
+        preview = ready(manager)
+        manager.finalize(preview.preview_id, Framing())
+        failed = wait_for(manager, preview.preview_id, "failed")
+        assert manager.preview_path(preview.preview_id).read_bytes() == b"preview"
     finally:
         manager.close()
 
     assert repository.get_by_id(failed.record_id).status == "failed"  # type: ignore[union-attr]
     assert list(library.bank_dir.iterdir()) == []
-    assert list(library.temp_dir.iterdir()) == []
 
 
-def test_committed_bank_transition_does_not_depend_on_a_second_read(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("failure", ["download", "normalize"])
+def test_prepare_failure_has_no_database_row_and_cleans_temp(
+    tmp_path: Path, failure: str
 ) -> None:
+    def broken_download(_: str, job_dir: Path, **__: object) -> Path:
+        (job_dir / "partial").write_bytes(b"partial")
+        raise MediaDownloadError("download", cause=TimeoutError("network timeout"))
+
+    def broken_normalizer(_: Path, __: Path) -> MediaResult:
+        raise MediaProcessingError("ffmpeg failed")
+
     library, repository, manager = services(
         tmp_path,
-        media_downloader=successful_downloader([]),
-        normalizer=successful_normalizer,
-        thumbnail_fetcher=lambda *_: None,
+        media_downloader=broken_download if failure == "download" else downloader([]),
+        normalizer=broken_normalizer if failure == "normalize" else normalize,
     )
-    original_get = repository.get_by_id
-
-    def fail_bank_read(video_id: int | None) -> VideoRecord | None:
-        record = original_get(video_id)
-        if record is not None and record.status == "bank":
-            raise sqlite3.OperationalError("simulated read-back failure")
-        return record
-
-    monkeypatch.setattr(repository, "get_by_id", fail_bank_read)
     try:
-        manager.start("https://youtu.be/abc123DEF45")
-        completed = wait_for(manager, "completed")
+        initial = manager.prepare(URL)
+        failed = wait_for(manager, initial.preview_id, "failed")
     finally:
         manager.close()
 
-    record = original_get(completed.record_id)
-    assert record is not None and record.status == "bank"
-    assert record.file_path is not None
-    assert library.resolve_relative_path(Path(record.file_path)).read_bytes() == b"normalized"
-
-
-def test_journal_write_failure_leaves_no_bank_file_or_job_directory(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    library, repository, manager = services(
-        tmp_path,
-        media_downloader=successful_downloader([]),
-        normalizer=successful_normalizer,
-        thumbnail_fetcher=lambda *_: None,
-    )
-    def fail_journal_write(*_: object, **__: object) -> None:
-        raise OSError("simulated journal write failure")
-
-    monkeypatch.setattr(library, "_write_placement_journal", fail_journal_write)
-    try:
-        manager.start("https://youtu.be/abc123DEF45")
-        failed = wait_for(manager, "failed")
-    finally:
-        manager.close()
-
-    assert repository.get_by_id(failed.record_id).status == "failed"  # type: ignore[union-attr]
-    assert list(library.bank_dir.iterdir()) == []
-    assert list(library.temp_dir.iterdir()) == []
-
-
-def test_database_and_rollback_failure_keeps_attempt_owned_file_and_journal(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    library, repository, manager = services(
-        tmp_path,
-        media_downloader=successful_downloader([]),
-        normalizer=successful_normalizer,
-        thumbnail_fetcher=lambda *_: None,
-    )
-    original_transition = repository.transition
-
-    def fail_bank_transition(
-        video_id: int | None, target_status: str, **changes: object
-    ) -> VideoRecord:
-        if target_status == "bank":
-            raise sqlite3.OperationalError("simulated database failure")
-        return original_transition(video_id, target_status, **changes)
-
-    def fail_rollback(_: Path, __: Path) -> None:
-        raise OSError("simulated rollback failure")
-
-    monkeypatch.setattr(repository, "transition", fail_bank_transition)
-    monkeypatch.setattr(library, "return_completed_to_temp", fail_rollback)
-    try:
-        manager.start("https://youtu.be/abc123DEF45")
-        failed = wait_for(manager, "failed")
-    finally:
-        manager.close()
-
-    assert repository.get_by_id(failed.record_id).status == "failed"  # type: ignore[union-attr]
-    job_dirs = list(library.temp_dir.iterdir())
-    assert len(job_dirs) == 1
-    assert (job_dirs[0] / "placement.json").is_file()
-    bank_files = list(library.bank_dir.iterdir())
-    assert len(bank_files) == 1
-    assert "__lvdl_" in bank_files[0].name
-
-
-def test_committed_cleanup_failure_keeps_journal_for_startup_recovery(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    library, repository, manager = services(
-        tmp_path,
-        media_downloader=successful_downloader([]),
-        normalizer=successful_normalizer,
-        thumbnail_fetcher=lambda *_: None,
-    )
-    original_finish = library.finish_placement
-
-    def fail_cleanup(_: Path) -> None:
-        raise OSError("simulated journal cleanup failure")
-
-    monkeypatch.setattr(library, "finish_placement", fail_cleanup)
-    try:
-        manager.start("https://youtu.be/abc123DEF45")
-        completed = wait_for(manager, "completed")
-    finally:
-        manager.close()
-
-    record = repository.get_by_id(completed.record_id)
-    assert record is not None and record.status == "bank" and record.file_path is not None
-    assert record.id is not None
-    job_dirs = list(library.temp_dir.iterdir())
-    assert len(job_dirs) == 1
-    assert (job_dirs[0] / "placement.json").is_file()
-
-    monkeypatch.setattr(library, "finish_placement", original_finish)
-    library.recover_attempt_placements(
-        lambda _: (record.status, record.file_path), lambda _: {record.id}
-    )
-    library.clear_temp()
-    final = library.resolve_relative_path(Path(record.file_path))
-    assert final.read_bytes() == b"normalized"
-    assert list(library.bank_dir.iterdir()) == [final]
+    assert failed.record_id is None
+    assert failed.error_code == ("network" if failure == "download" else "ffmpeg")
+    assert repository.list_videos()[1] == 0
     assert list(library.temp_dir.iterdir()) == []
 
 
@@ -545,52 +577,151 @@ def test_thumbnail_failure_is_nonfatal(tmp_path: Path) -> None:
 
     _, repository, manager = services(
         tmp_path,
-        media_downloader=successful_downloader([]),
-        normalizer=successful_normalizer,
+        media_downloader=downloader([]),
+        normalizer=normalize,
+        renderer=renderer([]),
         thumbnail_fetcher=broken_thumbnail,
     )
     try:
-        manager.start("https://youtu.be/abc123DEF45")
-        completed = wait_for(manager, "completed")
+        preview = ready(manager)
+        final = completed(manager, preview.preview_id)
     finally:
         manager.close()
 
-    record = repository.get_by_id(completed.record_id)
-    assert record is not None and record.thumbnail_path is None
+    record = repository.get_by_id(final.record_id)
+    assert record is not None and record.status == "bank" and record.thumbnail_path is None
+
+
+def test_committed_cleanup_failure_keeps_journal_for_startup_recovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library, repository, manager = services(
+        tmp_path,
+        media_downloader=downloader([]),
+        normalizer=normalize,
+        renderer=renderer([]),
+        thumbnail_fetcher=lambda *_: None,
+    )
+    monkeypatch.setattr(
+        library,
+        "finish_placement",
+        lambda _: (_ for _ in ()).throw(OSError("cleanup failed")),
+    )
+    preview = ready(manager)
+    final = completed(manager, preview.preview_id)
+    manager.close()
+
+    record = repository.get_by_id(final.record_id)
+    job_dir = library.temp_dir / preview.preview_id
+    assert record is not None and record.status == "bank"
+    assert (job_dir / "placement.json").is_file()
+
+
+def test_journal_write_failure_marks_record_failed_and_keeps_preview(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library, repository, manager = services(
+        tmp_path,
+        media_downloader=downloader([]),
+        normalizer=normalize,
+        renderer=renderer([]),
+        thumbnail_fetcher=lambda *_: None,
+    )
+    monkeypatch.setattr(
+        library,
+        "_write_placement_journal",
+        lambda *_: (_ for _ in ()).throw(OSError("journal failed")),
+    )
+    try:
+        preview = ready(manager)
+        manager.finalize(preview.preview_id, Framing())
+        failed = wait_for(manager, preview.preview_id, "failed")
+        assert manager.preview_path(preview.preview_id).is_file()
+    finally:
+        manager.close()
+
+    assert repository.get_by_id(failed.record_id).status == "failed"  # type: ignore[union-attr]
+    assert list(library.bank_dir.iterdir()) == []
+
+
+def test_unresolved_rollback_keeps_bank_journal_and_preview(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library, repository, manager = services(
+        tmp_path,
+        media_downloader=downloader([]),
+        normalizer=normalize,
+        renderer=renderer([]),
+        thumbnail_fetcher=lambda *_: None,
+    )
+    original = repository.transition
+
+    def fail_bank(video_id: int | None, target: str, **changes: object) -> VideoRecord:
+        if target == "bank":
+            raise sqlite3.OperationalError("database failure")
+        return original(video_id, target, **changes)
+
+    monkeypatch.setattr(repository, "transition", fail_bank)
+    monkeypatch.setattr(
+        library,
+        "return_completed_to_temp",
+        lambda *_: (_ for _ in ()).throw(OSError("rollback failed")),
+    )
+    try:
+        preview = ready(manager)
+        manager.finalize(preview.preview_id, Framing())
+        failed = wait_for(manager, preview.preview_id, "failed")
+    finally:
+        manager.close()
+
+    job_dir = library.temp_dir / preview.preview_id
+    assert repository.get_by_id(failed.record_id).status == "failed"  # type: ignore[union-attr]
+    assert (job_dir / "preview.mp4").is_file() and (job_dir / "placement.json").is_file()
+    assert len(list(library.bank_dir.iterdir())) == 1
+
+
+def test_download_info_and_default_downloader_cookies(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    raw_info = {"id": "abc123DEF45"}
+    cookies = (object(),)
+    captured: dict[str, object] = {}
+
+    def default_download(_: str, job_dir: Path, **kwargs: object) -> Path:
+        captured.update(kwargs)
+        source = job_dir / "source.mkv"
+        source.write_bytes(b"source")
+        return source
+
+    monkeypatch.setattr("app.jobs._take_download_cookies", lambda _: cookies)
+    monkeypatch.setattr("app.jobs._download_media", default_download)
+    _, repository, manager = services(tmp_path, normalizer=normalize)
+    manager.catalog = VideoCatalog(
+        repository, metadata_extractor=lambda url: replace(metadata(url), download_info=raw_info)
+    )
+    try:
+        assert ready(manager).stage == "preview_ready"
+    finally:
+        manager.close()
+
+    assert captured["info"] is raw_info and captured["cookies"] is cookies
 
 
 @pytest.mark.parametrize(
     ("error", "code"),
     [
+        (SingleVideoNotSupportedError("single"), "single_video_required"),
+        (PlaylistNotSupportedError("playlist"), "single_video_required"),
         (MetadataExtractionError("Unsupported URL"), "unsupported"),
         (MediaDownloadError("Private video; log in required"), "login_required"),
         (MediaDownloadError("Not available in your country"), "geo_restricted"),
         (MediaDownloadError("Age-restricted video"), "age_restricted"),
         (MediaDownloadError("Video unavailable"), "unavailable"),
         (MediaDownloadError("download", cause=TimeoutError("timed out")), "network"),
-        (MediaDownloadError("Unable to download webpage", cause=TimeoutError("timed out")), "network"),
         (OSError(28, "No space left on device"), "disk_full"),
         (MediaProcessingError("ffmpeg"), "ffmpeg"),
         (RuntimeError("unexpected"), "general"),
     ],
 )
-def test_error_mapping_is_stable_and_preserves_cause(error: Exception, code: str) -> None:
+def test_error_mapping_is_stable(error: Exception, code: str) -> None:
     mapped = map_job_error(error)
-
-    assert mapped.error_code == code
-    assert mapped.cause is error
+    assert mapped.error_code == code and mapped.cause is error
     assert "Traceback" not in mapped.error_message
-
-
-def test_close_waits_for_worker_and_prevents_new_jobs(tmp_path: Path) -> None:
-    _, _, manager = services(
-        tmp_path,
-        media_downloader=successful_downloader([]),
-        normalizer=successful_normalizer,
-    )
-    manager.start("https://youtu.be/abc123DEF45")
-    manager.close()
-
-    assert manager.get_snapshot().stage == "completed"  # type: ignore[union-attr]
-    with pytest.raises(RuntimeError, match="closed"):
-        manager.start("https://youtu.be/abc123DEF45")
