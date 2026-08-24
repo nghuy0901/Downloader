@@ -107,7 +107,10 @@ $composeRoot = $resolvedRoot -replace '\\', '/'
 $libraryRootLiteral = ConvertTo-ComposeDotenvLiteral $composeRoot
 $envExisted = Test-Path -LiteralPath $envPath
 $previousEnvBytes = if ($envExisted) { [System.IO.File]::ReadAllBytes($envPath) } else { $null }
-[System.IO.File]::WriteAllText($envPath, "LIBRARY_ROOT=$libraryRootLiteral`nAPP_PORT=$AppPort`n", [System.Text.UTF8Encoding]::new($false))
+$selectedEnvContent = "LIBRARY_ROOT=$libraryRootLiteral`nAPP_PORT=$AppPort`n"
+if ($SkipDocker) {
+    [System.IO.File]::WriteAllText($envPath, $selectedEnvContent, [System.Text.UTF8Encoding]::new($false))
+}
 
 $url = "http://127.0.0.1:$AppPort"
 if (-not $SkipDocker) {
@@ -132,15 +135,32 @@ if (-not $SkipDocker) {
     $hadActiveDeployment = $false
     $previousImageId = $null
     $previousImageReference = $null
+    $selectedEnvWriteAttempted = $false
     try {
         if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
             throw "Bạn cần cài Docker Desktop và bảo đảm lệnh docker dùng được."
         }
-        $activeAppContainers = @(docker compose -f (Join-Path $PSScriptRoot "compose.yaml") --project-directory $PSScriptRoot ps -q app)
-        if ($LASTEXITCODE -ne 0) {
-            throw "Không thể kiểm tra ứng dụng Docker hiện có với mã lỗi $LASTEXITCODE."
+        try {
+            if (-not $envExisted) {
+                [System.Environment]::SetEnvironmentVariable("LIBRARY_ROOT", $composeRoot, "Process")
+                [System.Environment]::SetEnvironmentVariable("APP_PORT", [string]$AppPort, "Process")
+            }
+            $activeAppContainers = @(docker compose -f (Join-Path $PSScriptRoot "compose.yaml") --project-directory $PSScriptRoot ps -q app)
+            $detectionExitCode = $LASTEXITCODE
         }
-        $hadActiveDeployment = $activeAppContainers.Count -gt 0
+        finally {
+            if (-not $envExisted) {
+                [System.Environment]::SetEnvironmentVariable("LIBRARY_ROOT", $null, "Process")
+                [System.Environment]::SetEnvironmentVariable("APP_PORT", $null, "Process")
+            }
+        }
+        if ($detectionExitCode -ne 0) {
+            throw "Không thể kiểm tra ứng dụng Docker hiện có với mã lỗi $detectionExitCode."
+        }
+        if ($activeAppContainers.Count -gt 1) {
+            throw "Không thể cập nhật vì có nhiều hơn một container app đang chạy."
+        }
+        $hadActiveDeployment = $activeAppContainers.Count -eq 1
         if ($hadActiveDeployment -and -not $envExisted) {
             throw "Không thể cập nhật ứng dụng đang chạy vì thiếu file .env trước đó để khôi phục."
         }
@@ -157,6 +177,8 @@ if (-not $SkipDocker) {
             $previousImageId = $previousImageId.Trim()
             $previousImageReference = $previousImageReference.Trim()
         }
+        $selectedEnvWriteAttempted = $true
+        [System.IO.File]::WriteAllText($envPath, $selectedEnvContent, [System.Text.UTF8Encoding]::new($false))
         $composeUpAttempted = $true
         docker compose -f (Join-Path $PSScriptRoot "compose.yaml") --project-directory $PSScriptRoot up -d --build
         if ($LASTEXITCODE -ne 0) {
@@ -190,11 +212,13 @@ if (-not $SkipDocker) {
                 throw "$($setupError.Exception.Message) Dọn container thất bại với mã lỗi $LASTEXITCODE; file .env mới được giữ lại."
             }
         }
-        if ($envExisted) {
-            [System.IO.File]::WriteAllBytes($envPath, $previousEnvBytes)
-        }
-        elseif (Test-Path -LiteralPath $envPath) {
-            Remove-Item -LiteralPath $envPath -Force -ErrorAction Stop
+        if ($selectedEnvWriteAttempted) {
+            if ($envExisted) {
+                [System.IO.File]::WriteAllBytes($envPath, $previousEnvBytes)
+            }
+            elseif (Test-Path -LiteralPath $envPath) {
+                Remove-Item -LiteralPath $envPath -Force -ErrorAction Stop
+            }
         }
         if ($hadActiveDeployment -and $composeUpAttempted) {
             docker image tag $previousImageId $previousImageReference

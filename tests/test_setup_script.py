@@ -768,3 +768,47 @@ def test_setup_stops_before_up_when_active_deployment_has_no_previous_env(
     assert "thiếu file .env trước đó để khôi phục" in result.stderr
     assert not env_path.exists()
     assert deployment_marker.read_text(encoding="ascii") == "old"
+
+
+def test_setup_stops_before_env_mutation_when_multiple_app_containers_are_active(
+    tmp_path: Path,
+) -> None:
+    script = copy_setup_project(tmp_path)
+    env_path = script.parent / ".env"
+    previous_env = "LIBRARY_ROOT='C:/old-library'\nAPP_PORT=22222\n"
+    env_path.write_text(previous_env, encoding="utf-8")
+    previous_mtime = env_path.stat().st_mtime_ns
+    library_root = tmp_path / "Selected Library"
+    fake_bin = tmp_path / "fake-bin"
+    fake_bin.mkdir()
+    docker_log = tmp_path / "docker.log"
+    detection_env = tmp_path / "detection.env"
+    unexpected_attempt = tmp_path / "unexpected-attempt"
+    (fake_bin / "docker.cmd").write_text(
+        "@echo off\r\n"
+        f'echo %*>>"{docker_log}"\r\n'
+        "echo %*|findstr /c:\" ps -q app\" >nul\r\n"
+        "if not errorlevel 1 (\r\n"
+        f'  copy /y "{env_path}" "{detection_env}" >nul\r\n'
+        "  echo active-container-one\r\n"
+        "  echo active-container-two\r\n"
+        "  exit /b 0\r\n"
+        ")\r\n"
+        f'echo attempted>"{unexpected_attempt}"\r\n'
+        "exit /b 37\r\n",
+        encoding="ascii",
+    )
+    env = os.environ.copy()
+    env["PATH"] = f"{fake_bin};{env['PATH']}"
+
+    result = run_setup(script, library_root, "-SkipBrowser", env=env, timeout=8)
+
+    assert result.returncode != 0
+    commands = docker_log.read_text(encoding="utf-8").splitlines()
+    assert len(commands) == 1
+    assert commands[0].endswith(" ps -q app")
+    assert "nhiều hơn một container app đang chạy" in result.stderr
+    assert detection_env.read_text(encoding="utf-8") == previous_env
+    assert env_path.read_text(encoding="utf-8") == previous_env
+    assert env_path.stat().st_mtime_ns == previous_mtime
+    assert not unexpected_attempt.exists()
