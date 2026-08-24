@@ -692,6 +692,37 @@ def test_initialize_migrates_legacy_unique_source_to_copy_numbers(tmp_path: Path
     assert record.copy_number == 1
 
 
+def test_initialize_rolls_back_failed_migration(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "library.db"
+    connection = sqlite3.connect(path)
+    connection.executescript(LEGACY_VIDEOS_SCHEMA)
+    connection.execute(
+        "INSERT INTO videos (platform, platform_video_id, source_url, canonical_url, title, "
+        "status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        ("instagram", "abc", "source", "canonical", "title", "bank", "now", "now"),
+    )
+    connection.commit()
+    connection.close()
+
+    def fail_copy(connection: sqlite3.Connection) -> None:
+        raise RuntimeError("injected migration failure")
+
+    monkeypatch.setattr(database_module, "_copy_legacy_videos", fail_copy)
+    with pytest.raises(RuntimeError, match="injected migration failure"):
+        Database(path).initialize()
+
+    connection = sqlite3.connect(path)
+    columns = [row[1] for row in connection.execute("PRAGMA table_info(videos)")]
+    rows = connection.execute("SELECT platform_video_id, status FROM videos").fetchall()
+    legacy_sql = connection.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'videos'"
+    ).fetchone()[0]
+    connection.close()
+    assert "copy_number" not in columns
+    assert rows == [("abc", "bank")]
+    assert "UNIQUE(platform, platform_video_id)" in legacy_sql
+
+
 def test_reserve_download_allocates_independent_forced_copy(tmp_path: Path) -> None:
     repo = repository(tmp_path)
     first, first_duplicate, _ = repo.reserve_download(video(), allow_duplicate=False)
@@ -700,6 +731,38 @@ def test_reserve_download_allocates_independent_forced_copy(tmp_path: Path) -> N
     assert (first.copy_number, second.copy_number) == (1, 2)
     assert first.id != second.id
     assert (first_duplicate, second_duplicate) == (False, False)
+
+
+def test_confirmed_duplicate_allocates_fresh_copy_not_unrelated_failed_row(tmp_path: Path) -> None:
+    repo = repository(tmp_path)
+    first, _, _ = repo.reserve_download(video(), allow_duplicate=False)
+    repo.transition(first.id, "downloading")
+    repo.transition(first.id, "bank")
+    failed_copy, _, _ = repo.reserve_download(video(), allow_duplicate=True)
+    repo.transition(failed_copy.id, "failed")
+    forced, duplicate, location = repo.reserve_download(video(), allow_duplicate=True)
+
+    assert duplicate is False
+    assert location == "copy"
+    assert forced.id not in {first.id, failed_copy.id}
+    assert forced.copy_number == 3
+
+
+def test_retry_record_id_reuses_exact_failed_row(tmp_path: Path) -> None:
+    repo = repository(tmp_path)
+    first, _, _ = repo.reserve_download(video(), allow_duplicate=False)
+    repo.transition(first.id, "downloading")
+    repo.transition(first.id, "bank")
+    second, _, _ = repo.reserve_download(video(), allow_duplicate=True)
+    repo.transition(second.id, "failed")
+    retried, duplicate, location = repo.reserve_download(
+        video(), allow_duplicate=False, retry_record_id=second.id
+    )
+
+    assert retried.id == second.id
+    assert retried.id != first.id
+    assert duplicate is False
+    assert location == "retry"
 ```
 
 `LEGACY_VIDEOS_SCHEMA` phải sao chép schema trước migration ngay trong test để thực sự kiểm tra nâng cấp database đang dùng.
@@ -742,11 +805,29 @@ LIMIT 1
 
 - [ ] **Step 4: Thực hiện migration transaction-safe**
 
-Trong `Database.initialize`, nếu bảng tồn tại nhưng `PRAGMA table_info(videos)` chưa có `copy_number`, chạy trong cùng connection:
+Trong `Database.initialize`, nếu bảng tồn tại nhưng `PRAGMA table_info(videos)` chưa có `copy_number`, chạy trong cùng connection. Dùng `connection.execute("BEGIN IMMEDIATE")` và từng lệnh `execute` riêng cho ALTER/CREATE/INSERT/DROP và index creation. Không dùng `executescript` cho đường migration vì nó có thể tự động commit. Tách câu lệnh copy dữ liệu thành helper nhỏ `_copy_legacy_videos(connection)` để test có thể monkeypatch helper này và tạo lỗi sau ALTER/CREATE.
 
-```sql
-ALTER TABLE videos RENAME TO videos_legacy;
-CREATE TABLE videos (
+```python
+def _copy_legacy_videos(connection: sqlite3.Connection) -> None:
+    connection.execute("""
+        INSERT INTO videos (
+            id, platform, platform_video_id, copy_number, source_url, canonical_url, title,
+            uploader, duration_seconds, width, height, file_size, thumbnail_path, file_path,
+            status, progress_percent, error_code, error_message, created_at, updated_at,
+            downloaded_at, used_at
+        )
+        SELECT
+            id, platform, platform_video_id, 1, source_url, canonical_url, title,
+            uploader, duration_seconds, width, height, file_size, thumbnail_path, file_path,
+            status, progress_percent, error_code, error_message, created_at, updated_at,
+            downloaded_at, used_at
+        FROM videos_legacy
+    """)
+
+connection.execute("BEGIN IMMEDIATE")
+try:
+    connection.execute("ALTER TABLE videos RENAME TO videos_legacy")
+    connection.execute("""CREATE TABLE videos (
     id INTEGER PRIMARY KEY,
     platform TEXT NOT NULL,
     platform_video_id TEXT NOT NULL,
@@ -772,23 +853,23 @@ CREATE TABLE videos (
     downloaded_at TEXT,
     used_at TEXT,
     UNIQUE(platform, platform_video_id, copy_number)
-);
-INSERT INTO videos (
-    id, platform, platform_video_id, copy_number, source_url, canonical_url, title,
-    uploader, duration_seconds, width, height, file_size, thumbnail_path, file_path,
-    status, progress_percent, error_code, error_message, created_at, updated_at,
-    downloaded_at, used_at
 )
-SELECT
-    id, platform, platform_video_id, 1, source_url, canonical_url, title,
-    uploader, duration_seconds, width, height, file_size, thumbnail_path, file_path,
-    status, progress_percent, error_code, error_message, created_at, updated_at,
-    downloaded_at, used_at
-FROM videos_legacy;
-DROP TABLE videos_legacy;
+    """)
+    _copy_legacy_videos(connection)
+    connection.execute("DROP TABLE videos_legacy")
+    connection.execute("CREATE INDEX idx_videos_status_updated_at ON videos(status, updated_at)")
+    connection.execute(
+        "CREATE INDEX idx_videos_platform_updated_at "
+        "ON videos(platform, updated_at)"
+    )
+except Exception:
+    connection.rollback()
+    raise
+else:
+    connection.commit()
 ```
 
-Sau đó tạo lại hai index hiện có.
+`_copy_legacy_videos(connection)` chứa phần `INSERT ... SELECT ...` và được gọi trong cùng transaction. Sau đó tạo lại hai index hiện có bằng các lệnh `connection.execute(...)`, rồi commit; mọi exception phải rollback để schema/data/constraint cũ còn nguyên.
 
 - [ ] **Step 5: Quyết định duplicate và cấp `copy_number` trong cùng `BEGIN IMMEDIATE`**
 
@@ -796,10 +877,26 @@ Thêm method atomic; không kiểm tra duplicate ở một connection rồi inse
 
 ```python
 def reserve_download(
-    self, record: VideoRecord, *, allow_duplicate: bool
+    self,
+    record: VideoRecord,
+    *,
+    allow_duplicate: bool,
+    retry_record_id: int | None = None,
 ) -> tuple[VideoRecord, bool, str]:
     with self.database.connection() as connection:
         connection.execute("BEGIN IMMEDIATE")
+        if retry_record_id is not None:
+            retry = connection.execute(
+                "SELECT * FROM videos WHERE id = ?", (retry_record_id,)
+            ).fetchone()
+            if (
+                retry is None
+                or retry["platform"] != record.platform
+                or retry["platform_video_id"] != record.platform_video_id
+                or retry["status"] != "failed"
+            ):
+                raise ValueError("retry_record_id must identify the same failed video")
+            return _record_from_row(retry), False, "retry"
         blocking = connection.execute(
             "SELECT * FROM videos WHERE platform = ? AND platform_video_id = ? "
             "AND status != 'failed' ORDER BY copy_number DESC LIMIT 1",
@@ -808,13 +905,14 @@ def reserve_download(
         if blocking is not None and not allow_duplicate:
             existing = _record_from_row(blocking)
             return existing, True, existing.status
-        failed = connection.execute(
-            "SELECT * FROM videos WHERE platform = ? AND platform_video_id = ? "
-            "AND status = 'failed' ORDER BY copy_number DESC LIMIT 1",
-            (record.platform, record.platform_video_id),
-        ).fetchone()
-        if failed is not None:
-            return _record_from_row(failed), False, "retry"
+        if blocking is None:
+            failed = connection.execute(
+                "SELECT * FROM videos WHERE platform = ? AND platform_video_id = ? "
+                "AND status = 'failed' ORDER BY copy_number DESC LIMIT 1",
+                (record.platform, record.platform_video_id),
+            ).fetchone()
+            if failed is not None:
+                return _record_from_row(failed), False, "retry"
         next_number = connection.execute(
             "SELECT COALESCE(MAX(copy_number), 0) + 1 FROM videos "
             "WHERE platform = ? AND platform_video_id = ?",
@@ -921,6 +1019,23 @@ def test_reserve_creates_new_copy_only_after_confirmation(tmp_path: Path) -> Non
     assert blocked.duplicate is True
     assert forced.duplicate is False
     assert forced.record.copy_number == 2
+
+
+def test_retry_one_failed_preview_uses_that_exact_record(tmp_path: Path) -> None:
+    repo = repository(tmp_path)
+    service = catalog(repo)
+    first = service.reserve(metadata("source"), allow_duplicate=False)
+    repo.transition(first.record.id, "downloading")
+    repo.transition(first.record.id, "bank")
+    other = service.reserve(metadata("source"), allow_duplicate=True)
+    repo.transition(other.record.id, "failed")
+
+    retried = service.reserve(
+        metadata("source"), allow_duplicate=False, retry_record_id=other.record.id
+    )
+
+    assert retried.record.id == other.record.id
+    assert retried.record.id != first.record.id
 ```
 
 - [ ] **Step 3: Chạy test để xác nhận API catalog cũ tạo record quá sớm**
@@ -971,9 +1086,17 @@ def inspect(self, url: str, *, allow_duplicate: bool = False) -> InspectionResul
 Quy tắc chính xác:
 
 ```python
-def reserve(self, metadata: MediaMetadata, *, allow_duplicate: bool) -> ReservationResult:
+def reserve(
+    self,
+    metadata: MediaMetadata,
+    *,
+    allow_duplicate: bool,
+    retry_record_id: int | None = None,
+) -> ReservationResult:
     record, duplicate, location = self.repository.reserve_download(
-        _record(metadata), allow_duplicate=allow_duplicate
+        _record(metadata),
+        allow_duplicate=allow_duplicate,
+        retry_record_id=retry_record_id,
     )
     if duplicate:
         return ReservationResult(record, True, location)
@@ -1291,7 +1414,7 @@ assert completed.record_id is not None
 assert repo.get_by_id(completed.record_id).copy_number == 2
 ```
 
-Finalize lỗi phải giữ `preview.mp4`, record thành `failed`, và lần finalize kế tiếp tái sử dụng record failed thay vì cấp copy mới.
+Finalize lỗi phải giữ `preview.mp4`, record thành `failed`, và lần finalize kế tiếp truyền đúng `session.record_id` làm `retry_record_id` để tái sử dụng chính record đó, thay vì chọn một failed row khác.
 
 - [ ] **Step 3: Chạy jobs tests để thấy manager cũ finalize ngay**
 
@@ -1358,11 +1481,11 @@ Không gọi `catalog.reserve` trong prepare.
 `finalize(preview_id, framing)` phải:
 
 1. Kiểm tra đúng session, chưa hết hạn và không có future đang chạy.
-2. Trong worker, gọi `catalog.reserve(metadata, allow_duplicate=session.allow_duplicate)`.
+2. Trong worker, gọi `catalog.reserve(metadata, allow_duplicate=session.allow_duplicate, retry_record_id=session.record_id)`; lần finalize đầu tiên luôn truyền `retry_record_id=None`.
 3. Transition `checking -> downloading -> processing` với progress `100`; không tải network lần hai.
 4. Gọi `render_media(preview.mp4, final.mp4, framing)`.
 5. Dùng `Library.place_completed`, thumbnail và transition `processing -> bank` giống code an toàn hiện có.
-6. Sau commit thành công, xóa session temp; khi FFmpeg lỗi, giữ preview và `record_id` để retry.
+6. Ghi `result.record.id` vào `session.record_id` sau lần reserve đầu tiên. Sau commit thành công, xóa session temp; khi FFmpeg lỗi, giữ preview và `record_id` để lần retry truyền đúng ID đó.
 
 - [ ] **Step 7: Implement cancel, expiry và close**
 
