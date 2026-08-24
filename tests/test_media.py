@@ -56,21 +56,40 @@ def rotated_source(
     subprocess.run(
         [
             "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-            "-f", "lavfi", "-i", f"testsrc=size={width}x{height}:rate=1:duration=0.1",
-            "-f", "lavfi", "-i", "sine=frequency=1000:duration=0.1",
+            "-f", "lavfi", "-i", f"testsrc=size={width}x{height}:rate=5:duration=0.4",
+            "-f", "lavfi", "-i", "sine=frequency=1000:duration=0.4",
+            "-map", "0:v:0", "-map", "1:a:0",
             "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", str(base),
         ],
         check=True,
         timeout=30,
     )
-    subprocess.run(
+    decoded_video = subprocess.run(
         [
-            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(base),
-            "-c", "copy", "-metadata:s:v:0", f"rotate={rotation}", str(source),
+            "ffprobe", "-v", "error", "-select_streams", "v:0",
+            "-show_entries", "stream=codec_type", "-of", "csv=p=0", str(base),
         ],
+        capture_output=True,
+        text=True,
         check=True,
         timeout=30,
     )
+    assert decoded_video.stdout.strip() == "video"
+    ffmpeg_help = subprocess.run(
+        ["ffmpeg", "-hide_banner", "-h", "full"],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=30,
+    )
+    remux_args = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y"]
+    if "-display_rotation" in ffmpeg_help.stdout + ffmpeg_help.stderr:
+        remux_args.extend(["-display_rotation:v:0", str(rotation), "-i", str(base), "-c", "copy"])
+    else:
+        remux_args.extend(
+            ["-i", str(base), "-c", "copy", "-metadata:s:v:0", f"rotate={rotation}"]
+        )
+    subprocess.run([*remux_args, str(source)], check=True, timeout=30)
     return source
 
 
@@ -522,8 +541,8 @@ def test_render_media_builds_fit_filter_graph_and_maps_filtered_video(tmp_path: 
     assert "scale=1080:1080:force_original_aspect_ratio=increase" in graph
     assert "crop=1080:1080" in graph
     assert (
-        "boxblur=luma_radius=min(20\\,min(w\\,h)/2):luma_power=10:"
-        "chroma_radius=min(20\\,min(cw\\,ch)/2):chroma_power=10"
+        "boxblur=luma_radius=min(20\\,(min(w\\,h)-1)/2):luma_power=10:"
+        "chroma_radius=min(20\\,(min(cw\\,ch)-1)/2):chroma_power=10"
     ) in graph
     assert "eq=brightness=-0.08" in graph
     assert "scale=1080:1080:force_original_aspect_ratio=decrease" in graph
@@ -808,11 +827,19 @@ def test_real_ffmpeg_fit_preserves_foreground_geometry(
 
 @pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="FFmpeg tools are absent")
 @pytest.mark.parametrize(
-    ("source_size", "expected_size"),
-    [((8, 10), (8, 10)), ((66, 98), (72, 90))],
+    ("ratio", "source_size", "expected_size"),
+    [
+        ("16:9", (32, 18), (32, 18)),
+        ("4:5", (8, 10), (8, 10)),
+        ("2:3", (4, 6), (4, 6)),
+        ("1:1", (2, 2), (2, 2)),
+        ("9:16", (18, 32), (18, 32)),
+        ("4:5", (66, 98), (72, 90)),
+    ],
 )
 def test_real_ffmpeg_fit_blur_is_safe_for_small_canvas(
     tmp_path: Path,
+    ratio: str,
     source_size: tuple[int, int],
     expected_size: tuple[int, int],
 ) -> None:
@@ -833,7 +860,7 @@ def test_real_ffmpeg_fit_blur_is_safe_for_small_canvas(
     result = render_media(
         source,
         tmp_path / f"small-fit-{source_size[0]}x{source_size[1]}.mp4",
-        Framing(ratio="4:5", mode="fit"),
+        Framing(ratio=ratio, mode="fit"),
     )
 
     assert (result.probe.width, result.probe.height) == expected_size
