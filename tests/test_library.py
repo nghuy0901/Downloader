@@ -1,5 +1,7 @@
 import errno
+import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -304,7 +306,7 @@ def test_move_between_reports_a_missing_managed_source(tmp_path: Path) -> None:
         library.move_between(Path("Bank") / "missing.mp4", "used", "youtube", "abc123")
 
 
-def test_place_completed_moves_a_temp_file_to_bank_without_overwriting(tmp_path: Path) -> None:
+def test_place_completed_uses_unique_attempt_owned_filenames_and_journal(tmp_path: Path) -> None:
     library = Library(tmp_path)
     library.ensure_structure()
     first_job = library.temp_dir / "one"
@@ -317,15 +319,27 @@ def test_place_completed_moves_a_temp_file_to_bank_without_overwriting(tmp_path:
     second.write_bytes(b"second")
     filename = library.safe_filename("youtube", "abc123", "Title")
 
-    first_path = library.place_completed(first, filename, "youtube", "abc123")
-    second_path = library.place_completed(second, filename, "youtube", "abc123")
+    first_path = library.place_completed(first, filename, "youtube", "abc123", record_id=1)
+    second_path = library.place_completed(second, filename, "youtube", "abc123", record_id=1)
 
-    assert first_path == Path("Bank") / filename
-    assert second_path.parent == Path("Bank")
+    pattern = re.compile(r"^youtube_abc123_Title__lvdl_([0-9a-f]{32})\.mp4$")
+    first_match = pattern.fullmatch(first_path.name)
+    second_match = pattern.fullmatch(second_path.name)
+    assert first_match is not None
+    assert second_match is not None
     assert second_path != first_path
     assert len(second_path.name.encode("utf-8")) <= library.max_filename_length
     assert library.resolve_relative_path(first_path).read_bytes() == b"first"
     assert library.resolve_relative_path(second_path).read_bytes() == b"second"
+    first_journal = json.loads((first_job / "placement.json").read_text(encoding="utf-8"))
+    second_journal = json.loads((second_job / "placement.json").read_text(encoding="utf-8"))
+    assert set(first_journal) == {
+        "record_id", "source_path", "final_path", "placement_token",
+    }
+    assert first_journal["placement_token"] == first_match.group(1)
+    assert second_journal["placement_token"] == second_match.group(1)
+    assert first_journal["final_path"] == str(first_path)
+    assert second_journal["final_path"] == str(second_path)
 
 
 def test_place_completed_rejects_sources_outside_temp_and_symlinks(tmp_path: Path) -> None:

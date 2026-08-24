@@ -11,6 +11,9 @@ from pathlib import Path
 from uuid import uuid4
 
 
+_PLACEMENT_SUFFIX = re.compile(r"__lvdl_([0-9a-f]{32})\.mp4$")
+
+
 class LibraryInitializationError(RuntimeError):
     """The selected library root cannot be prepared for use."""
 
@@ -159,40 +162,16 @@ class Library:
         destination_dir = self._managed_directory(self.bank_dir, require_real=True)
         if not filename or Path(filename).name != filename:
             raise LibraryPathError("Completed destination filename must be one plain filename")
-        filename = self._truncate_utf8(filename, self.max_filename_length)
-        candidate_source = source.with_name(filename)
-        moving_source = source
+        token = uuid4().hex
+        candidate = destination_dir / self._attempt_filename(filename, token)
+        while candidate.exists():
+            token = uuid4().hex
+            candidate = destination_dir / self._attempt_filename(filename, token)
         journal = source.parent / "placement.json" if record_id is not None else None
         if journal is not None:
-            pending = destination_dir / f".pending-{record_id}-{uuid4().hex}.mp4"
-            self._write_placement_journal(journal, record_id, source, pending, None)
-            self._move_without_overwrite(source, pending)
-            moving_source = pending
-        collision_number = 0
-        while True:
-            candidate = self._collision_candidate(
-                candidate_source, destination_dir, platform, platform_video_id, collision_number
-            )
-            if journal is not None:
-                try:
-                    self._write_placement_journal(
-                        journal, record_id, source, moving_source, candidate
-                    )
-                except Exception as journal_error:
-                    try:
-                        self._move_without_overwrite(moving_source, source)
-                    except Exception as rollback_error:
-                        raise LibraryMoveRollbackError(
-                            f"Placement journal failed ({journal_error}); pending rollback failed ({rollback_error})"
-                        ) from journal_error
-                    journal.unlink(missing_ok=True)
-                    raise
-            try:
-                self._move_without_overwrite(moving_source, candidate)
-            except FileExistsError:
-                collision_number += 1
-                continue
-            return candidate.relative_to(self.root)
+            self._write_placement_journal(journal, record_id, source, candidate, token)
+        self._move_without_overwrite(source, candidate)
+        return candidate.relative_to(self.root)
 
     @staticmethod
     def finish_placement(job_dir: Path) -> None:
@@ -261,8 +240,8 @@ class Library:
         journal: Path,
         record_id: int | None,
         source: Path,
-        pending: Path,
-        final: Path | None,
+        final: Path,
+        token: str,
     ) -> None:
         temporary: Path | None = None
         try:
@@ -274,8 +253,8 @@ class Library:
                     {
                         "record_id": record_id,
                         "source_path": str(source.relative_to(self.root)),
-                        "pending_path": str(pending.relative_to(self.root)),
-                        "final_path": str(final.relative_to(self.root)) if final else None,
+                        "final_path": str(final.relative_to(self.root)),
+                        "placement_token": token,
                     },
                     file,
                 )
@@ -289,6 +268,14 @@ class Library:
                 except FileNotFoundError:
                     pass
             raise
+
+    def _attempt_filename(self, filename: str, token: str) -> str:
+        suffix = f"__lvdl_{token}.mp4"
+        stem = self._truncate_utf8(
+            Path(filename).stem,
+            self.max_filename_length - len(suffix.encode("utf-8")),
+        )
+        return f"{stem}{suffix}"
 
     def _collision_candidate(
         self,
