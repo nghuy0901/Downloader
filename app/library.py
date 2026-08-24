@@ -179,7 +179,9 @@ class Library:
         (job_dir / "placement.json").unlink(missing_ok=True)
 
     def recover_attempt_placements(
-        self, state_for: Callable[[int], tuple[str | None, str | None]]
+        self,
+        state_for: Callable[[int], tuple[str | None, str | None]],
+        tracked_owners_for: Callable[[Path], set[int]],
     ) -> None:
         """Resolve attempt-owned Bank moves whose database handoff was interrupted."""
         temp_dir = self._managed_directory(self.temp_dir, require_real=True)
@@ -198,6 +200,16 @@ class Library:
             if tracked is not None and tracked.parent != bank_dir:
                 raise LibraryInitializationError(
                     f"Tracked placement for video {record_id} is outside Bank"
+                )
+            owners = tracked_owners_for(final)
+            other_owners = owners - {record_id}
+            if other_owners:
+                raise LibraryInitializationError(
+                    f"Attempt final is tracked by another video: {min(other_owners)}"
+                )
+            if owners and not (status == "bank" and tracked == final):
+                raise LibraryInitializationError(
+                    f"Attempt final is still tracked by video {record_id}"
                 )
             if status == "bank" and tracked == final:
                 journal.unlink(missing_ok=True)

@@ -2,13 +2,14 @@
 
 from collections.abc import Callable
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI
 
 from app.config import Settings
 from app.database import Database, VideoRepository
 from app.jobs import DownloadManager
-from app.library import Library
+from app.library import Library, LibraryInitializationError, LibraryPathError
 
 
 def create_app(
@@ -25,12 +26,28 @@ def create_app(
     async def lifespan(app: FastAPI):
         library.ensure_structure()
         database.initialize()
+        def tracked_owners_for(path: Path) -> set[int]:
+            owners: set[int] = set()
+            for record in repository.list_file_owners():
+                if record.id is None or record.file_path is None:
+                    continue
+                try:
+                    tracked = library.resolve_relative_path(Path(record.file_path))
+                except LibraryPathError as error:
+                    raise LibraryInitializationError(
+                        f"Tracked path for video {record.id} is invalid: {error}"
+                    ) from error
+                if tracked == path:
+                    owners.add(record.id)
+            return owners
+
         library.recover_attempt_placements(
             lambda record_id: (
                 (record.status, record.file_path)
                 if (record := repository.get_by_id(record_id)) is not None
                 else (None, None)
-            )
+            ),
+            tracked_owners_for,
         )
         repository.recover_interrupted()
         library.clear_temp()

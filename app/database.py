@@ -255,6 +255,13 @@ class VideoRepository:
             ).fetchall()
         return [_record_from_row(row) for row in rows], total
 
+    def list_file_owners(self) -> list[VideoRecord]:
+        with self.database.connection() as connection:
+            rows = connection.execute(
+                "SELECT * FROM videos WHERE file_path IS NOT NULL"
+            ).fetchall()
+        return [_record_from_row(row) for row in rows]
+
     def recover_interrupted(self) -> int:
         message = "The previous operation was interrupted when the application stopped. Retry this video."
         placeholders = ", ".join("?" for _ in INTERRUPTED_STATUSES)

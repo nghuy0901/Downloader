@@ -371,7 +371,9 @@ def test_attempt_token_collision_is_skipped_before_journaling_or_recovery(
     assert journal["placement_token"] == selected_token
     assert collision_token not in journal["final_path"]
     monkeypatch.undo()
-    library.recover_attempt_placements(lambda _: ("processing", None))
+    library.recover_attempt_placements(
+        lambda _: ("processing", None), lambda _: set()
+    )
     assert unrelated.read_bytes() == b"unrelated"
     assert list(library.bank_dir.iterdir()) == [unrelated]
 
@@ -397,7 +399,9 @@ def test_place_completed_and_recovery_use_copy_fallback_with_same_ownership(
     assert final.read_bytes() == b"copied video"
     assert "__lvdl_" in final.name
 
-    library.recover_attempt_placements(lambda _: ("processing", None))
+    library.recover_attempt_placements(
+        lambda _: ("processing", None), lambda _: set()
+    )
     assert not final.exists()
     assert source.read_bytes() == b"copied video"
     assert not (job_dir / "placement.json").exists()

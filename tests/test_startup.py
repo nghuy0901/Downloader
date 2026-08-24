@@ -353,6 +353,73 @@ def test_startup_rejects_an_attempt_final_symlink_without_touching_target(tmp_pa
     assert journal.is_file()
 
 
+@pytest.mark.parametrize(
+    ("attempt_status", "normalize_owner_path"),
+    [("processing", False), ("bank", True)],
+)
+def test_startup_never_mutates_a_final_tracked_by_another_record(
+    tmp_path: Path, attempt_status: str, normalize_owner_path: bool
+) -> None:
+    settings = settings_for(tmp_path / "library")
+    first_app = create_app(settings)
+    with TestClient(first_app):
+        repository = first_app.state.repository
+        library = first_app.state.library
+        token = "b" * 32
+        final_relative = Path(f"Bank/shared__lvdl_{token}.mp4")
+        final = library.resolve_relative_path(final_relative)
+        final.write_bytes(b"record b")
+        owner_path = (
+            Path("Bank") / ".." / "Bank" / final.name
+            if normalize_owner_path
+            else final_relative
+        )
+        owner = repository.insert(
+            VideoRecord(
+                platform="youtube", platform_video_id="owner", source_url="https://owner.test",
+                canonical_url="https://owner.test", title="Owner", status="bank",
+                file_path=str(owner_path),
+            )
+        )
+        attempt = repository.insert(
+            VideoRecord(
+                platform="youtube", platform_video_id="attempt", source_url="https://attempt.test",
+                canonical_url="https://attempt.test", title="Attempt", status=attempt_status,
+                file_path=(
+                    f"Bank/other__lvdl_{'a' * 32}.mp4"
+                    if attempt_status == "bank"
+                    else None
+                ),
+            )
+        )
+        job_dir = library.temp_dir / "cross-record-journal"
+        job_dir.mkdir()
+        source = job_dir / "normalized.mp4"
+        source.write_bytes(b"attempt a")
+        journal = job_dir / "placement.json"
+        journal.write_text(
+            json.dumps(
+                {
+                    "record_id": attempt.id,
+                    "source_path": str(source.relative_to(library.root)),
+                    "final_path": str(final_relative),
+                    "placement_token": token,
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    second_app = create_app(settings)
+    with pytest.raises(LibraryInitializationError, match="tracked by another video"):
+        with TestClient(second_app):
+            pass
+
+    persisted_owner = second_app.state.repository.get_by_id(owner.id)
+    assert persisted_owner is not None and persisted_owner.status == "bank"
+    assert final.read_bytes() == b"record b"
+    assert journal.is_file()
+
+
 def test_attempt_recovery_is_idempotent_after_journal_cleanup_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -376,15 +443,21 @@ def test_attempt_recovery_is_idempotent_after_journal_cleanup_failure(
 
     monkeypatch.setattr(Path, "unlink", fail_journal_cleanup)
     with pytest.raises(OSError, match="journal cleanup"):
-        library.recover_attempt_placements(lambda _: ("processing", None))
+        library.recover_attempt_placements(
+            lambda _: ("processing", None), lambda _: set()
+        )
 
     assert source.read_bytes() == b"video"
     assert not final.exists()
     assert journal.is_file()
 
     monkeypatch.setattr(Path, "unlink", original_unlink)
-    library.recover_attempt_placements(lambda _: ("processing", None))
-    library.recover_attempt_placements(lambda _: ("processing", None))
+    library.recover_attempt_placements(
+        lambda _: ("processing", None), lambda _: set()
+    )
+    library.recover_attempt_placements(
+        lambda _: ("processing", None), lambda _: set()
+    )
     assert source.read_bytes() == b"video"
     assert not journal.exists()
 

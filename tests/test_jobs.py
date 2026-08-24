@@ -404,12 +404,15 @@ def test_committed_cleanup_failure_keeps_journal_for_startup_recovery(
 
     record = repository.get_by_id(completed.record_id)
     assert record is not None and record.status == "bank" and record.file_path is not None
+    assert record.id is not None
     job_dirs = list(library.temp_dir.iterdir())
     assert len(job_dirs) == 1
     assert (job_dirs[0] / "placement.json").is_file()
 
     monkeypatch.setattr(library, "finish_placement", original_finish)
-    library.recover_attempt_placements(lambda _: (record.status, record.file_path))
+    library.recover_attempt_placements(
+        lambda _: (record.status, record.file_path), lambda _: {record.id}
+    )
     library.clear_temp()
     final = library.resolve_relative_path(Path(record.file_path))
     assert final.read_bytes() == b"normalized"
