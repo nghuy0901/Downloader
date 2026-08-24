@@ -1,9 +1,11 @@
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier
 
 import pytest
 
+import app.database as database_module
 from app.database import Database, VideoRecord, VideoRepository
 
 
@@ -26,18 +28,214 @@ def repository(tmp_path: Path) -> VideoRepository:
     return VideoRepository(database)
 
 
-def test_initialize_creates_the_videos_schema_and_unique_platform_video_key(tmp_path: Path) -> None:
+def create_legacy_database(database_path: Path) -> None:
+    database_path.parent.mkdir(parents=True, exist_ok=True)
+    connection = sqlite3.connect(database_path)
+    try:
+        connection.executescript(
+            """
+            CREATE TABLE videos (
+                id INTEGER PRIMARY KEY,
+                platform TEXT NOT NULL,
+                platform_video_id TEXT NOT NULL,
+                source_url TEXT NOT NULL,
+                canonical_url TEXT NOT NULL,
+                title TEXT NOT NULL,
+                uploader TEXT,
+                duration_seconds REAL,
+                width INTEGER,
+                height INTEGER,
+                file_size INTEGER,
+                thumbnail_path TEXT,
+                file_path TEXT,
+                status TEXT NOT NULL CHECK (status IN (
+                    'checking', 'downloading', 'processing', 'bank', 'used', 'missing', 'failed'
+                )),
+                progress_percent REAL,
+                error_code TEXT,
+                error_message TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                downloaded_at TEXT,
+                used_at TEXT,
+                UNIQUE(platform, platform_video_id)
+            );
+            CREATE INDEX idx_videos_status_updated_at
+                ON videos(status, updated_at DESC);
+            CREATE INDEX idx_videos_platform_updated_at
+                ON videos(platform, updated_at DESC);
+            """
+        )
+        connection.execute(
+            """
+            INSERT INTO videos (
+                id, platform, platform_video_id, source_url, canonical_url, title, uploader,
+                duration_seconds, width, height, file_size, thumbnail_path, file_path, status,
+                progress_percent, error_code, error_message, created_at, updated_at,
+                downloaded_at, used_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                42,
+                "youtube",
+                "legacy-video",
+                "https://youtube.example/watch?v=legacy-video&feature=share",
+                "https://youtube.example/watch?v=legacy-video",
+                "Legacy title",
+                "Legacy uploader",
+                91.5,
+                1920,
+                1080,
+                123456,
+                ".downloader/thumbnails/legacy.jpg",
+                "Bank/legacy.mp4",
+                "used",
+                100.0,
+                "legacy_note",
+                "Preserved message",
+                "2026-01-01T00:00:00+00:00",
+                "2026-01-03T00:00:00+00:00",
+                "2026-01-02T00:00:00+00:00",
+                "2026-01-03T00:00:00+00:00",
+            ),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+
+def test_initialize_creates_copy_aware_schema_and_unique_source_copy_key(tmp_path: Path) -> None:
     repo = repository(tmp_path)
-    stored = repo.insert(video())
+    first = repo.insert(video(copy_number=1))
+    second = repo.insert(video(copy_number=2, title="Second copy"))
 
     connection = sqlite3.connect(tmp_path / ".downloader" / "library.db")
-    columns = {row[1] for row in connection.execute("PRAGMA table_info(videos)")}
-    connection.close()
+    try:
+        columns = {row[1]: row for row in connection.execute("PRAGMA table_info(videos)")}
+    finally:
+        connection.close()
 
-    assert stored.id is not None
-    assert {"id", "platform", "platform_video_id", "status", "updated_at"} <= columns
+    assert first.copy_number == 1
+    assert second.copy_number == 2
+    assert columns["copy_number"][3] == 1
+    assert columns["copy_number"][4] == "1"
     with pytest.raises(sqlite3.IntegrityError):
-        repo.insert(video(title="Duplicate"))
+        repo.insert(video(copy_number=2, title="Duplicate second copy"))
+
+
+def test_initialize_migrates_legacy_rows_without_losing_data(tmp_path: Path) -> None:
+    database_path = tmp_path / ".downloader" / "library.db"
+    create_legacy_database(database_path)
+
+    database = Database(database_path)
+    database.initialize()
+
+    migrated = VideoRepository(database).get_by_id(42)
+    assert migrated == VideoRecord(
+        id=42,
+        platform="youtube",
+        platform_video_id="legacy-video",
+        source_url="https://youtube.example/watch?v=legacy-video&feature=share",
+        canonical_url="https://youtube.example/watch?v=legacy-video",
+        title="Legacy title",
+        uploader="Legacy uploader",
+        duration_seconds=91.5,
+        width=1920,
+        height=1080,
+        file_size=123456,
+        thumbnail_path=".downloader/thumbnails/legacy.jpg",
+        file_path="Bank/legacy.mp4",
+        status="used",
+        progress_percent=100.0,
+        error_code="legacy_note",
+        error_message="Preserved message",
+        created_at="2026-01-01T00:00:00+00:00",
+        updated_at="2026-01-03T00:00:00+00:00",
+        downloaded_at="2026-01-02T00:00:00+00:00",
+        used_at="2026-01-03T00:00:00+00:00",
+        copy_number=1,
+    )
+
+
+def test_initialize_is_idempotent_for_copy_aware_database(tmp_path: Path) -> None:
+    database_path = tmp_path / ".downloader" / "library.db"
+    database = Database(database_path)
+    database.initialize()
+    repo = VideoRepository(database)
+    first = repo.insert(video(copy_number=1))
+    second = repo.insert(video(copy_number=2, title="Second copy"))
+
+    database.initialize()
+
+    assert repo.get_by_id(first.id) == first
+    assert repo.get_by_id(second.id) == second
+    with database.connection() as connection:
+        indexes = {
+            row["name"] for row in connection.execute("PRAGMA index_list(videos)").fetchall()
+        }
+    assert {"idx_videos_status_updated_at", "idx_videos_platform_updated_at"} <= indexes
+
+
+def test_initialize_rolls_back_a_failed_legacy_migration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    database_path = tmp_path / ".downloader" / "library.db"
+    create_legacy_database(database_path)
+
+    def fail_after_schema_changes(connection: sqlite3.Connection) -> None:
+        tables = {
+            row[0]
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            ).fetchall()
+        }
+        assert {"videos", "videos_legacy"} <= tables
+        raise RuntimeError("injected migration failure")
+
+    monkeypatch.setattr(
+        database_module, "_copy_legacy_videos", fail_after_schema_changes, raising=False
+    )
+
+    with pytest.raises(RuntimeError, match="injected migration failure"):
+        Database(database_path).initialize()
+
+    connection = sqlite3.connect(database_path)
+    try:
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(videos)")}
+        tables = {
+            row[0]
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            ).fetchall()
+        }
+        preserved = connection.execute(
+            "SELECT id, title FROM videos WHERE platform_video_id = 'legacy-video'"
+        ).fetchone()
+        with pytest.raises(sqlite3.IntegrityError):
+            connection.execute(
+                """
+                INSERT INTO videos (
+                    platform, platform_video_id, source_url, canonical_url, title, status,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    "youtube",
+                    "legacy-video",
+                    "https://youtube.example/duplicate",
+                    "https://youtube.example/duplicate",
+                    "Duplicate",
+                    "checking",
+                    "2026-02-01T00:00:00+00:00",
+                    "2026-02-01T00:00:00+00:00",
+                ),
+            )
+    finally:
+        connection.close()
+
+    assert "copy_number" not in columns
+    assert "videos_legacy" not in tables
+    assert preserved == (42, "Legacy title")
 
 
 def test_records_persist_across_database_and_repository_recreation(tmp_path: Path) -> None:
@@ -77,6 +275,114 @@ def test_concurrent_operations_release_windows_database_handles(tmp_path: Path) 
     moved_path.replace(database_path)
     assert not database_path.with_name("library.db-wal").exists()
     assert VideoRepository(database).list_videos()[1] == 8
+
+
+def test_concurrent_first_reservations_create_one_row_and_one_duplicate(tmp_path: Path) -> None:
+    database_path = tmp_path / ".downloader" / "library.db"
+    Database(database_path).initialize()
+    repositories = [
+        VideoRepository(Database(database_path)),
+        VideoRepository(Database(database_path)),
+    ]
+    barrier = Barrier(2)
+
+    def reserve(repo: VideoRepository) -> tuple[VideoRecord, bool, str]:
+        barrier.wait()
+        return repo.reserve_download(video(), allow_duplicate=False)
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = list(executor.map(reserve, repositories))
+
+    assert sorted(duplicate for _, duplicate, _ in results) == [False, True]
+    assert len({record.id for record, _, _ in results}) == 1
+    assert {location for _, duplicate, location in results if duplicate} == {"checking"}
+    assert VideoRepository(Database(database_path)).list_videos()[1] == 1
+
+    moved_path = database_path.with_name("reserved-library-moved.db")
+    database_path.replace(moved_path)
+    moved_path.replace(database_path)
+    assert not database_path.with_name("library.db-wal").exists()
+
+
+def test_confirmed_duplicate_allocates_after_failed_copy_instead_of_reusing_it(
+    tmp_path: Path,
+) -> None:
+    repo = repository(tmp_path)
+    bank = repo.insert(video(copy_number=1))
+    bank = repo.transition(bank.id, "downloading")
+    bank = repo.transition(bank.id, "processing")
+    bank = repo.transition(bank.id, "bank")
+    failed = repo.insert(video(copy_number=2, status="failed", title="Failed second copy"))
+
+    reserved, duplicate, location = repo.reserve_download(video(), allow_duplicate=True)
+
+    assert bank.status == "bank"
+    assert reserved.id not in {bank.id, failed.id}
+    assert reserved.copy_number == 3
+    assert reserved.status == "checking"
+    assert duplicate is False
+    assert location == "new"
+    assert repo.get_by_id(failed.id) == failed
+
+
+def test_retry_record_id_selects_the_exact_older_failed_copy(tmp_path: Path) -> None:
+    repo = repository(tmp_path)
+    older = repo.insert(video(copy_number=1, status="failed", title="Older failure"))
+    newer = repo.insert(video(copy_number=2, status="failed", title="Newer failure"))
+
+    reserved, duplicate, location = repo.reserve_download(
+        video(), allow_duplicate=False, retry_record_id=older.id
+    )
+
+    assert reserved == older
+    assert duplicate is False
+    assert location == "retry"
+    assert repo.get_by_id(newer.id) == newer
+
+
+@pytest.mark.parametrize("case", ["missing", "wrong_source", "non_failed"])
+def test_retry_record_id_rejects_invalid_targets(tmp_path: Path, case: str) -> None:
+    repo = repository(tmp_path)
+    if case == "missing":
+        retry_record_id = 999
+    elif case == "wrong_source":
+        retry_record_id = repo.insert(
+            video(platform_video_id="other-video", status="failed")
+        ).id
+    else:
+        retry_record_id = repo.insert(video(status="checking")).id
+
+    with pytest.raises(
+        ValueError, match="^retry_record_id must reference a failed record for the same source$"
+    ):
+        repo.reserve_download(
+            video(), allow_duplicate=False, retry_record_id=retry_record_id
+        )
+
+
+def test_reservation_reuses_latest_failed_copy_when_nothing_blocks(tmp_path: Path) -> None:
+    repo = repository(tmp_path)
+    repo.insert(video(copy_number=1, status="failed", title="Older failure"))
+    latest = repo.insert(video(copy_number=2, status="failed", title="Latest failure"))
+
+    reserved, duplicate, location = repo.reserve_download(video(), allow_duplicate=False)
+
+    assert reserved == latest
+    assert duplicate is False
+    assert location == "retry"
+    assert repo.list_videos()[1] == 2
+
+
+def test_source_lookups_select_newest_overall_and_newest_blocking_copies(
+    tmp_path: Path,
+) -> None:
+    repo = repository(tmp_path)
+    repo.insert(video(copy_number=1, status="checking", title="First"))
+    blocking = repo.insert(video(copy_number=2, status="bank", title="Newest blocking"))
+    latest = repo.insert(video(copy_number=3, status="failed", title="Newest overall"))
+
+    assert repo.get_by_platform_video_id("youtube", "video-1") == latest
+    assert repo.get_latest_blocking("youtube", "video-1") == blocking
 
 
 def test_update_changes_metadata_progress_error_and_file_paths(tmp_path: Path) -> None:
