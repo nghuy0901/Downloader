@@ -13,8 +13,8 @@
 > Trạng thái: Đang triển khai Phase 7. Phase 0-6 đã hoàn tất và được review;
 > deployment thật đang chạy tại `127.0.0.1:34567` với thư mục
 > `C:\Workspaces\video\_downloaded`. Task 0-6 của Phase 7 đã hoàn tất và vượt qua
-> cả review đặc tả lẫn review chất lượng mã. Task 6 kết thúc tại `4a69c1f`; toàn bộ
-> test hiện có đạt `409 passed, 12 skipped`. Task 7 sẵn sàng triển khai; Task 8-10
+> cả review đặc tả lẫn review chất lượng mã. Task 7 kết thúc tại `eeffba3`; toàn bộ
+> test hiện có đạt `452 passed, 13 skipped`. Task 8 sẵn sàng triển khai; Task 9-10
 > chưa bắt đầu.
 > Còn kiểm tra hộp chọn thư mục native và một lần đăng nhập Windows thực tế ở bước
 > nghiệm thu cuối.
@@ -473,8 +473,8 @@ Công việc chỉ được coi là hoàn thành khi:
 | 4 | Framing model và phép tính FFmpeg | Hoàn tất | `bb5fda1`, `c5f19a1`, `61f1d02`, `b0c2c03`; hai review đạt; host và Docker FFmpeg 7.1.5 đều pass |
 | 5 | Kiểm chứng framing bằng FFmpeg thật | Hoàn tất | `10bab0b`, `dae38a2`, `ea6c36a`; hai review đạt; ma trận 10/10, pixel focus và foreground geometry pass |
 | 6 | Vòng đời preview hai giai đoạn | Hoàn tất | `feca32a`, `79e03d9`, `047712f`, `4a69c1f`; review đặc tả và chất lượng đều đạt; jobs `48 passed`; targeted `106 passed, 3 skipped`; full suite `409 passed, 12 skipped` |
-| 7 | Preview API và HTTP Range an toàn | Sẵn sàng triển khai | Task 6 đã vượt qua đủ hai cổng review |
-| 8 | Markup/CSS preview và crop helper | Chưa bắt đầu | Có thể triển khai sau khi contract Task 7 ổn định |
+| 7 | Preview API và HTTP Range an toàn | Hoàn tất | `47a7bfc`, `c123ca8`, `adec7d4`, `18e905b`, `eeffba3`; review đặc tả và chất lượng đều đạt; API `80 passed, 3 skipped`; full suite `452 passed, 13 skipped` |
+| 8 | Markup/CSS preview và crop helper | Sẵn sàng triển khai | Contract Task 7 đã ổn định và vượt qua hai review |
 | 9 | UI orchestration và xác nhận tải lại | Chưa bắt đầu | Phụ thuộc Task 7-8 |
 | 10 | Regression, Docker và live smoke | Chưa bắt đầu | Chạy sau khi Task 0-9 hoàn tất |
 
@@ -494,16 +494,16 @@ Nếu reviewer phát hiện lỗi Critical/Important, cùng implementer của ta
 chạy lại test và được review lại trước khi tiếp tục. Task kế tiếp không được chạy
 song song với task đang triển khai hoặc đang sửa sau review.
 
-**Bước tiếp theo hiện tại:** giao Task 7 cho một implementer mới. Sau khi implementer
-commit Preview API và HTTP Range, thực hiện review đặc tả trước, review chất lượng
-sau; mọi finding Critical/Important phải quay lại đúng implementer Task 7 để sửa.
+**Bước tiếp theo hiện tại:** giao Task 8 cho một implementer mới. Sau khi implementer
+commit markup/CSS preview và crop helpers, thực hiện review đặc tả trước, review chất
+lượng sau; mọi finding Critical/Important phải quay lại đúng implementer Task 8 để sửa.
 
 ### Trình tự thực hiện phần còn lại
 
 1. **Task 6 - Hoàn tất:** đã qua review đặc tả và review chất lượng sau ba vòng sửa
    recovery/backward compatibility; tracker được cập nhật bằng bằng chứng thực tế.
-2. **Task 7 - Backend API:** thêm contract preview/finalize/cancel và stream HTTP
-   Range an toàn; không giữ pipeline `/api/downloads` cũ chạy song song.
+2. **Task 7 - Hoàn tất:** Preview API, strict request validation và HTTP Range dùng
+   chung đã qua hai review, bao gồm resource cleanup khi client disconnect.
 3. **Task 8 - Khung preview:** thêm markup/CSS responsive và helper thuần cho kéo
    hoặc dùng bàn phím để căn crop.
 4. **Task 9 - Điều phối UI:** nối prepare/poll/preview/finalize/cancel, xác nhận link
@@ -1676,13 +1676,14 @@ localhost/same-user đã chốt.
 
 ### Task 7: Thêm Preview API và stream tạm an toàn
 
-**Trạng thái:** Sẵn sàng triển khai. Task 6 đã vượt qua cả hai cổng review.
+**Trạng thái:** Hoàn tất tại `47a7bfc`, `c123ca8`, `adec7d4`, `18e905b` và
+`eeffba3`. Review đặc tả và review chất lượng đều đạt; Task 8 được phép bắt đầu.
 
 **Files:**
 - Modify: `app/api.py`
 - Test: `tests/test_api.py`
 
-- [ ] **Step 1: Viết test request validation**
+- [x] **Step 1: Viết test request validation**
 
 ```python
 @pytest.mark.parametrize(
@@ -1700,7 +1701,7 @@ def test_finalize_rejects_invalid_framing(tmp_path: Path, payload: dict[str, obj
     assert response.status_code == 422
 ```
 
-- [ ] **Step 2: Viết test đầy đủ cho endpoints**
+- [x] **Step 2: Viết test đầy đủ cho endpoints**
 
 Test các route:
 
@@ -1715,7 +1716,7 @@ DELETE /api/previews/{id}
 
 Duplicate phải trả snapshot `stage=duplicate` và `record_id/location`, không trả HTTP lỗi chung. Preview stream phải cover full, suffix range, open range, invalid range `416`, zero-byte và symlink/unmanaged path.
 
-- [ ] **Step 3: Chạy API tests để xác nhận routes chưa tồn tại**
+- [x] **Step 3: Chạy API tests để xác nhận routes chưa tồn tại**
 
 Run:
 
@@ -1725,7 +1726,7 @@ python -m pytest tests/test_api.py -q
 
 Expected: FAIL `404` tại `/api/previews`.
 
-- [ ] **Step 4: Thêm request models có cross-field validation**
+- [x] **Step 4: Thêm request models có cross-field validation**
 
 ```python
 class PreviewRequest(BaseModel):
@@ -1748,7 +1749,7 @@ class FinalizeRequest(BaseModel):
         return self
 ```
 
-- [ ] **Step 5: Implement routes và stable errors**
+- [x] **Step 5: Implement routes và stable errors**
 
 Map exception thành code:
 
@@ -1763,7 +1764,7 @@ unsafe/missing preview file -> preview_unavailable (404/503)
 
 Xóa hoặc chuyển UI khỏi `/api/downloads`; không giữ hai pipeline chạy song song.
 
-- [ ] **Step 6: Tái sử dụng một helper HTTP Range**
+- [x] **Step 6: Tái sử dụng một helper HTTP Range**
 
 Tách phần hiện có thành:
 
@@ -1796,7 +1797,7 @@ def _stream_path(path: Path, request: Request) -> Response:
 
 Route thư viện vẫn resolve/lock/reconcile trước khi gọi helper; route preview lấy path từ manager rồi gọi cùng helper. Không nhận path từ request.
 
-- [ ] **Step 7: Chạy API/UI route regression**
+- [x] **Step 7: Chạy API/UI route regression**
 
 Run:
 
@@ -1806,16 +1807,53 @@ python -m pytest tests/test_api.py tests/test_ui.py tests/test_health.py -q
 
 Expected: PASS, bao gồm video library stream cũ.
 
-- [ ] **Step 8: Commit**
+- [x] **Step 8: Commit**
 
 ```powershell
 git add app/api.py tests/test_api.py
 git commit -m "feat: expose preview and finalize API"
 ```
 
+Commit thực tế:
+
+```text
+47a7bfc feat: expose preview and finalize API
+c123ca8 fix: harden preview request and stream paths
+adec7d4 fix: harden preview streaming contracts
+18e905b fix: lazily open preview stream files
+eeffba3 fix: own preview stream handles before response start
+```
+
+- [x] **Step 9: Review đặc tả Task 7**
+
+Reviewer xác nhận:
+
+- Ratio bắt buộc; strict bool/float và cross-field validation chạy trước manager.
+- Đủ prepare/status/stream/finalize/cancel với stable error codes.
+- Duplicate trả snapshot nghiệp vụ, không tải media trước xác nhận.
+- Preview path chặn missing/unmanaged/symlink/junction nội bộ nhưng cho phép library
+  root là mount/junction hợp lệ.
+- Range helper dùng chung giữ library reconciliation và đúng contract single-range.
+
+- [x] **Step 10: Review chất lượng Task 7 và đóng task**
+
+Kết quả độc lập cuối:
+
+```text
+tests/test_api.py: 80 passed, 3 skipped
+toàn bộ test suite: 452 passed, 13 skipped
+compileall: pass
+git diff --check: pass
+```
+
+Reviewer xác nhận không còn Critical/Important/Minor. Owned streaming response mở
+file trước headers, dùng `fstat` trên cùng handle và đóng đúng một lần khi hoàn tất,
+client disconnect, response-start cancellation hoặc ASGI send error. Ba skip API là
+symlink tests thiếu quyền Windows; junction coverage tương đương vẫn chạy và pass.
+
 ### Task 8: Thêm UI preview responsive và helper kéo crop
 
-**Trạng thái:** Chưa bắt đầu. Thực hiện sau khi contract preview API của Task 7 ổn định.
+**Trạng thái:** Sẵn sàng triển khai. Contract Task 7 đã ổn định và qua hai review.
 
 **Files:**
 - Modify: `app/static/index.html`
