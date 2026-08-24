@@ -78,12 +78,14 @@ class PreviewSession:
     preview_id: str
     url: str
     allow_duplicate: bool
+    auto_finalize: bool
     metadata: MediaMetadata | None
     job_dir: Path
     preview_path: Path
     record_id: int | None
     touched_at: float
     snapshot: JobSnapshot
+    recovery_required: bool = False
 
 
 MediaDownloader = Callable[..., Path]
@@ -122,10 +124,17 @@ class DownloadManager:
         self._expired_ids: set[str] = set()
 
     def start(self, url: str) -> JobSnapshot:
-        """Legacy adapter: start preparing, but do not auto-finalize."""
-        return self.prepare(url)
+        """Legacy adapter: prepare and finalize with original framing."""
+        return self._submit_prepare(url, allow_duplicate=False, auto_finalize=True)
 
     def prepare(self, url: str, allow_duplicate: bool = False) -> JobSnapshot:
+        return self._submit_prepare(
+            url, allow_duplicate=allow_duplicate, auto_finalize=False
+        )
+
+    def _submit_prepare(
+        self, url: str, *, allow_duplicate: bool, auto_finalize: bool
+    ) -> JobSnapshot:
         with self._lock:
             if self._closed:
                 raise RuntimeError("Download manager is closed")
@@ -144,6 +153,7 @@ class DownloadManager:
                 preview_id=preview_id,
                 url=url,
                 allow_duplicate=allow_duplicate,
+                auto_finalize=auto_finalize,
                 metadata=None,
                 job_dir=job_dir,
                 preview_path=job_dir / "preview.mp4",
@@ -182,6 +192,8 @@ class DownloadManager:
             framing.validate()
             if self._worker_active:
                 raise PreviewInvalidStateError("A preview operation is still active")
+            if session.recovery_required:
+                raise PreviewInvalidStateError("Preview requires startup recovery")
             retryable_failure = (
                 session.snapshot.stage == "failed"
                 and session.metadata is not None
@@ -208,6 +220,8 @@ class DownloadManager:
             if self._closed:
                 raise RuntimeError("Download manager is closed")
             session = self._session_for_locked(preview_id)
+            if session.recovery_required:
+                raise PreviewInvalidStateError("Preview requires startup recovery")
             if self._worker_active or session.snapshot.stage not in {
                 "duplicate",
                 "preview_ready",
@@ -294,18 +308,22 @@ class DownloadManager:
                 )
             result = self.normalizer(source, session.preview_path)
             _require_exact_result(result, session.preview_path, "preview")
-            self._finish_worker(
-                session,
-                JobSnapshot(
-                    stage="preview_ready",
-                    url=session.url,
-                    preview_id=preview_id,
-                    progress_percent=100.0,
-                    title=inspection.metadata.title,
-                    width=result.probe.width,
-                    height=result.probe.height,
-                ),
+            ready_snapshot = JobSnapshot(
+                stage="preview_ready",
+                url=session.url,
+                preview_id=preview_id,
+                progress_percent=100.0,
+                title=inspection.metadata.title,
+                width=result.probe.width,
+                height=result.probe.height,
             )
+            if session.auto_finalize:
+                self._set_worker_snapshot(
+                    session, replace(ready_snapshot, stage="processing")
+                )
+                self._run_finalize(preview_id, Framing())
+            else:
+                self._finish_worker(session, ready_snapshot)
         except Exception as error:
             failure = map_job_error(error)
             logger.exception("Preview preparation failed with %s", failure.error_code)
@@ -410,47 +428,14 @@ class DownloadManager:
         except Exception as error:
             failure = map_job_error(error)
             logger.exception("Preview finalization failed with %s", failure.error_code)
-            if placed_path is not None:
-                try:
-                    rolled_back = session.job_dir / "rolled-back.mp4"
-                    rolled_back.unlink(missing_ok=True)
-                    self.library.return_completed_to_temp(placed_path, rolled_back)
-                    self.library.finish_placement(session.job_dir)
-                    rolled_back.unlink(missing_ok=True)
-                except Exception:
-                    logger.exception("Could not roll back uncommitted Bank file")
-            if not (session.job_dir / "placement.json").exists():
-                try:
-                    (session.job_dir / "final.mp4").unlink(missing_ok=True)
-                except OSError:
-                    logger.exception("Could not remove failed final media")
-            if record is not None:
-                try:
-                    current = self.repository.get_by_id(record.id)
-                    if current is not None and current.status in {
-                        "checking",
-                        "downloading",
-                        "processing",
-                    }:
-                        record = self.repository.transition(
-                            current.id,
-                            "failed",
-                            error_code=failure.error_code,
-                            error_message=failure.error_message,
-                        )
-                except Exception:
-                    logger.exception("Could not persist failed finalization state")
-            self._finish_worker(
-                session,
-                replace(
-                    session.snapshot,
-                    stage="failed",
-                    record_id=record.id if record else session.record_id,
-                    progress_percent=self._progress_percent(preview_id),
-                    error_code=failure.error_code,
-                    error_message=failure.error_message,
-                ),
-            )
+            session.recovery_required = record is not None
+            try:
+                self._recover_finalize_failure(
+                    session, record, placed_path, failure
+                )
+            except Exception:
+                session.recovery_required = True
+                logger.exception("Could not resolve failed finalization state")
         finally:
             self._ensure_worker_finished(session, failure)
 
@@ -489,6 +474,116 @@ class DownloadManager:
         except Exception:
             logger.warning("Thumbnail download failed", exc_info=True)
             return None
+
+    def _recover_finalize_failure(
+        self,
+        session: PreviewSession,
+        record: VideoRecord | None,
+        placed_path: Path | None,
+        failure: JobFailure,
+    ) -> None:
+        current: VideoRecord | None = None
+        if placed_path is not None and record is not None:
+            try:
+                current = self.repository.get_by_id(record.id)
+            except Exception:
+                logger.exception("Could not verify Bank transition state")
+                self._publish_failed(session, record, failure)
+                return
+            if current is not None and current.status == "bank":
+                if self._record_owns_path(current, placed_path):
+                    session.recovery_required = False
+                    try:
+                        self.library.finish_placement(session.job_dir)
+                    except OSError:
+                        logger.warning(
+                            "Committed placement journal will be reconciled at startup",
+                            exc_info=True,
+                        )
+                    self._cleanup_path(session.job_dir)
+                    self._finish_worker(
+                        session,
+                        replace(
+                            session.snapshot,
+                            stage="completed",
+                            record_id=current.id,
+                            location=current.file_path,
+                            progress_percent=100.0,
+                            error_code=None,
+                            error_message=None,
+                        ),
+                    )
+                    return
+                logger.error("Bank transition ownership is ambiguous; keeping placement evidence")
+                self._publish_failed(session, current, failure)
+                return
+            try:
+                rolled_back = session.job_dir / "rolled-back.mp4"
+                rolled_back.unlink(missing_ok=True)
+                self.library.return_completed_to_temp(placed_path, rolled_back)
+                self.library.finish_placement(session.job_dir)
+                rolled_back.unlink(missing_ok=True)
+            except Exception:
+                logger.exception("Could not roll back uncommitted Bank file")
+
+        if not (session.job_dir / "placement.json").exists():
+            try:
+                (session.job_dir / "final.mp4").unlink(missing_ok=True)
+            except OSError:
+                logger.exception("Could not remove failed final media")
+        if record is not None:
+            try:
+                current = current or self.repository.get_by_id(record.id)
+                if current is not None and current.status in {
+                    "checking",
+                    "downloading",
+                    "processing",
+                }:
+                    try:
+                        current = self.repository.transition(
+                            current.id,
+                            "failed",
+                            error_code=failure.error_code,
+                            error_message=failure.error_message,
+                        )
+                    except Exception:
+                        current = self.repository.get_by_id(record.id)
+                        if current is None or current.status != "failed":
+                            raise
+                if current is None or current.status != "failed":
+                    session.recovery_required = True
+                elif not (session.job_dir / "placement.json").exists():
+                    session.recovery_required = False
+            except Exception:
+                session.recovery_required = True
+                logger.exception("Could not persist failed finalization state")
+        self._publish_failed(session, current or record, failure)
+
+    def _publish_failed(
+        self,
+        session: PreviewSession,
+        record: VideoRecord | None,
+        failure: JobFailure,
+    ) -> None:
+        self._finish_worker(
+            session,
+            replace(
+                session.snapshot,
+                stage="failed",
+                record_id=record.id if record else session.record_id,
+                progress_percent=self._progress_percent(session.preview_id),
+                error_code=failure.error_code,
+                error_message=failure.error_message,
+            ),
+        )
+
+    def _record_owns_path(self, record: VideoRecord, relative_path: Path) -> bool:
+        if record.file_path != str(relative_path):
+            return False
+        try:
+            return self.library.resolve_relative_path(relative_path).is_file()
+        except Exception:
+            return False
 
     def _set_finalize_stage(
         self, session: PreviewSession, stage: str, record_id: int | None, progress: float | None
@@ -595,15 +690,24 @@ class DownloadManager:
             raise PreviewExpiredError("Preview session expired")
 
     def _cleanup_session_locked(self, session: PreviewSession) -> bool:
-        if (session.job_dir / "placement.json").exists():
+        if session.recovery_required or (session.job_dir / "placement.json").exists():
             return False
-        self._cleanup_path(session.job_dir)
-        return True
+        return self._cleanup_path(session.job_dir)
 
     @staticmethod
-    def _cleanup_path(job_dir: Path) -> None:
-        if job_dir.exists() and not (job_dir / "placement.json").exists():
-            shutil.rmtree(job_dir, ignore_errors=True)
+    def _cleanup_path(job_dir: Path) -> bool:
+        if not job_dir.exists():
+            return True
+        if (job_dir / "placement.json").exists():
+            return False
+        try:
+            shutil.rmtree(job_dir)
+        except OSError:
+            logger.warning("Could not remove preview directory %s", job_dir, exc_info=True)
+        if job_dir.exists():
+            logger.warning("Preview directory still exists after cleanup: %s", job_dir)
+            return False
+        return True
 
     def _progress_percent(self, preview_id: str) -> float | None:
         with self._lock:

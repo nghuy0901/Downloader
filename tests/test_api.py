@@ -11,8 +11,10 @@ from fastapi.testclient import TestClient
 from app.config import Settings
 from app.catalog import VideoCatalog
 from app.database import VideoRecord
+from app.downloader import MediaMetadata
 from app.jobs import DownloadBusyError, DownloadManager, JobSnapshot
 from app.main import create_app
+from app.media import Framing, MediaProbe, MediaResult
 
 
 def settings_for(root: Path) -> Settings:
@@ -797,3 +799,64 @@ def test_download_api_returns_known_direct_duplicate_without_metadata_extraction
         assert current.json()["record_id"] == existing.id
         assert current.json()["location"] == "bank"
         assert app.state.repository.list_videos()[1] == 1
+
+
+def test_download_api_with_real_manager_reaches_bank(tmp_path: Path) -> None:
+    def manager_factory(repository: object, library: object) -> DownloadManager:
+        def extract(url: str) -> MediaMetadata:
+            return MediaMetadata(
+                platform="youtube",
+                video_id="abc123DEF45",
+                source_url=url,
+                canonical_url="https://www.youtube.com/watch?v=abc123DEF45",
+                title="API download",
+                uploader="Uploader",
+                duration_seconds=1.0,
+                width=1280,
+                height=720,
+                thumbnail_url=None,
+            )
+
+        def download(_: str, job_dir: Path, **__: object) -> Path:
+            source = job_dir / "source.mkv"
+            source.write_bytes(b"source")
+            return source
+
+        probe = MediaProbe("mp4", "h264", 1280, 720, True, "aac")
+
+        def normalize(_: Path, output: Path) -> MediaResult:
+            output.write_bytes(b"preview")
+            return MediaResult(output, probe)
+
+        def render(_: Path, output: Path, framing: Framing) -> MediaResult:
+            assert framing == Framing()
+            output.write_bytes(b"final")
+            return MediaResult(output, probe)
+
+        return DownloadManager(
+            repository,
+            library,
+            catalog=VideoCatalog(repository, metadata_extractor=extract),
+            media_downloader=download,
+            normalizer=normalize,
+            renderer=render,
+            thumbnail_fetcher=lambda *_: None,
+        )
+
+    app = create_app(
+        settings_for(tmp_path / "library"), manager_factory=manager_factory
+    )
+    with TestClient(app) as client:
+        started = client.post("/api/downloads", json={"url": "https://youtu.be/abc123DEF45"})
+        preview_id = started.json()["preview_id"]
+        deadline = time.monotonic() + 2
+        current = client.get("/api/downloads/current")
+        while current.json()["stage"] != "completed" and time.monotonic() < deadline:
+            time.sleep(0.01)
+            current = client.get("/api/downloads/current")
+
+        assert started.status_code == 202 and preview_id
+        assert current.json()["stage"] == "completed"
+        record = app.state.repository.get_by_id(current.json()["record_id"])
+        assert record is not None and record.status == "bank" and record.file_path
+        assert app.state.library.resolve_relative_path(Path(record.file_path)).read_bytes() == b"final"
