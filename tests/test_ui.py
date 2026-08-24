@@ -133,8 +133,11 @@ def test_preview_markup_and_responsive_crop_styles_are_declared() -> None:
         "preview-mode-crop",
         "preview-save",
         "preview-cancel",
+        "preview-drag-instructions",
+        "preview-focus-status",
     ):
         assert f'id="{identifier}"' in html
+        assert html.count(f'id="{identifier}"') == 1
 
     assert re.search(r'<section id="preview-panel"[^>]*\bhidden\b', html)
     assert 'value="original"' in html
@@ -143,6 +146,12 @@ def test_preview_markup_and_responsive_crop_styles_are_declared() -> None:
     assert 'value="fit" checked' in html
     assert 'value="crop"' in html
     assert 'aria-label="Kéo hoặc dùng phím mũi tên để căn vùng cắt"' in html
+    assert 'aria-label="Video xem trước"' in html
+    assert 'aria-controls="preview-video"' in html
+    assert 'aria-describedby="preview-drag-instructions preview-focus-status"' in html
+    assert 'id="preview-focus-status" class="sr-only" role="status" aria-live="polite"' in html
+    assert "Tâm vùng cắt: 50% ngang, 50% dọc." in html
+    assert ".sr-only" in css
 
     assert "--preview-aspect" in css
     assert "--focus-x" in css and "--focus-y" in css
@@ -164,8 +173,9 @@ def test_preview_sizing_preserves_ratio_and_controls_wrap_at_any_panel_width() -
 
     assert frame_rule is not None
     assert "--preview-aspect: 1.7777778" in frame_rule.group(1)
-    assert "aspect-ratio: var(--preview-aspect)" in frame_rule.group(1)
-    assert "inline-size: min(100%, 760px, calc(min(68vh, 520px) * var(--preview-aspect)))" in frame_rule.group(1)
+    assert "--preview-safe-aspect: max(0.1, var(--preview-aspect, 1.7777778))" in frame_rule.group(1)
+    assert "aspect-ratio: var(--preview-safe-aspect)" in frame_rule.group(1)
+    assert "calc(min(68vh, 520px) * var(--preview-safe-aspect))" in frame_rule.group(1)
     assert "block-size: auto" in frame_rule.group(1)
     assert "block-size: min(" not in frame_rule.group(1)
     assert "max-height" not in frame_rule.group(1)
@@ -264,6 +274,9 @@ def test_ui_helpers_calculate_crop_focus_without_mutating_inputs() -> None:
     script = f"""
 const helpers = require({json.dumps(str(helper))});
 const original = {{ x: 0.5, y: 0.5 }};
+const invalidInput = {{ x: '2', y: Infinity, step: -1 }};
+const unknownFirst = helpers.nudgeCropFocus(invalidInput.x, invalidInput.y, 'Enter', invalidInput.step);
+const unknownSecond = helpers.nudgeCropFocus(invalidInput.x, invalidInput.y, 'Enter', invalidInput.step);
 const result = {{
   clamp: [
     helpers.clamp01(-1), helpers.clamp01(2), helpers.clamp01('0.4'),
@@ -280,8 +293,15 @@ const result = {{
     edge: helpers.nudgeCropFocus(0, 1, 'ArrowLeft'),
     ignored: helpers.nudgeCropFocus(original.x, original.y, 'Enter'),
     custom: helpers.nudgeCropFocus(0.5, 0.5, 'ArrowDown', 0.1),
+    strings: helpers.nudgeCropFocus('0.4', '0.6', 'ArrowRight', '0.1'),
+    nanInfinity: helpers.nudgeCropFocus(NaN, Infinity, 'Enter'),
+    negativeStep: helpers.nudgeCropFocus(0.5, 0.5, 'ArrowRight', -1),
+    infinityStep: helpers.nudgeCropFocus(0.5, 0.5, 'ArrowRight', Infinity),
+    zeroStep: helpers.nudgeCropFocus(0.5, 0.5, 'ArrowRight', 0),
   }},
-  returnsNewObject: helpers.nudgeCropFocus(original.x, original.y, 'Enter') !== original,
+  returnsNewObject: unknownFirst !== unknownSecond,
+  unknown: unknownFirst,
+  invalidInput,
   original,
 }};
 process.stdout.write(JSON.stringify(result));
@@ -303,7 +323,14 @@ process.stdout.write(JSON.stringify(result));
             "edge": {"x": 0, "y": 1},
             "ignored": {"x": 0.5, "y": 0.5},
             "custom": {"x": 0.5, "y": 0.6},
+            "strings": {"x": 0.5, "y": 0.6},
+            "nanInfinity": {"x": 0, "y": 0},
+            "negativeStep": {"x": 0.52, "y": 0.5},
+            "infinityStep": {"x": 0.52, "y": 0.5},
+            "zeroStep": {"x": 0.5, "y": 0.5},
         },
         "returnsNewObject": True,
+        "unknown": {"x": 1, "y": 0},
+        "invalidInput": {"x": "2", "y": None, "step": -1},
         "original": {"x": 0.5, "y": 0.5},
     }

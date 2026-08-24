@@ -42,6 +42,18 @@ button:disabled, input:disabled, select:disabled { cursor: not-allowed; opacity:
   outline-offset: 3px;
 }
 
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  border: 0;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+}
+
 .skip-link {
   position: fixed;
   z-index: 20;
@@ -166,12 +178,13 @@ input[type="url"], input[type="search"], select {
 .preview-stage { display: flex; justify-content: center; max-inline-size: 100%; }
 .preview-frame {
   --preview-aspect: 1.7777778;
+  --preview-safe-aspect: max(0.1, var(--preview-aspect, 1.7777778));
   --focus-x: 50%;
   --focus-y: 50%;
   position: relative;
-  inline-size: min(100%, 760px, calc(min(68vh, 520px) * var(--preview-aspect)));
+  inline-size: min(100%, 760px, calc(min(68vh, 520px) * var(--preview-safe-aspect)));
   block-size: auto;
-  aspect-ratio: var(--preview-aspect);
+  aspect-ratio: var(--preview-safe-aspect);
   overflow: hidden;
   border: 2px solid var(--ink);
   background: #090d17;
@@ -321,7 +334,7 @@ dialog::backdrop { background: rgba(23, 32, 54, 0.65); backdrop-filter: blur(2px
   .section-number { display: none; }
   .section-heading { flex-direction: column; gap: 0.6rem; }
   .download-row, .filters { grid-template-columns: 1fr; }
-  .preview-frame { inline-size: min(100%, 760px, calc(min(62vh, 520px) * var(--preview-aspect))); }
+  .preview-frame { inline-size: min(100%, 760px, calc(min(62vh, 520px) * var(--preview-safe-aspect))); }
   .preview-controls { grid-template-columns: 1fr; align-items: stretch; }
   .preview-controls > label { align-self: auto; }
   .preview-controls fieldset label { display: block; margin: 0.35rem 0; }

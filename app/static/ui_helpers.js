@@ -95,14 +95,19 @@
   }
 
   function nudgeCropFocus(x, y, key, step = 0.02) {
+    const focusX = clamp01(x);
+    const focusY = clamp01(y);
+    const numericStep = Number(step);
+    // Keep keyboard nudges safe when callers pass an invalid step.
+    const safeStep = Number.isFinite(numericStep) && numericStep >= 0 ? numericStep : 0.02;
     const moves = {
-      ArrowLeft: [-step, 0], ArrowRight: [step, 0],
-      ArrowUp: [0, -step], ArrowDown: [0, step],
+      ArrowLeft: [-safeStep, 0], ArrowRight: [safeStep, 0],
+      ArrowUp: [0, -safeStep], ArrowDown: [0, safeStep],
     };
-    if (!moves[key]) return { x, y };
+    if (!moves[key]) return { x: focusX, y: focusY };
     return {
-      x: clamp01(x + moves[key][0]),
-      y: clamp01(y + moves[key][1]),
+      x: clamp01(focusX + moves[key][0]),
+      y: clamp01(focusY + moves[key][1]),
     };
   }
 

@@ -61,11 +61,15 @@
             <div class="preview-stage">
               <div id="preview-frame" class="preview-frame is-original">
                 <video id="preview-background" muted playsinline aria-hidden="true"></video>
-                <video id="preview-video" controls playsinline preload="metadata"></video>
+                <video id="preview-video" controls playsinline preload="metadata" aria-label="Video xem trước"></video>
                 <div id="preview-drag-surface" tabindex="0" role="application"
-                     aria-label="Kéo hoặc dùng phím mũi tên để căn vùng cắt" hidden></div>
+                     aria-label="Kéo hoặc dùng phím mũi tên để căn vùng cắt"
+                     aria-controls="preview-video"
+                     aria-describedby="preview-drag-instructions preview-focus-status" hidden></div>
               </div>
             </div>
+            <p id="preview-drag-instructions" class="sr-only">Kéo hoặc dùng phím mũi tên để đặt tâm vùng cắt.</p>
+            <p id="preview-focus-status" class="sr-only" role="status" aria-live="polite">Tâm vùng cắt: 50% ngang, 50% dọc.</p>
             <div class="preview-controls">
               <label for="preview-ratio">Tỷ lệ</label>
               <select id="preview-ratio">
