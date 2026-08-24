@@ -75,6 +75,12 @@
     return null;
   }
 
+  function beginListLoad(selected, preserveNotice, renderSelection) {
+    selected.clear();
+    renderSelection();
+    return { preserveNotice: Boolean(preserveNotice) };
+  }
+
   return {
     classifyPlatform,
     monotonicProgress,
@@ -84,5 +90,6 @@
     downloadFailureMessage,
     duplicateMessage,
     nextTabIndex,
+    beginListLoad,
   };
 });

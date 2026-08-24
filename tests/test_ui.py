@@ -96,6 +96,26 @@ def test_muted_text_meets_wcag_aa_on_paper() -> None:
     assert contrast >= 4.5
 
 
+def test_download_button_meets_wcag_aa() -> None:
+    css = (Path(__file__).parents[1] / "app" / "static" / "app.css").read_text(encoding="utf-8")
+    colors = dict(re.findall(r"--([\w-]+):\s*(#[0-9a-fA-F]{6})", css))
+    button_rule = re.search(r"\.primary-button\s*\{([^}]+)\}", css)
+    assert button_rule is not None
+    background_name = re.search(r"background:\s*var\(--([\w-]+)\)", button_rule.group(1))
+    assert background_name is not None
+
+    def luminance(color: str) -> float:
+        channels = [int(color[index : index + 2], 16) / 255 for index in (1, 3, 5)]
+        linear = [value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4 for value in channels]
+        return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+    background = luminance(colors[background_name.group(1)])
+    white = luminance("#ffffff")
+    contrast = (max(background, white) + 0.05) / (min(background, white) + 0.05)
+
+    assert contrast >= 4.5
+
+
 @pytest.mark.skipif(shutil.which("node") is None, reason="Node is unavailable")
 def test_ui_helpers_cover_platform_progress_and_unique_ids() -> None:
     helper = Path(__file__).parents[1] / "app" / "static" / "ui_helpers.js"
@@ -127,6 +147,12 @@ const result = {{
       .map(code => [code, helpers.downloadFailureMessage(code)])
   ),
   unknownDownloadError: helpers.downloadFailureMessage('unexpected', 'Raw English backend error'),
+  listLoad: (() => {{
+    const selected = new Set([7, 9]);
+    let renderedSelectionCount = -1;
+    const context = helpers.beginListLoad(selected, true, () => {{ renderedSelectionCount = selected.size; }});
+    return {{ selectedCount: selected.size, renderedSelectionCount, context }};
+  }})(),
 }};
 process.stdout.write(JSON.stringify(result));
 """
@@ -166,4 +192,9 @@ process.stdout.write(JSON.stringify(result));
             "general": "Tải video thất bại. Hãy thử lại hoặc cập nhật yt-dlp.",
         },
         "unknownDownloadError": "Tải video thất bại. Hãy thử lại.",
+        "listLoad": {
+            "selectedCount": 0,
+            "renderedSelectionCount": 0,
+            "context": {"preserveNotice": True},
+        },
     }

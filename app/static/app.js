@@ -226,10 +226,11 @@
   }
 
   async function loadVideos({ preserveNotice = false } = {}) {
+    const loadContext = helpers.beginListLoad(state.selected, preserveNotice, renderSelection);
     const requestId = ++state.listRequest;
     el["video-list"].setAttribute("aria-busy", "true");
     el["video-list"].replaceChildren();
-    if (!preserveNotice) setNotice(el["library-notice"], "");
+    if (!loadContext.preserveNotice) setNotice(el["library-notice"], "");
     const params = new URLSearchParams({ status: state.status, page: String(state.page), page_size: String(state.pageSize) });
     if (state.search) params.set("search", state.search);
     if (state.platform) params.set("platform", state.platform);
@@ -238,13 +239,12 @@
       if (requestId !== state.listRequest) return;
       if (!payload.items.length && payload.total > 0 && state.page > 1) {
         state.page -= 1;
-        loadVideos();
+        loadVideos(loadContext);
         return;
       }
       state.items = deduplicateItems(payload.items);
       state.total = payload.total;
       state.counts = payload.counts;
-      state.selected.clear();
       renderCounts();
       renderVideos();
     } catch (_) {
