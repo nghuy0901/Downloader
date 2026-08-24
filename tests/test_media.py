@@ -94,13 +94,52 @@ def make_test_video(path: Path, *, size: tuple[int, int] = (600, 400)) -> Path:
     return path
 
 
-def first_rgb_frame(path: Path, *, width: int, height: int) -> bytes:
-    completed = subprocess.run(
+def make_pattern_video(path: Path) -> Path:
+    subprocess.run(
         [
-            "ffmpeg", "-hide_banner", "-loglevel", "error", "-i", str(path),
-            "-map", "0:v:0", "-frames:v", "1", "-f", "rawvideo",
-            "-pix_fmt", "rgb24", "pipe:1",
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", (
+                "color=c=red:size=400x300:rate=1:duration=0.3[top_left];"
+                "color=c=green:size=800x300:rate=1:duration=0.3[top_right];"
+                "color=c=blue:size=700x500:rate=1:duration=0.3[bottom_left];"
+                "color=c=yellow:size=500x500:rate=1:duration=0.3[bottom_right];"
+                "[top_left][top_right]hstack=inputs=2[top];"
+                "[bottom_left][bottom_right]hstack=inputs=2[bottom];"
+                "[top][bottom]vstack=inputs=2"
+            ),
+            "-f", "lavfi", "-i", "sine=frequency=1000:duration=0.3",
+            "-map", "0:v:0", "-map", "1:a:0", "-c:v", "ffv1",
+            "-c:a", "pcm_s16le", "-shortest", str(path),
         ],
+        check=True,
+        timeout=30,
+    )
+    return path
+
+
+def timed_runner(
+    args: list[str],
+    **kwargs: object,
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(args, timeout=30, **kwargs)  # type: ignore[arg-type]
+
+
+def first_rgb_frame(
+    path: Path,
+    *,
+    width: int,
+    height: int,
+    video_filter: str | None = None,
+) -> bytes:
+    args = [
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-i", str(path),
+        "-map", "0:v:0", "-frames:v", "1",
+    ]
+    if video_filter:
+        args.extend(["-vf", video_filter])
+    args.extend(["-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"])
+    completed = subprocess.run(
+        args,
         capture_output=True,
         check=True,
         timeout=30,
@@ -109,9 +148,35 @@ def first_rgb_frame(path: Path, *, width: int, height: int) -> bytes:
     return completed.stdout
 
 
+def crop_rgb_frame(
+    frame: bytes,
+    *,
+    frame_width: int,
+    left: int,
+    top: int,
+    width: int,
+    height: int,
+) -> bytes:
+    stride = frame_width * 3
+    return b"".join(
+        frame[(top + row) * stride + left * 3:(top + row) * stride + (left + width) * 3]
+        for row in range(height)
+    )
+
+
+def mean_absolute_error(left: bytes, right: bytes) -> float:
+    assert len(left) == len(right)
+    return sum(abs(a - b) for a, b in zip(left, right, strict=True)) / len(left)
+
+
 @pytest.fixture(scope="module")
 def real_ffmpeg_source(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return make_test_video(tmp_path_factory.mktemp("real-ffmpeg") / "source.mkv")
+
+
+@pytest.fixture(scope="module")
+def patterned_ffmpeg_source(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    return make_pattern_video(tmp_path_factory.mktemp("patterned-ffmpeg") / "source.mkv")
 
 
 @pytest.mark.parametrize(
@@ -627,7 +692,12 @@ def test_real_ffmpeg_renders_bounded_ratio_with_audio(
     expected_size: tuple[int, int],
 ) -> None:
     output = tmp_path / f"{ratio.replace(':', '-')}-{mode}.mp4"
-    result = render_media(real_ffmpeg_source, output, Framing(ratio, mode))
+    result = render_media(
+        real_ffmpeg_source,
+        output,
+        Framing(ratio, mode),
+        runner=timed_runner,
+    )
     width, height = result.probe.width, result.probe.height
     ratio_width, ratio_height = map(int, ratio.split(":"))
     cap_width, cap_height = frame_cap(ratio)
@@ -639,12 +709,11 @@ def test_real_ffmpeg_renders_bounded_ratio_with_audio(
     assert width <= cap_width and height <= cap_height
     if mode == "fit":
         assert expected_size == fit_canvas(600, 400, ratio)
-        main_content_scale = min(width / 600, height / 400)
     else:
         _, _, crop_width, crop_height = crop_box(600, 400, ratio, 0.5, 0.5)
         assert expected_size == (crop_width, crop_height)
         main_content_scale = min(width / crop_width, height / crop_height)
-    assert main_content_scale <= 1.0
+        assert main_content_scale <= 1.0
     assert "mp4" in result.probe.container.split(",")
     assert result.probe.video_codec == "h264"
     assert result.probe.pixel_format == "yuv420p"
@@ -665,11 +734,13 @@ def test_real_ffmpeg_crop_focus_selects_the_expected_colored_side(
         real_ffmpeg_source,
         tmp_path / "focus-left.mp4",
         Framing(ratio="1:1", mode="crop", focus_x=0.0),
+        runner=timed_runner,
     )
     right = render_media(
         real_ffmpeg_source,
         tmp_path / "focus-right.mp4",
         Framing(ratio="1:1", mode="crop", focus_x=1.0),
+        runner=timed_runner,
     )
 
     left_frame = first_rgb_frame(left.path, width=400, height=400)
@@ -679,6 +750,58 @@ def test_real_ffmpeg_crop_focus_selects_the_expected_colored_side(
 
     assert left_red > left_blue * 2
     assert right_blue > right_red * 2
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="FFmpeg tools are absent")
+def test_real_ffmpeg_fit_preserves_foreground_geometry(
+    tmp_path: Path,
+    patterned_ffmpeg_source: Path,
+) -> None:
+    source_width, source_height = 1200, 800
+    canvas_width, canvas_height = 1080, 1350
+    scale = min(1.0, canvas_width / source_width, canvas_height / source_height)
+    foreground_width = round(source_width * scale)
+    foreground_height = round(source_height * scale)
+    foreground_width -= foreground_width % 2
+    foreground_height -= foreground_height % 2
+    left = (canvas_width - foreground_width) // 2
+    top = (canvas_height - foreground_height) // 2
+
+    result = render_media(
+        patterned_ffmpeg_source,
+        tmp_path / "pattern-fit.mp4",
+        Framing(ratio="4:5", mode="fit"),
+        runner=timed_runner,
+    )
+    output_frame = first_rgb_frame(
+        result.path,
+        width=canvas_width,
+        height=canvas_height,
+    )
+    actual_foreground = crop_rgb_frame(
+        output_frame,
+        frame_width=canvas_width,
+        left=left,
+        top=top,
+        width=foreground_width,
+        height=foreground_height,
+    )
+    expected_foreground = first_rgb_frame(
+        patterned_ffmpeg_source,
+        width=foreground_width,
+        height=foreground_height,
+        video_filter=f"scale={foreground_width}:{foreground_height}",
+    )
+    foreground_mae = mean_absolute_error(actual_foreground, expected_foreground)
+
+    assert (result.probe.width, result.probe.height) == (canvas_width, canvas_height)
+    assert (foreground_width, foreground_height) == (1080, 720)
+    assert foreground_width * source_height == foreground_height * source_width
+    assert foreground_width <= source_width and foreground_height <= source_height
+    assert left == 0 and top == 315
+    assert top > 0 and top + foreground_height < canvas_height
+    # H.264 baseline stays below 1 MAE; stretching this fixture raises it above 15.
+    assert foreground_mae < 4.0
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="FFmpeg tools are absent")
