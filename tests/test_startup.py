@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 import sqlite3
 
@@ -6,7 +7,7 @@ from fastapi.testclient import TestClient
 
 from app.config import Settings
 from app.database import VideoRecord
-from app.library import Library, LibraryInitializationError, LibraryMoveRollbackError
+from app.library import Library, LibraryInitializationError
 from app.main import create_app
 
 
@@ -196,7 +197,7 @@ def test_startup_keeps_a_journaled_bank_move_after_database_commit(tmp_path: Pat
     assert committed is not None and committed.status == "bank"
 
 
-def test_startup_removes_stale_pending_file_after_successful_retry(
+def test_startup_never_touches_an_unrelated_deterministic_collision(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     settings = settings_for(tmp_path / "library")
@@ -204,65 +205,187 @@ def test_startup_removes_stale_pending_file_after_successful_retry(
     with TestClient(first_app):
         repository = first_app.state.repository
         library = first_app.state.library
+        unrelated = library.bank_dir / "youtube_collision_Unrelated.mp4"
+        unrelated.write_bytes(b"user file")
         record = repository.insert(
             VideoRecord(
-                platform="youtube", platform_video_id="retried", source_url="https://example.test",
-                canonical_url="https://example.test", title="Retried",
+                platform="youtube", platform_video_id="collision", source_url="https://example.test",
+                canonical_url="https://example.test", title="Unrelated",
             )
         )
         record = repository.transition(record.id, "downloading")
         record = repository.transition(record.id, "processing")
-        failed_job = library.temp_dir / "failed-job"
-        failed_job.mkdir()
-        failed_source = failed_job / "normalized.mp4"
-        failed_source.write_bytes(b"failed placement")
-        original_move = library._move_without_overwrite
-        moves = 0
+        job_dir = library.temp_dir / "collision-job"
+        job_dir.mkdir()
+        source = job_dir / "normalized.mp4"
+        source.write_bytes(b"attempt")
 
-        def fail_final_move(source: Path, destination: Path) -> None:
-            nonlocal moves
-            moves += 1
-            if moves == 2:
-                raise OSError("simulated pending-to-final failure")
-            original_move(source, destination)
+        def crash_before_move(_: Path, __: Path) -> None:
+            raise OSError("simulated crash before move")
 
-        monkeypatch.setattr(library, "_move_without_overwrite", fail_final_move)
-        with pytest.raises(OSError, match="pending-to-final"):
+        monkeypatch.setattr(library, "_move_without_overwrite", crash_before_move)
+        with pytest.raises(OSError, match="before move"):
             library.place_completed(
-                failed_source,
+                source,
                 library.safe_filename(record.platform, record.platform_video_id, record.title),
                 record.platform,
                 record.platform_video_id,
                 record_id=record.id,
             )
-        monkeypatch.setattr(library, "_move_without_overwrite", original_move)
-        record = repository.transition(record.id, "failed")
-
-        record = repository.transition(record.id, "checking")
-        record = repository.transition(record.id, "downloading")
-        record = repository.transition(record.id, "processing")
-        successful_job = library.temp_dir / "successful-job"
-        successful_job.mkdir()
-        successful_source = successful_job / "normalized.mp4"
-        successful_source.write_bytes(b"successful retry")
-        relative = library.place_completed(
-            successful_source,
-            library.safe_filename(record.platform, record.platform_video_id, record.title),
-            record.platform,
-            record.platform_video_id,
-            record_id=record.id,
-        )
-        repository.transition(record.id, "bank", file_path=str(relative))
-        library.finish_placement(successful_job)
-
-    assert len(list(library.bank_dir.iterdir())) == 2
 
     second_app = create_app(settings)
     with TestClient(second_app):
-        final = second_app.state.library.resolve_relative_path(relative)
-        assert final.read_bytes() == b"successful retry"
-        assert list(second_app.state.library.bank_dir.iterdir()) == [final]
+        assert unrelated.read_bytes() == b"user file"
+        assert list(second_app.state.library.bank_dir.iterdir()) == [unrelated]
         assert list(second_app.state.library.temp_dir.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("token", "final_relative"),
+    [
+        ("not-a-uuid", Path("Bank/video__lvdl_not-a-uuid.mp4")),
+        ("a" * 32, Path("Bank/video__lvdl_" + "b" * 32 + ".mp4")),
+        ("a" * 32, Path("Bank/normal-video.mp4")),
+        ("a" * 32, Path("Used/video__lvdl_" + "a" * 32 + ".mp4")),
+    ],
+)
+def test_startup_rejects_invalid_attempt_ownership_without_mutating_final(
+    tmp_path: Path, token: str, final_relative: Path
+) -> None:
+    settings = settings_for(tmp_path / "library")
+    library = Library(settings.library_root)
+    library.ensure_structure()
+    job_dir = library.temp_dir / "invalid-journal"
+    job_dir.mkdir()
+    source = job_dir / "normalized.mp4"
+    source.write_bytes(b"source")
+    final = library.resolve_relative_path(final_relative)
+    final.write_bytes(b"unrelated")
+    journal = job_dir / "placement.json"
+    journal.write_text(
+        json.dumps(
+            {
+                "record_id": 1,
+                "source_path": str(source.relative_to(library.root)),
+                "final_path": str(final_relative),
+                "placement_token": token,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(LibraryInitializationError):
+        with TestClient(create_app(settings)):
+            pass
+
+    assert final.read_bytes() == b"unrelated"
+    assert journal.is_file()
+
+
+def test_startup_rejects_legacy_pending_journal_without_mutating_bank(tmp_path: Path) -> None:
+    settings = settings_for(tmp_path / "library")
+    library = Library(settings.library_root)
+    library.ensure_structure()
+    job_dir = library.temp_dir / "legacy-journal"
+    job_dir.mkdir()
+    source = job_dir / "normalized.mp4"
+    source.write_bytes(b"source")
+    final = library.bank_dir / "unrelated.mp4"
+    final.write_bytes(b"unrelated")
+    journal = job_dir / "placement.json"
+    journal.write_text(
+        json.dumps(
+            {
+                "record_id": 1,
+                "source_path": str(source.relative_to(library.root)),
+                "pending_path": "Bank/.pending-1-old.mp4",
+                "final_path": str(final.relative_to(library.root)),
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(LibraryInitializationError):
+        with TestClient(create_app(settings)):
+            pass
+
+    assert final.read_bytes() == b"unrelated"
+    assert journal.is_file()
+
+
+def test_startup_rejects_an_attempt_final_symlink_without_touching_target(tmp_path: Path) -> None:
+    settings = settings_for(tmp_path / "library")
+    library = Library(settings.library_root)
+    library.ensure_structure()
+    token = "a" * 32
+    job_dir = library.temp_dir / "linked-journal"
+    job_dir.mkdir()
+    source = job_dir / "normalized.mp4"
+    source.write_bytes(b"source")
+    outside = tmp_path / "outside.mp4"
+    outside.write_bytes(b"outside")
+    final_relative = Path(f"Bank/video__lvdl_{token}.mp4")
+    final_entry = library.root / final_relative
+    try:
+        final_entry.symlink_to(outside)
+    except OSError as error:
+        pytest.skip(f"symlinks are unavailable: {error}")
+    journal = job_dir / "placement.json"
+    journal.write_text(
+        json.dumps(
+            {
+                "record_id": 1,
+                "source_path": str(source.relative_to(library.root)),
+                "final_path": str(final_relative),
+                "placement_token": token,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(LibraryInitializationError):
+        with TestClient(create_app(settings)):
+            pass
+
+    assert outside.read_bytes() == b"outside"
+    assert final_entry.is_symlink()
+    assert journal.is_file()
+
+
+def test_attempt_recovery_is_idempotent_after_journal_cleanup_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library = Library(tmp_path / "library")
+    library.ensure_structure()
+    job_dir = library.temp_dir / "interrupted-recovery"
+    job_dir.mkdir()
+    source = job_dir / "normalized.mp4"
+    source.write_bytes(b"video")
+    relative = library.place_completed(
+        source, "youtube_id_Title.mp4", "youtube", "id", record_id=1
+    )
+    final = library.resolve_relative_path(relative)
+    journal = job_dir / "placement.json"
+    original_unlink = Path.unlink
+
+    def fail_journal_cleanup(path: Path, *args: object, **kwargs: object) -> None:
+        if path == journal:
+            raise OSError("simulated journal cleanup failure")
+        original_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", fail_journal_cleanup)
+    with pytest.raises(OSError, match="journal cleanup"):
+        library.recover_pending_placements(lambda _: ("processing", None))
+
+    assert source.read_bytes() == b"video"
+    assert not final.exists()
+    assert journal.is_file()
+
+    monkeypatch.setattr(Path, "unlink", original_unlink)
+    library.recover_pending_placements(lambda _: ("processing", None))
+    library.recover_pending_placements(lambda _: ("processing", None))
+    assert source.read_bytes() == b"video"
+    assert not journal.exists()
 
 
 def test_startup_removes_stale_final_file_after_successful_retry(
@@ -344,77 +467,5 @@ def test_startup_removes_stale_final_file_after_successful_retry(
         tracked = second_app.state.library.resolve_relative_path(tracked_relative)
         assert recovered is not None and recovered.file_path == str(tracked_relative)
         assert tracked.read_bytes() == b"successful final"
-        assert list(second_app.state.library.bank_dir.iterdir()) == [tracked]
-        assert list(second_app.state.library.temp_dir.iterdir()) == []
-
-
-def test_startup_removes_stale_pending_and_final_hardlinks_after_retry(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    settings = settings_for(tmp_path / "library")
-    first_app = create_app(settings)
-    with TestClient(first_app):
-        repository = first_app.state.repository
-        library = first_app.state.library
-        record = repository.insert(
-            VideoRecord(
-                platform="youtube", platform_video_id="retry-links", source_url="https://example.test",
-                canonical_url="https://example.test", title="Retry Links",
-            )
-        )
-        record = repository.transition(record.id, "downloading")
-        record = repository.transition(record.id, "processing")
-        failed_job = library.temp_dir / "failed-links-job"
-        failed_job.mkdir()
-        failed_source = failed_job / "normalized.mp4"
-        failed_source.write_bytes(b"failed links")
-        filename = library.safe_filename(record.platform, record.platform_video_id, record.title)
-        stale_final = library.bank_dir / filename
-        original_unlink = Path.unlink
-
-        def fail_hardlink_cleanup(path: Path, *args: object, **kwargs: object) -> None:
-            if path.name.startswith(".pending-") or path == stale_final:
-                raise OSError("simulated hardlink cleanup failure")
-            original_unlink(path, *args, **kwargs)
-
-        monkeypatch.setattr(Path, "unlink", fail_hardlink_cleanup)
-        with pytest.raises(LibraryMoveRollbackError, match="rollback failed"):
-            library.place_completed(
-                failed_source,
-                filename,
-                record.platform,
-                record.platform_video_id,
-                record_id=record.id,
-            )
-        monkeypatch.setattr(Path, "unlink", original_unlink)
-        pending = next(library.bank_dir.glob(".pending-*"))
-        assert pending.samefile(stale_final)
-        record = repository.transition(record.id, "failed")
-
-        record = repository.transition(record.id, "checking")
-        record = repository.transition(record.id, "downloading")
-        record = repository.transition(record.id, "processing")
-        successful_job = library.temp_dir / "successful-links-job"
-        successful_job.mkdir()
-        successful_source = successful_job / "normalized.mp4"
-        successful_source.write_bytes(b"successful links")
-        tracked_relative = library.place_completed(
-            successful_source,
-            filename,
-            record.platform,
-            record.platform_video_id,
-            record_id=record.id,
-        )
-        repository.transition(record.id, "bank", file_path=str(tracked_relative))
-        library.finish_placement(successful_job)
-
-    assert len(list(library.bank_dir.iterdir())) == 3
-
-    second_app = create_app(settings)
-    with TestClient(second_app):
-        recovered = second_app.state.repository.get_by_id(record.id)
-        tracked = second_app.state.library.resolve_relative_path(tracked_relative)
-        assert recovered is not None and recovered.file_path == str(tracked_relative)
-        assert tracked.read_bytes() == b"successful links"
         assert list(second_app.state.library.bank_dir.iterdir()) == [tracked]
         assert list(second_app.state.library.temp_dir.iterdir()) == []

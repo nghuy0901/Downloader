@@ -181,23 +181,17 @@ class Library:
     def recover_pending_placements(
         self, state_for: Callable[[int], tuple[str | None, str | None]]
     ) -> None:
-        """Roll back journaled Bank moves whose database transition never committed."""
+        """Resolve attempt-owned Bank moves whose database handoff was interrupted."""
         temp_dir = self._managed_directory(self.temp_dir, require_real=True)
         bank_dir = self._managed_directory(self.bank_dir, require_real=True)
         for journal in temp_dir.glob("*/placement.json"):
             try:
-                data = json.loads(journal.read_text(encoding="utf-8"))
-                record_id = int(data["record_id"])
-                source = self.resolve_relative_path(Path(data["source_path"]))
-                pending = self.resolve_relative_path(Path(data["pending_path"]))
-                final_value = data.get("final_path")
-                final = self.resolve_relative_path(Path(final_value)) if final_value else None
-                source.relative_to(temp_dir)
-                if pending.parent != bank_dir or (final is not None and final.parent != bank_dir):
-                    raise ValueError("placement paths are outside managed directories")
+                record_id, source, final = self._read_attempt_placement(
+                    journal, temp_dir, bank_dir
+                )
             except Exception as error:
                 raise LibraryInitializationError(
-                    f"Pending placement journal '{journal}' is invalid: {error}"
+                    f"Attempt placement journal '{journal}' is invalid: {error}"
                 ) from error
             status, tracked_value = state_for(record_id)
             tracked = self.resolve_relative_path(Path(tracked_value)) if tracked_value else None
@@ -205,18 +199,15 @@ class Library:
                 raise LibraryInitializationError(
                     f"Tracked placement for video {record_id} is outside Bank"
                 )
-            if status == "bank" and tracked == final and not pending.exists():
+            if status == "bank" and tracked == final:
+                journal.unlink(missing_ok=True)
                 continue
-            if pending.exists():
-                if source.exists():
-                    pending.unlink()
-                else:
-                    self._move_without_overwrite(pending, source)
-            if final is not None and final.exists() and (status != "bank" or final != tracked):
+            if final.exists():
                 if source.exists():
                     final.unlink()
                 else:
                     self._move_without_overwrite(final, source)
+            journal.unlink(missing_ok=True)
 
     def return_completed_to_temp(self, source_relative_path: Path, destination: Path) -> None:
         """Roll an uncommitted Bank placement back into its managed job directory."""
@@ -268,6 +259,27 @@ class Library:
                 except FileNotFoundError:
                     pass
             raise
+
+    def _read_attempt_placement(
+        self, journal: Path, temp_dir: Path, bank_dir: Path
+    ) -> tuple[int, Path, Path]:
+        data = json.loads(journal.read_text(encoding="utf-8"))
+        if set(data) != {"record_id", "source_path", "final_path", "placement_token"}:
+            raise ValueError("placement journal schema is not supported")
+        token = str(data["placement_token"])
+        source_relative = Path(data["source_path"])
+        final_relative = Path(data["final_path"])
+        source_entry = self.root / source_relative
+        final_entry = self.root / final_relative
+        if self._is_link(source_entry) or self._is_link(final_entry):
+            raise ValueError("placement paths cannot be symlinks or junctions")
+        source = self.resolve_relative_path(source_relative)
+        final = self.resolve_relative_path(final_relative)
+        source.relative_to(temp_dir)
+        match = _PLACEMENT_SUFFIX.search(final.name)
+        if final.parent != bank_dir or match is None or match.group(1) != token:
+            raise ValueError("placement token does not own final path")
+        return int(data["record_id"]), source, final
 
     def _attempt_filename(self, filename: str, token: str) -> str:
         suffix = f"__lvdl_{token}.mp4"
