@@ -56,10 +56,10 @@ Tool tự nhận diện nền tảng, chặn video đã từng tải và quản 
 - [ ] Link rút gọn, link chia sẻ và link có tracking của cùng video bị nhận là trùng.
 - [ ] Video đã tải thành công không được tải lại khi nằm trong `Bank`, `Used` hoặc khi file đã bị xóa thủ công.
 - [ ] Video tải thất bại có thể được thử lại.
-- [ ] Thư mục và database còn nguyên sau khi recreate/restart container.
+- [x] Thư mục và database còn nguyên sau khi recreate/restart container.
 - [ ] Chuyển nhiều video giữa `Bank` và `Used` hoạt động và báo riêng từng lỗi.
 - [ ] UI phát được file hoàn tất trong trình duyệt.
-- [ ] Ứng dụng chỉ lắng nghe trên `127.0.0.1`.
+- [x] Ứng dụng chỉ lắng nghe trên `127.0.0.1`.
 - [ ] Sau khi Docker Desktop khởi động cùng Windows, container tự chạy lại.
 
 ## 4. Kiến trúc
@@ -268,13 +268,15 @@ nội bộ và phải nằm trong `/library`.
 
 ### Docker/system tests
 
-- [ ] `setup.ps1` chọn folder, kiểm tra write và ghi `.env` đúng.
-- [ ] Port ngẫu nhiên được chọn từ port đang trống và được giữ cố định.
+- [x] `setup.ps1` tạo/kiểm tra folder được truyền, kiểm tra write và ghi `.env` đúng.
+- [ ] Hộp thoại chọn folder được kiểm tra thủ công với người dùng.
+- [x] Port ngẫu nhiên được chọn từ port đang trống và được giữ cố định.
 - [x] Docker image build thành công.
 - [x] Health check chuyển sang healthy.
 - [x] Container tạo đúng cấu trúc folder.
 - [x] Restart/recreate container không mất lịch sử.
-- [ ] Port chỉ bind `127.0.0.1`.
+- [x] Port chỉ bind `127.0.0.1`.
+- [x] Container có `restart: unless-stopped` và giữ dữ liệu qua restart/recreate.
 - [ ] `restart: unless-stopped` hoạt động sau Docker Desktop restart.
 
 ### Live smoke tests
@@ -341,12 +343,13 @@ nền tảng. Trước khi nghiệm thu sẽ chạy thủ công:
 
 ### Phase 6 - Docker và nghiệm thu
 
-- [ ] Build và chạy toàn bộ test suite.
-- [ ] Chạy Docker/system tests trên thư mục thử nghiệm.
+- [x] Build và chạy toàn bộ test suite.
+- [x] Chạy Docker/system tests trên thư mục thử nghiệm.
 - [ ] Chạy live smoke test cho TikTok, Instagram Reel và YouTube Short.
 - [ ] Kiểm tra duplicate bằng biến thể link.
-- [ ] Kiểm tra restart Docker Desktop và persistence.
-- [ ] Ghi hướng dẫn cài đặt, cập nhật `yt-dlp`, backup và xử lý lỗi.
+- [x] Kiểm tra persistence qua restart/recreate container.
+- [ ] Kiểm tra restart Docker Desktop và tự khởi động cùng Windows.
+- [x] Ghi hướng dẫn cài đặt, cập nhật `yt-dlp`, backup và xử lý lỗi.
 - [ ] Đánh dấu tất cả tiêu chí nghiệm thu đã đạt.
 
 ## 11. Định nghĩa hoàn thành

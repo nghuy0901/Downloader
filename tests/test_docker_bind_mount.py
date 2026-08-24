@@ -2,6 +2,7 @@
 
 import os
 import subprocess
+import uuid
 from pathlib import Path
 
 import pytest
@@ -19,15 +20,28 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def test_library_move_and_database_persist_on_a_windows_host_bind_mount(tmp_path: Path) -> None:
-    library_root = tmp_path / "library"
-    library_root.mkdir()
-    image_name = "local-video-downloader-bind-mount-test"
+@pytest.fixture
+def image_name() -> str:
+    name = f"local-video-downloader-bind-mount-test-{uuid.uuid4().hex[:10]}"
     project_root = Path(__file__).parents[1]
     subprocess.run(
-        ["docker", "build", "--quiet", "--tag", image_name, str(project_root)],
+        ["docker", "build", "--quiet", "--tag", name, str(project_root)],
         check=True,
     )
+    yield name
+    subprocess.run(
+        ["docker", "image", "rm", "--force", name],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    )
+
+
+def test_library_move_and_database_persist_on_a_windows_host_bind_mount(
+    tmp_path: Path, image_name: str
+) -> None:
+    library_root = tmp_path / "library"
+    library_root.mkdir()
     script = """
 from pathlib import Path
 from app.database import Database, VideoRecord, VideoRepository

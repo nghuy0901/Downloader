@@ -1,6 +1,8 @@
 import json
 import os
+import re
 import shutil
+import socket
 import subprocess
 import time
 from pathlib import Path
@@ -22,6 +24,7 @@ def run_setup(
     script: Path,
     library_root: Path,
     *extra_args: str,
+    app_port: int = 23456,
     env: dict[str, str] | None = None,
     timeout: float | None = None,
 ) -> subprocess.CompletedProcess[str]:
@@ -36,15 +39,26 @@ def run_setup(
             "-LibraryRoot",
             str(library_root),
             "-AppPort",
-            "23456",
+            str(app_port),
             *extra_args,
         ],
         check=False,
         capture_output=True,
         text=True,
+        encoding="utf-8",
         env=env,
         timeout=timeout,
     )
+
+
+def read_app_port(script: Path) -> int:
+    match = re.search(
+        r"^APP_PORT=(\d+)$",
+        (script.parent / ".env").read_text(encoding="utf-8"),
+        re.MULTILINE,
+    )
+    assert match is not None
+    return int(match.group(1))
 
 
 def test_setup_writes_env_without_docker_or_browser(tmp_path: Path) -> None:
@@ -72,6 +86,71 @@ def test_setup_preserves_non_ascii_library_paths(tmp_path: Path) -> None:
     assert (script.parent / ".env").read_text(encoding="utf-8") == (
         f"LIBRARY_ROOT='{normalized_root}'\nAPP_PORT=23456\n"
     )
+
+
+def test_setup_chooses_a_free_random_port_in_the_supported_range(tmp_path: Path) -> None:
+    script = copy_setup_project(tmp_path)
+    library_root = tmp_path / "Video Library"
+
+    result = run_setup(
+        script, library_root, "-SkipDocker", "-SkipBrowser", app_port=0
+    )
+
+    assert result.returncode == 0, result.stderr
+    selected_port = read_app_port(script)
+    assert 20000 <= selected_port <= 60000
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", selected_port))
+
+
+def test_setup_reuses_the_generated_port_on_later_runs(tmp_path: Path) -> None:
+    script = copy_setup_project(tmp_path)
+    library_root = tmp_path / "Video Library"
+
+    first = run_setup(script, library_root, "-SkipDocker", "-SkipBrowser", app_port=0)
+    first_port = read_app_port(script)
+    second = run_setup(script, library_root, "-SkipDocker", "-SkipBrowser", app_port=0)
+
+    assert first.returncode == 0, first.stderr
+    assert second.returncode == 0, second.stderr
+    assert read_app_port(script) == first_port
+
+
+def test_setup_keeps_an_explicit_port(tmp_path: Path) -> None:
+    script = copy_setup_project(tmp_path)
+    library_root = tmp_path / "Video Library"
+
+    first = run_setup(
+        script, library_root, "-SkipDocker", "-SkipBrowser", app_port=34567
+    )
+    second = run_setup(
+        script, library_root, "-SkipDocker", "-SkipBrowser", app_port=34567
+    )
+
+    assert first.returncode == 0, first.stderr
+    assert second.returncode == 0, second.stderr
+    assert read_app_port(script) == 34567
+
+
+def test_setup_reports_the_selected_local_url(tmp_path: Path) -> None:
+    script = copy_setup_project(tmp_path)
+    library_root = tmp_path / "Video Library"
+
+    result = run_setup(script, library_root, "-SkipDocker", "-SkipBrowser")
+
+    assert result.returncode == 0, result.stderr
+    assert "Địa chỉ ứng dụng: http://127.0.0.1:23456" in result.stdout
+
+
+def test_setup_rejects_a_file_as_library_root_in_vietnamese(tmp_path: Path) -> None:
+    script = copy_setup_project(tmp_path)
+    library_root = tmp_path / "not-a-folder"
+    library_root.write_text("file", encoding="utf-8")
+
+    result = run_setup(script, library_root, "-SkipDocker", "-SkipBrowser")
+
+    assert result.returncode != 0
+    assert "Thư mục thư viện phải là một thư mục" in result.stderr
 
 
 def test_setup_serializes_compose_special_characters(tmp_path: Path) -> None:
@@ -107,6 +186,36 @@ def test_setup_serializes_compose_special_characters(tmp_path: Path) -> None:
     assert source.replace("$$", "$") == normalized_root
 
 
+def test_compose_binds_only_to_localhost_and_restarts_unless_stopped(tmp_path: Path) -> None:
+    script = copy_setup_project(tmp_path)
+    library_root = tmp_path / "Video Library"
+    result = run_setup(script, library_root, "-SkipDocker", "-SkipBrowser")
+    assert result.returncode == 0, result.stderr
+    if not shutil.which("docker"):
+        pytest.skip("Docker CLI is unavailable")
+
+    compose = subprocess.run(
+        ["docker", "compose", "-f", "compose.yaml", "--project-directory", ".", "config", "--format", "json"],
+        cwd=tmp_path,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+    assert compose.returncode == 0, compose.stderr
+    service = json.loads(compose.stdout)["services"]["app"]
+    assert service["ports"] == [
+        {
+            "mode": "ingress",
+            "target": 8000,
+            "published": "23456",
+            "protocol": "tcp",
+            "host_ip": "127.0.0.1",
+        }
+    ]
+    assert service["restart"] == "unless-stopped"
+
+
 def test_setup_stops_after_docker_compose_failure(tmp_path: Path) -> None:
     script = copy_setup_project(tmp_path)
     library_root = tmp_path / "Video Library"
@@ -124,4 +233,4 @@ def test_setup_stops_after_docker_compose_failure(tmp_path: Path) -> None:
 
     assert time.monotonic() - started < 10
     assert result.returncode != 0
-    assert "Docker Compose failed with exit code 37" in result.stderr
+    assert "Docker Compose thất bại với mã lỗi 37" in result.stderr

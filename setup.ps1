@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [string]$LibraryRoot,
     [int]$AppPort = 0,
@@ -9,9 +9,9 @@ param(
 function Select-LibraryRoot {
     Add-Type -AssemblyName System.Windows.Forms
     $dialog = [System.Windows.Forms.FolderBrowserDialog]::new()
-    $dialog.Description = "Choose the video library folder"
+    $dialog.Description = "Chọn thư mục gốc để lưu thư viện video"
     if ($dialog.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) {
-        throw "A library folder is required."
+        throw "Bạn cần chọn một thư mục thư viện."
     }
     return $dialog.SelectedPath
 }
@@ -31,7 +31,20 @@ function Get-FreePort {
             $listener.Stop()
         }
     }
-    throw "Could not find a free port between 20000 and 60000."
+    throw "Không tìm thấy cổng trống trong khoảng 20000-60000."
+}
+
+function Get-SavedPort([string]$EnvPath) {
+    if (Test-Path -LiteralPath $EnvPath) {
+        $portLine = Get-Content -LiteralPath $EnvPath | Where-Object { $_ -match '^APP_PORT=\d+$' } | Select-Object -First 1
+        if ($portLine) {
+            $savedPort = [int]($portLine -replace '^APP_PORT=', '')
+            if ($savedPort -ge 20000 -and $savedPort -le 60000) {
+                return $savedPort
+            }
+        }
+    }
+    return 0
 }
 
 function ConvertTo-ComposeDotenvLiteral([string]$Value) {
@@ -43,16 +56,26 @@ if (-not $LibraryRoot) {
     $LibraryRoot = Select-LibraryRoot
 }
 if (-not (Test-Path -LiteralPath $LibraryRoot)) {
-    New-Item -ItemType Directory -Path $LibraryRoot -Force | Out-Null
+    try {
+        New-Item -ItemType Directory -Path $LibraryRoot -Force -ErrorAction Stop | Out-Null
+    }
+    catch {
+        throw "Không thể tạo thư mục thư viện '$LibraryRoot'. Chi tiết: $($_.Exception.Message)"
+    }
 }
 if (-not (Get-Item -LiteralPath $LibraryRoot).PSIsContainer) {
-    throw "Library root must be a directory."
+    throw "Thư mục thư viện phải là một thư mục."
 }
 
 $resolvedRoot = (Resolve-Path -LiteralPath $LibraryRoot).Path
 $probe = Join-Path $resolvedRoot ".downloader-write-$([guid]::NewGuid().ToString('N'))"
 try {
-    [System.IO.File]::WriteAllText($probe, "ok")
+    try {
+        [System.IO.File]::WriteAllText($probe, "ok")
+    }
+    catch {
+        throw "Không thể ghi vào thư mục thư viện '$resolvedRoot'. Chi tiết: $($_.Exception.Message)"
+    }
 }
 finally {
     if (Test-Path -LiteralPath $probe) {
@@ -60,26 +83,29 @@ finally {
     }
 }
 
+$envPath = Join-Path $PSScriptRoot ".env"
 if ($AppPort -eq 0) {
-    $AppPort = Get-FreePort
+    $AppPort = Get-SavedPort $envPath
+    if ($AppPort -eq 0) {
+        $AppPort = Get-FreePort
+    }
 }
 if ($AppPort -lt 20000 -or $AppPort -gt 60000) {
-    throw "AppPort must be between 20000 and 60000."
+    throw "AppPort phải nằm trong khoảng 20000-60000."
 }
 
 $composeRoot = $resolvedRoot -replace '\\', '/'
-$envPath = Join-Path $PSScriptRoot ".env"
 $libraryRootLiteral = ConvertTo-ComposeDotenvLiteral $composeRoot
 [System.IO.File]::WriteAllText($envPath, "LIBRARY_ROOT=$libraryRootLiteral`nAPP_PORT=$AppPort`n", [System.Text.UTF8Encoding]::new($false))
 
 $url = "http://127.0.0.1:$AppPort"
 if (-not $SkipDocker) {
     if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
-        throw "Docker Desktop must be installed and available on PATH."
+        throw "Bạn cần cài Docker Desktop và bảo đảm lệnh docker dùng được."
     }
     docker compose -f (Join-Path $PSScriptRoot "compose.yaml") --project-directory $PSScriptRoot up -d --build
     if ($LASTEXITCODE -ne 0) {
-        throw "Docker Compose failed with exit code $LASTEXITCODE."
+        throw "Docker Compose thất bại với mã lỗi $LASTEXITCODE."
     }
     $deadline = (Get-Date).AddMinutes(2)
     $healthy = $false
@@ -98,9 +124,10 @@ if (-not $SkipDocker) {
     if (-not $healthy) {
         docker compose -f (Join-Path $PSScriptRoot "compose.yaml") --project-directory $PSScriptRoot ps
         docker compose -f (Join-Path $PSScriptRoot "compose.yaml") --project-directory $PSScriptRoot logs --tail 50 app
-        throw "Service did not become healthy at $url."
+        throw "Ứng dụng không khởi động thành công tại $url."
     }
 }
+Write-Host "Địa chỉ ứng dụng: $url"
 if (-not $SkipBrowser) {
     Start-Process $url
 }
