@@ -428,6 +428,85 @@ def test_renderer_must_return_the_exact_managed_final_path(tmp_path: Path) -> No
     assert list(library.bank_dir.iterdir()) == []
 
 
+@pytest.mark.parametrize("invalid_preview", ["outside", "missing", "link"])
+def test_finalize_rejects_invalid_preview_before_reserving_record(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    invalid_preview: str,
+) -> None:
+    library, repository, manager = services(
+        tmp_path,
+        media_downloader=downloader([]),
+        normalizer=normalize,
+        renderer=renderer([]),
+    )
+    try:
+        preview = ready(manager)
+        session = manager._session
+        assert session is not None
+        if invalid_preview == "outside":
+            outside = tmp_path / "outside.mp4"
+            outside.write_bytes(b"outside")
+            session.preview_path = outside
+        elif invalid_preview == "missing":
+            session.preview_path.unlink()
+        else:
+            monkeypatch.setattr(
+                "app.jobs._is_link", lambda path: path == session.preview_path
+            )
+
+        with pytest.raises(PreviewInvalidStateError):
+            manager.finalize(preview.preview_id, Framing())
+
+        assert repository.list_videos()[1] == 0
+        assert manager.status(preview.preview_id).stage == "preview_ready"
+    finally:
+        manager.close()
+
+
+def test_finalize_revalidates_preview_immediately_before_render(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    render_sources: list[Path] = []
+
+    def capture_render(source: Path, output: Path, _: Framing) -> MediaResult:
+        render_sources.append(source)
+        output.write_bytes(b"final")
+        return MediaResult(output, PROBE)
+
+    _, repository, manager = services(
+        tmp_path,
+        media_downloader=downloader([]),
+        normalizer=normalize,
+        renderer=capture_render,
+        thumbnail_fetcher=lambda *_: None,
+    )
+    original_transition = repository.transition
+    try:
+        preview = ready(manager)
+        session = manager._session
+        assert session is not None
+        outside = tmp_path / "outside-after-reserve.mp4"
+        outside.write_bytes(b"outside")
+
+        def tamper_after_processing(
+            video_id: int | None, target: str, **changes: object
+        ) -> VideoRecord:
+            record = original_transition(video_id, target, **changes)
+            if target == "processing":
+                session.preview_path = outside
+            return record
+
+        monkeypatch.setattr(repository, "transition", tamper_after_processing)
+        manager.finalize(preview.preview_id, Framing())
+        failed = wait_for(manager, preview.preview_id, "failed")
+    finally:
+        manager.close()
+
+    assert render_sources == []
+    assert repository.get_by_id(failed.record_id).status == "failed"  # type: ignore[union-attr]
+
+
 def test_expiry_unknown_missing_and_symlink_paths_are_rejected(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -671,13 +750,62 @@ def test_unresolved_rollback_keeps_bank_journal_and_preview(
         preview = ready(manager)
         manager.finalize(preview.preview_id, Framing())
         failed = wait_for(manager, preview.preview_id, "failed")
+        job_dir = library.temp_dir / preview.preview_id
+        journal = job_dir / "placement.json"
+        journal_before = journal.read_bytes()
+        bank_before = {path: path.read_bytes() for path in library.bank_dir.iterdir()}
+
+        with pytest.raises(PreviewInvalidStateError):
+            manager.finalize(preview.preview_id, Framing())
+
+        assert journal.read_bytes() == journal_before
+        assert {path: path.read_bytes() for path in library.bank_dir.iterdir()} == bank_before
     finally:
         manager.close()
 
-    job_dir = library.temp_dir / preview.preview_id
     assert repository.get_by_id(failed.record_id).status == "failed"  # type: ignore[union-attr]
     assert (job_dir / "preview.mp4").is_file() and (job_dir / "placement.json").is_file()
     assert len(list(library.bank_dir.iterdir())) == 1
+
+
+def test_finalize_recovery_failure_still_clears_worker_and_sets_failed_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recovery_attempted = threading.Event()
+    library, repository, manager = services(
+        tmp_path,
+        media_downloader=downloader([]),
+        normalizer=normalize,
+        thumbnail_fetcher=lambda *_: None,
+    )
+    original_get = repository.get_by_id
+
+    def broken_renderer(_: Path, __: Path, ___: Framing) -> MediaResult:
+        def fail_recovery_read(_: int | None) -> VideoRecord | None:
+            recovery_attempted.set()
+            raise sqlite3.OperationalError("recovery read failed")
+
+        monkeypatch.setattr(repository, "get_by_id", fail_recovery_read)
+        raise MediaProcessingError("render failed")
+
+    manager.renderer = broken_renderer
+    try:
+        preview = ready(manager)
+        manager.finalize(preview.preview_id, Framing())
+        assert recovery_attempted.wait(5)
+        time.sleep(0.05)
+        failed = manager.status(preview.preview_id)
+        assert failed.stage == "failed" and failed.error_code == "ffmpeg"
+
+        monkeypatch.setattr(repository, "get_by_id", original_get)
+        assert manager.cancel(preview.preview_id).stage == "cancelled"
+        replacement = manager.prepare(URL)
+        assert replacement.stage == "checking"
+    finally:
+        monkeypatch.setattr(repository, "get_by_id", original_get)
+        manager.close()
+
+    assert list(library.temp_dir.iterdir()) == []
 
 
 def test_download_info_and_default_downloader_cookies(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

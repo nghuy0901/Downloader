@@ -172,22 +172,7 @@ class DownloadManager:
     def preview_path(self, preview_id: str) -> Path:
         with self._lock:
             session = self._session_for_locked(preview_id)
-            job_dir = session.job_dir
-            preview = session.preview_path
-            try:
-                temp_dir = self.library.temp_dir.resolve(strict=True)
-                if _is_link(job_dir) or _is_link(preview):
-                    raise PreviewInvalidStateError("Preview paths cannot be links")
-                resolved_job = job_dir.resolve(strict=True)
-                expected_job = temp_dir / preview_id
-                if resolved_job != expected_job or not resolved_job.is_dir():
-                    raise PreviewInvalidStateError("Preview directory is outside managed temp")
-                resolved_preview = preview.resolve(strict=True)
-                if resolved_preview.parent != resolved_job or not resolved_preview.is_file():
-                    raise PreviewInvalidStateError("Preview media is missing or invalid")
-            except FileNotFoundError as error:
-                raise PreviewInvalidStateError("Preview media is missing or invalid") from error
-            return resolved_preview
+            return self._validated_preview_path(session)
 
     def finalize(self, preview_id: str, framing: Framing) -> JobSnapshot:
         with self._lock:
@@ -200,10 +185,10 @@ class DownloadManager:
             retryable_failure = (
                 session.snapshot.stage == "failed"
                 and session.metadata is not None
-                and session.preview_path.is_file()
             )
             if session.snapshot.stage != "preview_ready" and not retryable_failure:
                 raise PreviewInvalidStateError("Preview is not ready to finalize")
+            self._validated_finalize_preview(session)
             snapshot = replace(
                 session.snapshot,
                 stage="processing",
@@ -253,6 +238,7 @@ class DownloadManager:
         session = self._session_for_worker(preview_id)
         if session is None:
             return
+        failure: JobFailure | None = None
         try:
             inspection = self.catalog.inspect(
                 session.url, allow_duplicate=session.allow_duplicate
@@ -336,6 +322,8 @@ class DownloadManager:
                     error_message=failure.error_message,
                 ),
             )
+        finally:
+            self._ensure_worker_finished(session, failure)
 
     def _run_finalize(self, preview_id: str, framing: Framing) -> None:
         session = self._session_for_worker(preview_id)
@@ -343,7 +331,9 @@ class DownloadManager:
             return
         record: VideoRecord | None = None
         placed_path: Path | None = None
+        failure: JobFailure | None = None
         try:
+            self._validated_finalize_preview(session)
             reservation = self.catalog.reserve(
                 session.metadata,
                 allow_duplicate=session.allow_duplicate,
@@ -371,7 +361,8 @@ class DownloadManager:
             self._set_finalize_stage(session, "processing", record.id, 100.0)
             final_temp = session.job_dir / "final.mp4"
             final_temp.unlink(missing_ok=True)
-            result = self.renderer(session.preview_path, final_temp, framing)
+            preview_path = self._validated_finalize_preview(session)
+            result = self.renderer(preview_path, final_temp, framing)
             _require_exact_result(result, final_temp, "final media")
             filename = self.library.safe_filename(
                 record.platform, record.platform_video_id, record.title
@@ -429,23 +420,26 @@ class DownloadManager:
                 except Exception:
                     logger.exception("Could not roll back uncommitted Bank file")
             if not (session.job_dir / "placement.json").exists():
-                (session.job_dir / "final.mp4").unlink(missing_ok=True)
+                try:
+                    (session.job_dir / "final.mp4").unlink(missing_ok=True)
+                except OSError:
+                    logger.exception("Could not remove failed final media")
             if record is not None:
-                current = self.repository.get_by_id(record.id)
-                if current is not None and current.status in {
-                    "checking",
-                    "downloading",
-                    "processing",
-                }:
-                    try:
+                try:
+                    current = self.repository.get_by_id(record.id)
+                    if current is not None and current.status in {
+                        "checking",
+                        "downloading",
+                        "processing",
+                    }:
                         record = self.repository.transition(
                             current.id,
                             "failed",
                             error_code=failure.error_code,
                             error_message=failure.error_message,
                         )
-                    except Exception:
-                        logger.exception("Could not persist failed finalization state")
+                except Exception:
+                    logger.exception("Could not persist failed finalization state")
             self._finish_worker(
                 session,
                 replace(
@@ -457,6 +451,8 @@ class DownloadManager:
                     error_message=failure.error_message,
                 ),
             )
+        finally:
+            self._ensure_worker_finished(session, failure)
 
     def _progress_hook(self, preview_id: str, event: dict[str, Any]) -> None:
         downloaded = _positive_number(event.get("downloaded_bytes"))
@@ -520,6 +516,26 @@ class DownloadManager:
                 self._set_session_snapshot_locked(session, snapshot)
                 self._worker_active = False
 
+    def _ensure_worker_finished(
+        self, session: PreviewSession, failure: JobFailure | None
+    ) -> None:
+        with self._lock:
+            if self._session is not session or not self._worker_active:
+                return
+            if session.snapshot.stage in {"checking", "downloading", "processing"}:
+                failure = failure or map_job_error(RuntimeError("Preview worker failed"))
+                self._set_session_snapshot_locked(
+                    session,
+                    replace(
+                        session.snapshot,
+                        stage="failed",
+                        record_id=session.record_id,
+                        error_code=failure.error_code,
+                        error_message=failure.error_message,
+                    ),
+                )
+            self._worker_active = False
+
     def _set_session_snapshot_locked(
         self, session: PreviewSession, snapshot: JobSnapshot
     ) -> None:
@@ -532,6 +548,27 @@ class DownloadManager:
             if self._session is None or self._session.preview_id != preview_id:
                 return None
             return self._session
+
+    def _validated_finalize_preview(self, session: PreviewSession) -> Path:
+        if (session.job_dir / "placement.json").exists():
+            raise PreviewInvalidStateError("Placement evidence requires startup recovery")
+        return self._validated_preview_path(session)
+
+    def _validated_preview_path(self, session: PreviewSession) -> Path:
+        try:
+            temp_dir = self.library.temp_dir.resolve(strict=True)
+            if _is_link(session.job_dir) or _is_link(session.preview_path):
+                raise PreviewInvalidStateError("Preview paths cannot be links")
+            resolved_job = session.job_dir.resolve(strict=True)
+            expected_job = temp_dir / session.preview_id
+            if resolved_job != expected_job or not resolved_job.is_dir():
+                raise PreviewInvalidStateError("Preview directory is outside managed temp")
+            resolved_preview = session.preview_path.resolve(strict=True)
+            if resolved_preview.parent != resolved_job or not resolved_preview.is_file():
+                raise PreviewInvalidStateError("Preview media is missing or invalid")
+            return resolved_preview
+        except FileNotFoundError as error:
+            raise PreviewInvalidStateError("Preview media is missing or invalid") from error
 
     def _session_for_locked(self, preview_id: str) -> PreviewSession:
         self._expire_locked(preview_id)
