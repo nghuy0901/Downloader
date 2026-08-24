@@ -459,6 +459,118 @@ def test_finalize_failure_keeps_preview_and_retries_exact_record(tmp_path: Path)
     assert list(library.temp_dir.iterdir()) == []
 
 
+def test_reserve_result_ambiguity_keeps_preview_and_blocks_cleanup(
+    tmp_path: Path
+) -> None:
+    library, repository, manager = services(
+        tmp_path,
+        media_downloader=downloader([]),
+        normalizer=normalize,
+        renderer=renderer([]),
+        thumbnail_fetcher=lambda *_: None,
+    )
+    original_reserve = manager.catalog.reserve
+
+    def raise_after_reserve(*args: object, **kwargs: object):
+        original_reserve(*args, **kwargs)
+        raise sqlite3.OperationalError("reserve result lost after commit")
+
+    manager.catalog.reserve = raise_after_reserve  # type: ignore[method-assign]
+    preview = ready(manager)
+    manager.finalize(preview.preview_id, Framing())
+    failed = wait_for(manager, preview.preview_id, "failed")
+    record = repository.get_by_platform_video_id("youtube", "abc123DEF45")
+
+    assert record is not None and record.status == "checking"
+    assert failed.record_id == record.id
+    assert manager.preview_path(preview.preview_id).is_file()
+    with pytest.raises(PreviewInvalidStateError):
+        manager.cancel(preview.preview_id)
+    with pytest.raises(DownloadBusyError):
+        manager.prepare(URL)
+    manager.close()
+    assert (library.temp_dir / preview.preview_id / "preview.mp4").is_file()
+
+
+def test_reserve_error_does_not_claim_unchanged_blocking_duplicate(
+    tmp_path: Path
+) -> None:
+    library, repository, manager = services(
+        tmp_path,
+        media_downloader=downloader([]),
+        normalizer=normalize,
+        renderer=renderer([]),
+        thumbnail_fetcher=lambda *_: None,
+    )
+    original_reserve = manager.catalog.reserve
+    preview = ready(manager)
+    existing = repository.insert(
+        VideoRecord(
+            platform="youtube",
+            platform_video_id="abc123DEF45",
+            source_url=URL,
+            canonical_url=CANONICAL_URL,
+            title="Concurrent duplicate",
+            status="bank",
+            file_path="Bank/existing.mp4",
+        )
+    )
+
+    def raise_after_duplicate(*args: object, **kwargs: object):
+        result = original_reserve(*args, **kwargs)
+        assert result.duplicate and result.record.id == existing.id
+        raise sqlite3.OperationalError("duplicate result lost")
+
+    manager.catalog.reserve = raise_after_duplicate  # type: ignore[method-assign]
+    manager.finalize(preview.preview_id, Framing())
+    failed = wait_for(manager, preview.preview_id, "failed")
+
+    assert failed.record_id is None
+    assert manager.cancel(preview.preview_id).stage == "cancelled"
+    manager.close()
+    assert repository.get_by_id(existing.id) == existing
+    assert list(library.temp_dir.iterdir()) == []
+
+
+def test_retry_reserve_ambiguity_tracks_exact_session_record(tmp_path: Path) -> None:
+    render_count = 0
+
+    def fail_first_render(_: Path, output: Path, __: Framing) -> MediaResult:
+        nonlocal render_count
+        render_count += 1
+        if render_count == 1:
+            raise MediaProcessingError("first render failed")
+        output.write_bytes(b"final")
+        return MediaResult(output, PROBE)
+
+    _, repository, manager = services(
+        tmp_path,
+        media_downloader=downloader([]),
+        normalizer=normalize,
+        renderer=fail_first_render,
+        thumbnail_fetcher=lambda *_: None,
+    )
+    preview = ready(manager)
+    manager.finalize(preview.preview_id, Framing())
+    first_failure = wait_for(manager, preview.preview_id, "failed")
+    original_reserve = manager.catalog.reserve
+
+    def raise_after_retry(*args: object, **kwargs: object):
+        original_reserve(*args, **kwargs)
+        raise sqlite3.OperationalError("retry result lost")
+
+    manager.catalog.reserve = raise_after_retry  # type: ignore[method-assign]
+    manager.finalize(preview.preview_id, Framing())
+    second_failure = wait_for(manager, preview.preview_id, "failed")
+    record = repository.get_by_id(first_failure.record_id)
+
+    assert record is not None and record.status == "checking"
+    assert second_failure.record_id == first_failure.record_id
+    with pytest.raises(PreviewInvalidStateError):
+        manager.cancel(preview.preview_id)
+    manager.close()
+
+
 def test_invalid_framing_raises_synchronously(tmp_path: Path) -> None:
     _, repository, manager = services(tmp_path, media_downloader=downloader([]), normalizer=normalize)
     try:

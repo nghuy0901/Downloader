@@ -350,8 +350,22 @@ class DownloadManager:
         record: VideoRecord | None = None
         placed_path: Path | None = None
         failure: JobFailure | None = None
+        reservation_baseline: VideoRecord | None = None
+        reservation_baseline_verified = False
+        reservation_attempted = False
         try:
             self._validated_finalize_preview(session)
+            try:
+                if session.record_id is not None:
+                    reservation_baseline = self.repository.get_by_id(session.record_id)
+                else:
+                    reservation_baseline = self.repository.get_by_platform_video_id(
+                        session.metadata.platform, session.metadata.video_id
+                    )
+                reservation_baseline_verified = True
+            except Exception:
+                logger.warning("Could not capture pre-reservation state", exc_info=True)
+            reservation_attempted = True
             reservation = self.catalog.reserve(
                 session.metadata,
                 allow_duplicate=session.allow_duplicate,
@@ -431,7 +445,13 @@ class DownloadManager:
             session.recovery_required = record is not None
             try:
                 self._recover_finalize_failure(
-                    session, record, placed_path, failure
+                    session,
+                    record,
+                    placed_path,
+                    failure,
+                    reservation_attempted=reservation_attempted,
+                    reservation_baseline=reservation_baseline,
+                    reservation_baseline_verified=reservation_baseline_verified,
                 )
             except Exception:
                 session.recovery_required = True
@@ -481,8 +501,22 @@ class DownloadManager:
         record: VideoRecord | None,
         placed_path: Path | None,
         failure: JobFailure,
+        *,
+        reservation_attempted: bool,
+        reservation_baseline: VideoRecord | None,
+        reservation_baseline_verified: bool,
     ) -> None:
         current: VideoRecord | None = None
+        if record is None and reservation_attempted:
+            reserved, recovery_required = self._reconcile_ambiguous_reservation(
+                session, reservation_baseline, reservation_baseline_verified
+            )
+            if reserved is not None:
+                session.record_id = reserved.id
+            session.recovery_required = recovery_required
+            if recovery_required:
+                self._publish_failed(session, reserved, failure)
+                return
         if placed_path is not None and record is not None:
             try:
                 current = self.repository.get_by_id(record.id)
@@ -558,6 +592,44 @@ class DownloadManager:
                 session.recovery_required = True
                 logger.exception("Could not persist failed finalization state")
         self._publish_failed(session, current or record, failure)
+
+    def _reconcile_ambiguous_reservation(
+        self,
+        session: PreviewSession,
+        baseline: VideoRecord | None,
+        baseline_verified: bool,
+    ) -> tuple[VideoRecord | None, bool]:
+        try:
+            if session.record_id is not None:
+                current = self.repository.get_by_id(session.record_id)
+                if current is None:
+                    return None, True
+                if current.status == "failed":
+                    return current, False
+                return current, True
+            metadata = session.metadata
+            if metadata is None:
+                return None, True
+            current = self.repository.get_by_platform_video_id(
+                metadata.platform, metadata.video_id
+            )
+        except Exception:
+            logger.exception("Could not reconcile ambiguous reservation")
+            return None, True
+
+        if not baseline_verified:
+            return None, True
+        if _same_record_state(current, baseline):
+            return None, False
+        if current is not None and current.status in {
+            "checking",
+            "downloading",
+            "processing",
+        }:
+            return current, True
+        if current is not None and current.status == "failed":
+            return None, False
+        return None, True
 
     def _publish_failed(
         self,
@@ -780,6 +852,20 @@ def _positive_number(value: object) -> float | None:
     if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0:
         return float(value)
     return None
+
+
+def _same_record_state(left: VideoRecord | None, right: VideoRecord | None) -> bool:
+    if left is None or right is None:
+        return left is right
+    return (
+        left.id,
+        left.copy_number,
+        left.status,
+    ) == (
+        right.id,
+        right.copy_number,
+        right.status,
+    )
 
 
 def _is_link(path: Path) -> bool:
