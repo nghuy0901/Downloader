@@ -10,13 +10,14 @@
 
 ---
 
-> Trạng thái: Đang triển khai. Phase 0-5 đã hoàn tất và được review; Phase 6 đã
-> pass final image regression cho cả ba nền tảng và kiểm tra Docker Desktop
-> restart. Deployment thật đang chạy tại `127.0.0.1:34567` với thư mục người dùng
-> đã chọn. Phase 7 đã có đặc tả được duyệt và kế hoạch chi tiết, chưa bắt đầu sửa
-> code. Còn kiểm tra hộp chọn thư mục native và một lần đăng nhập Windows thực tế.
+> Trạng thái: Đang triển khai Phase 7. Phase 0-6 đã hoàn tất và được review;
+> deployment thật đang chạy tại `127.0.0.1:34567` với thư mục
+> `C:\Workspaces\video\_downloaded`. Task 0-2 của Phase 7 đã hoàn tất và vượt qua
+> hai cổng review. Task 3 đã commit, vượt qua review đặc tả và đang chờ review chất
+> lượng mã trước khi chuyển sang Task 4. Task 4-10 chưa bắt đầu. Còn kiểm tra hộp
+> chọn thư mục native và một lần đăng nhập Windows thực tế ở bước nghiệm thu cuối.
 >
-> Cập nhật lần cuối: 2026-08-24
+> Cập nhật lần cuối: 2026-08-25
 
 ## 1. Mục tiêu
 
@@ -459,6 +460,41 @@ Công việc chỉ được coi là hoàn thành khi:
 
 Đặc tả đã duyệt: `docs/superpowers/specs/2026-08-24-instagram-post-aspect-ratio-preview-design.md`.
 
+### Bảng theo dõi triển khai
+
+| Task | Nội dung | Trạng thái | Commit/bằng chứng |
+| --- | --- | --- | --- |
+| 0 | Cố định baseline và kế hoạch | Hoàn tất | `32de504`, `e5f279f`, `aaabf8a`, `67d7305`; baseline `297 passed, 12 skipped` |
+| 1 | Instagram `/p/` và xác thực video đơn | Hoàn tất | `a940295`; review đặc tả và chất lượng đều đạt; 67 test tập trung đạt |
+| 2 | Migration nhiều bản tải | Hoàn tất | `30b101c`, `01438bd`; migration rollback và cấp `copy_number` đồng thời đã kiểm tra; 57 test tập trung đạt |
+| 3 | Tách inspect/reserve trong catalog | Đang review | `546af45`; review đặc tả đạt; 69 test catalog/database và toàn bộ suite đạt; còn review chất lượng mã |
+| 4 | Framing model và phép tính FFmpeg | Chưa bắt đầu | Chỉ bắt đầu sau khi Task 3 vượt qua review chất lượng |
+| 5 | Kiểm chứng framing bằng FFmpeg thật | Chưa bắt đầu | Phụ thuộc Task 4 |
+| 6 | Vòng đời preview hai giai đoạn | Chưa bắt đầu | Phụ thuộc Task 3 và Task 5 |
+| 7 | Preview API và HTTP Range an toàn | Chưa bắt đầu | Phụ thuộc Task 6 |
+| 8 | Markup/CSS preview và crop helper | Chưa bắt đầu | Có thể triển khai sau khi contract Task 7 ổn định |
+| 9 | UI orchestration và xác nhận tải lại | Chưa bắt đầu | Phụ thuộc Task 7-8 |
+| 10 | Regression, Docker và live smoke | Chưa bắt đầu | Chạy sau khi Task 0-9 hoàn tất |
+
+### Cổng kiểm soát bắt buộc cho từng task
+
+Mỗi task được thực hiện tuần tự bằng TDD và chỉ được chuyển trạng thái sang
+`Hoàn tất` sau khi đủ các điều kiện sau:
+
+- [ ] Viết test thất bại và xác nhận thất bại đúng nguyên nhân dự kiến.
+- [ ] Implement tối thiểu để test tập trung vượt qua.
+- [ ] Chạy regression phù hợp, `compileall` và `git diff --check`.
+- [ ] Commit riêng, không trộn thay đổi ngoài task.
+- [ ] Review đặc tả không còn finding Critical/Important.
+- [ ] Review chất lượng mã không còn finding Critical/Important.
+
+Nếu reviewer phát hiện lỗi Critical/Important, cùng implementer của task phải sửa,
+chạy lại test và được review lại trước khi tiếp tục. Task kế tiếp không được chạy
+song song với task đang triển khai hoặc đang sửa sau review.
+
+**Bước tiếp theo hiện tại:** hoàn tất review chất lượng mã cho Task 3; nếu đạt thì
+đánh dấu Task 3 hoàn tất và bắt đầu Task 4.
+
 ### Bản đồ file
 
 - `app/platforms.py`: chỉ xác thực hình thức URL và chuẩn hóa Instagram `/p/`.
@@ -481,12 +517,15 @@ Công việc chỉ được coi là hoàn thành khi:
 
 ### Task 0: Cố định baseline trước Phase 7
 
+**Trạng thái:** Hoàn tất. Baseline, fix setup/settings và kế hoạch Phase 7 đã được
+commit riêng; các chỉnh sửa kế hoạch sau review nằm trong `aaabf8a` và `67d7305`.
+
 **Files:**
 - Commit existing: `app/api.py`, `app/config.py`, `compose.yaml`, `setup.ps1`
 - Commit existing tests: `tests/test_api.py`, `tests/test_config.py`, `tests/test_setup_script.py`
 - Commit existing docs: `docs/live-smoke-2026-08-24.md`, `implementation_plan.md`
 
-- [ ] **Step 1: Xác nhận chỉ có các thay đổi baseline đã biết**
+- [x] **Step 1: Xác nhận chỉ có các thay đổi baseline đã biết**
 
 Run:
 
@@ -499,7 +538,7 @@ Expected: đúng các path `app/api.py`, `app/config.py`, `compose.yaml`, `setup
 `docs/live-smoke-2026-08-24.md`, `implementation_plan.md`; spec đã commit nên không
 xuất hiện trong working tree.
 
-- [ ] **Step 2: Chạy baseline trước khi thêm tính năng**
+- [x] **Step 2: Chạy baseline trước khi thêm tính năng**
 
 Run:
 
@@ -512,7 +551,7 @@ git diff --check
 
 Expected: `297 passed, 12 skipped`, compile/pip/diff đều exit code `0`; cảnh báo deprecation có sẵn của Starlette được chấp nhận.
 
-- [ ] **Step 3: Commit riêng fix setup/settings đã review**
+- [x] **Step 3: Commit riêng fix setup/settings đã review**
 
 Run:
 
@@ -523,7 +562,7 @@ git commit -m "fix: preserve selected library settings in Docker"
 
 Expected: commit chỉ chứa fix PowerShell 7, `LIBRARY_DISPLAY_ROOT` và bằng chứng deployment.
 
-- [ ] **Step 4: Commit kế hoạch Phase 7**
+- [x] **Step 4: Commit kế hoạch Phase 7**
 
 Run:
 
@@ -536,13 +575,16 @@ Expected: working tree sạch trước khi viết test tính năng.
 
 ### Task 1: Nhận Instagram `/p/` và từ chối bài không phải video đơn
 
+**Trạng thái:** Hoàn tất tại `a940295`. Review đặc tả và review chất lượng đều đạt;
+67 test tập trung vượt qua.
+
 **Files:**
 - Modify: `app/platforms.py`
 - Modify: `app/downloader.py`
 - Test: `tests/test_platforms.py`
 - Test: `tests/test_downloader.py`
 
-- [ ] **Step 1: Viết test classifier thất bại cho Instagram `/p/`**
+- [x] **Step 1: Viết test classifier thất bại cho Instagram `/p/`**
 
 Thêm case hợp lệ vào `test_classify_url_accepts_only_single_video_forms`:
 
@@ -563,7 +605,7 @@ Thêm các case từ chối:
 "https://www.instagram.com/p/invalid%2Fcode/",
 ```
 
-- [ ] **Step 2: Chạy test để thấy `/p/` đang bị từ chối**
+- [x] **Step 2: Chạy test để thấy `/p/` đang bị từ chối**
 
 Run:
 
@@ -573,7 +615,7 @@ python -m pytest tests/test_platforms.py -q
 
 Expected: FAIL tại case `/p/` với `UnsupportedUrlError`.
 
-- [ ] **Step 3: Mở rộng đúng một nhánh classifier**
+- [x] **Step 3: Mở rộng đúng một nhánh classifier**
 
 Trong `classify_url`, dùng cùng validation shortcode hiện có:
 
@@ -583,7 +625,7 @@ if host in {"instagram.com", "www.instagram.com"} and len(path) == 2:
         return _hint("instagram", host, f"/{path[0]}/{path[1]}", path[1])
 ```
 
-- [ ] **Step 4: Viết test metadata cho ảnh và carousel**
+- [x] **Step 4: Viết test metadata cho ảnh và carousel**
 
 Thêm vào `tests/test_downloader.py`:
 
@@ -611,7 +653,7 @@ def test_extract_metadata_rejects_non_single_video_posts(
         extract_metadata("https://www.instagram.com/p/PHOTO/")
 ```
 
-- [ ] **Step 5: Thêm một validation dùng chung cho metadata**
+- [x] **Step 5: Thêm một validation dùng chung cho metadata**
 
 Trong `app/downloader.py`, thêm error cha để API map cả playlist và bài ảnh về cùng
 mã nghiệp vụ; `PlaylistNotSupportedError` kế thừa error này để giữ compatibility:
@@ -645,7 +687,7 @@ def _require_single_video(info: dict[str, Any]) -> dict[str, Any]:
 
 Không thêm extractor hoặc website tải phụ.
 
-- [ ] **Step 6: Chạy test URL/downloader**
+- [x] **Step 6: Chạy test URL/downloader**
 
 Run:
 
@@ -655,7 +697,7 @@ python -m pytest tests/test_platforms.py tests/test_downloader.py -q
 
 Expected: PASS toàn bộ hai file test.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```powershell
 git add app/platforms.py app/downloader.py tests/test_platforms.py tests/test_downloader.py
@@ -664,11 +706,15 @@ git commit -m "feat: support single-video Instagram posts"
 
 ### Task 2: Migration database cho nhiều bản tải cùng nguồn
 
+**Trạng thái:** Hoàn tất tại `30b101c` và commit sửa review `01438bd`. Migration
+rollback, duplicate guard, retry đúng record và cấp `copy_number` đồng thời đã được
+kiểm tra; review đặc tả và chất lượng đều đạt.
+
 **Files:**
 - Modify: `app/database.py`
 - Test: `tests/test_database.py`
 
-- [ ] **Step 1: Viết test schema mới và migration dữ liệu cũ**
+- [x] **Step 1: Viết test schema mới và migration dữ liệu cũ**
 
 Thêm các test:
 
@@ -775,7 +821,7 @@ def test_retry_record_id_reuses_exact_failed_row(tmp_path: Path) -> None:
 
 `LEGACY_VIDEOS_SCHEMA` phải sao chép schema trước migration ngay trong test để thực sự kiểm tra nâng cấp database đang dùng.
 
-- [ ] **Step 2: Chạy test để xác nhận schema hiện tại không có `copy_number`**
+- [x] **Step 2: Chạy test để xác nhận schema hiện tại không có `copy_number`**
 
 Run:
 
@@ -785,7 +831,7 @@ python -m pytest tests/test_database.py::test_initialize_migrates_legacy_unique_
 
 Expected: FAIL vì `VideoRecord.copy_number` và `reserve_download` chưa tồn tại.
 
-- [ ] **Step 3: Thêm trường và schema đích**
+- [x] **Step 3: Thêm trường và schema đích**
 
 Thêm cuối các field mặc định của `VideoRecord`:
 
@@ -811,7 +857,7 @@ ORDER BY copy_number DESC
 LIMIT 1
 ```
 
-- [ ] **Step 4: Thực hiện migration transaction-safe**
+- [x] **Step 4: Thực hiện migration transaction-safe**
 
 Trong `Database.initialize`, nếu bảng tồn tại nhưng `PRAGMA table_info(videos)` chưa có `copy_number`, chạy trong cùng connection. Dùng `connection.execute("BEGIN IMMEDIATE")` và từng lệnh `execute` riêng cho ALTER/CREATE/INSERT/DROP và index creation. Không dùng `executescript` cho đường migration vì nó có thể tự động commit. Tách câu lệnh copy dữ liệu thành helper nhỏ `_copy_legacy_videos(connection)` để test có thể monkeypatch helper này và tạo lỗi sau ALTER/CREATE.
 
@@ -879,7 +925,7 @@ else:
 
 `_copy_legacy_videos(connection)` chứa phần `INSERT ... SELECT ...` và được gọi trong cùng transaction. Sau đó tạo lại hai index hiện có bằng các lệnh `connection.execute(...)`, rồi commit; mọi exception phải rollback để schema/data/constraint cũ còn nguyên.
 
-- [ ] **Step 5: Quyết định duplicate và cấp `copy_number` trong cùng `BEGIN IMMEDIATE`**
+- [x] **Step 5: Quyết định duplicate và cấp `copy_number` trong cùng `BEGIN IMMEDIATE`**
 
 Thêm method atomic; không kiểm tra duplicate ở một connection rồi insert ở connection khác:
 
@@ -958,7 +1004,7 @@ def _insert_with_connection(
     return int(cursor.lastrowid)
 ```
 
-- [ ] **Step 6: Thêm truy vấn lịch sử rõ nghĩa**
+- [x] **Step 6: Thêm truy vấn lịch sử rõ nghĩa**
 
 ```python
 def get_latest_blocking(self, platform: str, platform_video_id: str) -> VideoRecord | None:
@@ -971,7 +1017,7 @@ def get_latest_blocking(self, platform: str, platform_video_id: str) -> VideoRec
     return _record_from_row(row) if row else None
 ```
 
-- [ ] **Step 7: Chạy database tests, kể cả concurrency và Windows handles**
+- [x] **Step 7: Chạy database tests, kể cả concurrency và Windows handles**
 
 Run:
 
@@ -981,7 +1027,7 @@ python -m pytest tests/test_database.py -q
 
 Expected: PASS; migration giữ nguyên ID/path/status cũ và hai thread không nhận cùng `copy_number`.
 
-- [ ] **Step 8: Commit**
+- [x] **Step 8: Commit**
 
 ```powershell
 git add app/database.py tests/test_database.py
@@ -990,11 +1036,15 @@ git commit -m "feat: store multiple downloads per source video"
 
 ### Task 3: Tách kiểm tra link khỏi việc tạo record tải
 
+**Trạng thái:** Đã implement và commit tại `546af45`. Review đặc tả đạt; 69 test
+catalog/database và toàn bộ suite vượt qua. Chưa đánh dấu hoàn tất cho đến khi
+review chất lượng mã đạt.
+
 **Files:**
 - Modify: `app/catalog.py`
 - Test: `tests/test_catalog.py`
 
-- [ ] **Step 1: Viết test cho `inspect` không ghi database**
+- [x] **Step 1: Viết test cho `inspect` không ghi database**
 
 ```python
 def test_inspect_returns_metadata_without_creating_download_record(tmp_path: Path) -> None:
@@ -1010,7 +1060,7 @@ Thêm test duplicate trực tiếp không gọi extractor khi chưa xác nhận,
 `inspect(url, allow_duplicate=True)` phải gọi extractor để có `download_info` dùng
 cho bước tải.
 
-- [ ] **Step 2: Viết test reserve new/retry/forced copy**
+- [x] **Step 2: Viết test reserve new/retry/forced copy**
 
 ```python
 def test_reserve_creates_new_copy_only_after_confirmation(tmp_path: Path) -> None:
@@ -1051,7 +1101,7 @@ def test_retry_one_failed_preview_uses_that_exact_record(tmp_path: Path) -> None
     assert repo.get_by_id(newer.record.id).status == "failed"
 ```
 
-- [ ] **Step 3: Chạy test để xác nhận API catalog cũ tạo record quá sớm**
+- [x] **Step 3: Chạy test để xác nhận API catalog cũ tạo record quá sớm**
 
 Run:
 
@@ -1061,7 +1111,7 @@ python -m pytest tests/test_catalog.py -q
 
 Expected: FAIL vì chưa có `inspect` và `reserve`.
 
-- [ ] **Step 4: Thêm các result type mới**
+- [x] **Step 4: Thêm các result type mới**
 
 ```python
 @dataclass(frozen=True, slots=True)
@@ -1078,7 +1128,7 @@ class ReservationResult:
     location: str
 ```
 
-- [ ] **Step 5: Implement `inspect`**
+- [x] **Step 5: Implement `inspect`**
 
 ```python
 def inspect(self, url: str, *, allow_duplicate: bool = False) -> InspectionResult:
@@ -1094,7 +1144,7 @@ def inspect(self, url: str, *, allow_duplicate: bool = False) -> InspectionResul
     return InspectionResult(metadata, existing, existing.status if existing else None)
 ```
 
-- [ ] **Step 6: Implement `reserve`**
+- [x] **Step 6: Implement `reserve`**
 
 Quy tắc chính xác:
 
@@ -1126,7 +1176,7 @@ def reserve(
 
 Xóa đường `sqlite3.IntegrityError` cũ sau khi concurrency được xử lý tại repository.
 
-- [ ] **Step 7: Chạy catalog/database tests**
+- [x] **Step 7: Chạy catalog/database tests**
 
 Run:
 
@@ -1136,7 +1186,7 @@ python -m pytest tests/test_catalog.py tests/test_database.py -q
 
 Expected: PASS; `inspect` không tạo record, reserve forced tạo copy mới, failed retry tái sử dụng record failed.
 
-- [ ] **Step 8: Commit**
+- [x] **Step 8: Commit**
 
 ```powershell
 git add app/catalog.py tests/test_catalog.py
@@ -1144,6 +1194,8 @@ git commit -m "refactor: separate preview inspection from download records"
 ```
 
 ### Task 4: Xây framing model và phép tính FFmpeg
+
+**Trạng thái:** Chưa bắt đầu. Chỉ khởi động sau khi Task 3 vượt qua review chất lượng.
 
 **Files:**
 - Modify: `app/media.py`
@@ -1321,6 +1373,8 @@ git commit -m "feat: render videos into selectable aspect ratios"
 
 ### Task 5: Kiểm chứng framing bằng FFmpeg thật
 
+**Trạng thái:** Chưa bắt đầu. Phụ thuộc contract và phép tính của Task 4.
+
 **Files:**
 - Modify tests: `tests/test_media.py`
 
@@ -1390,6 +1444,8 @@ git commit -m "test: verify real FFmpeg aspect rendering"
 ```
 
 ### Task 6: Chuyển DownloadManager thành vòng đời preview hai giai đoạn
+
+**Trạng thái:** Chưa bắt đầu. Phụ thuộc Task 3 và kết quả media thực tế của Task 5.
 
 **Files:**
 - Modify: `app/jobs.py`
@@ -1526,6 +1582,8 @@ git commit -m "feat: add two-stage video preview jobs"
 ```
 
 ### Task 7: Thêm Preview API và stream tạm an toàn
+
+**Trạng thái:** Chưa bắt đầu. Phụ thuộc vòng đời preview ổn định từ Task 6.
 
 **Files:**
 - Modify: `app/api.py`
@@ -1664,6 +1722,8 @@ git commit -m "feat: expose preview and finalize API"
 
 ### Task 8: Thêm UI preview responsive và helper kéo crop
 
+**Trạng thái:** Chưa bắt đầu. Thực hiện sau khi contract preview API của Task 7 ổn định.
+
 **Files:**
 - Modify: `app/static/index.html`
 - Modify: `app/static/app.css`
@@ -1793,6 +1853,8 @@ git commit -m "feat: add responsive crop preview controls"
 
 ### Task 9: Nối UI vào preview API và duplicate confirmation
 
+**Trạng thái:** Chưa bắt đầu. Phụ thuộc Task 7 và Task 8.
+
 **Files:**
 - Modify: `app/static/app.js`
 - Modify: `app/static/ui_helpers.js`
@@ -1918,6 +1980,8 @@ git commit -m "feat: connect preview framing workflow to the UI"
 ```
 
 ### Task 10: Regression, Docker và live smoke trên thư viện thật
+
+**Trạng thái:** Chưa bắt đầu. Chỉ chạy sau khi Task 0-9 hoàn tất và qua đủ hai cổng review.
 
 **Files:**
 - Modify: `README.md`
