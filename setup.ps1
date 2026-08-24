@@ -129,9 +129,33 @@ if (-not $SkipDocker) {
         "Process"
     )
     $composeUpAttempted = $false
+    $hadActiveDeployment = $false
+    $previousImageId = $null
+    $previousImageReference = $null
     try {
         if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
             throw "Bạn cần cài Docker Desktop và bảo đảm lệnh docker dùng được."
+        }
+        $activeAppContainers = @(docker compose -f (Join-Path $PSScriptRoot "compose.yaml") --project-directory $PSScriptRoot ps -q app)
+        if ($LASTEXITCODE -ne 0) {
+            throw "Không thể kiểm tra ứng dụng Docker hiện có với mã lỗi $LASTEXITCODE."
+        }
+        $hadActiveDeployment = $activeAppContainers.Count -gt 0
+        if ($hadActiveDeployment -and -not $envExisted) {
+            throw "Không thể cập nhật ứng dụng đang chạy vì thiếu file .env trước đó để khôi phục."
+        }
+        if ($hadActiveDeployment) {
+            # --build có thể thay tag trước khi up thất bại; giữ ID để khôi phục đúng image cũ.
+            $previousImageId = [string](docker inspect --format '{{.Image}}' $activeAppContainers[0])
+            if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($previousImageId)) {
+                throw "Không thể ghi nhận image của ứng dụng hiện có với mã lỗi $LASTEXITCODE."
+            }
+            $previousImageReference = [string](docker inspect --format '{{.Config.Image}}' $activeAppContainers[0])
+            if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($previousImageReference)) {
+                throw "Không thể ghi nhận tên image của ứng dụng hiện có với mã lỗi $LASTEXITCODE."
+            }
+            $previousImageId = $previousImageId.Trim()
+            $previousImageReference = $previousImageReference.Trim()
         }
         $composeUpAttempted = $true
         docker compose -f (Join-Path $PSScriptRoot "compose.yaml") --project-directory $PSScriptRoot up -d --build
@@ -171,6 +195,16 @@ if (-not $SkipDocker) {
         }
         elseif (Test-Path -LiteralPath $envPath) {
             Remove-Item -LiteralPath $envPath -Force -ErrorAction Stop
+        }
+        if ($hadActiveDeployment -and $composeUpAttempted) {
+            docker image tag $previousImageId $previousImageReference
+            if ($LASTEXITCODE -ne 0) {
+                throw "$($setupError.Exception.Message) Khôi phục image ứng dụng trước đó thất bại với mã lỗi $LASTEXITCODE; file .env trước đó đã được khôi phục."
+            }
+            docker compose -f (Join-Path $PSScriptRoot "compose.yaml") --project-directory $PSScriptRoot up -d
+            if ($LASTEXITCODE -ne 0) {
+                throw "$($setupError.Exception.Message) Khôi phục ứng dụng trước đó thất bại với mã lỗi $LASTEXITCODE; file .env trước đó đã được khôi phục."
+            }
         }
         throw
     }

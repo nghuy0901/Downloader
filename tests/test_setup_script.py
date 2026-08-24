@@ -425,11 +425,36 @@ def test_setup_cleans_up_after_health_failure_before_deciding_env_rollback(
     fake_bin = tmp_path / "fake-bin"
     fake_bin.mkdir()
     docker_log = tmp_path / "docker.log"
+    restore_env = tmp_path / "restore.env"
+    image_ready = tmp_path / "old-image-ready"
     (fake_bin / "docker.cmd").write_text(
         "@echo off\r\n"
         f'echo %*>>"{docker_log}"\r\n'
+        "echo %*|findstr /c:\" ps -q app\" >nul\r\n"
+        "if not errorlevel 1 (\r\n"
+        "  echo active-container\r\n"
+        "  exit /b 0\r\n"
+        ")\r\n"
+        "echo %*|findstr /c:\"{{.Image}}\" >nul\r\n"
+        "if not errorlevel 1 (\r\n"
+        "  echo sha256:old-image\r\n"
+        "  exit /b 0\r\n"
+        ")\r\n"
+        "echo %*|findstr /c:\"{{.Config.Image}}\" >nul\r\n"
+        "if not errorlevel 1 (\r\n"
+        "  echo local-video-downloader-app\r\n"
+        "  exit /b 0\r\n"
+        ")\r\n"
+        "echo %*|findstr /c:\" up -d --build\" >nul\r\n"
+        "if not errorlevel 1 exit /b 0\r\n"
         "echo %*|findstr /c:\"down --remove-orphans\" >nul\r\n"
         f"if not errorlevel 1 exit /b {cleanup_exit}\r\n"
+        "echo %*|findstr /c:\"image tag sha256:old-image local-video-downloader-app\" >nul\r\n"
+        f'if not errorlevel 1 echo ready>"{image_ready}"\r\n'
+        "echo %*|findstr /c:\" up -d\" >nul\r\n"
+        "if not errorlevel 1 (\r\n"
+        f'  if exist "{image_ready}" copy /y "{env_path}" "{restore_env}" >nul\r\n'
+        ")\r\n"
         "exit /b 0\r\n",
         encoding="ascii",
     )
@@ -457,20 +482,30 @@ def test_setup_cleans_up_after_health_failure_before_deciding_env_rollback(
 
     assert result.returncode != 0
     commands = docker_log.read_text(encoding="utf-8").splitlines()
-    assert " up -d --build" in commands[0]
+    assert commands[0].endswith(" ps -q app")
+    assert "inspect --format {{.Image}} active-container" in commands[1]
+    assert "inspect --format {{.Config.Image}} active-container" in commands[2]
+    assert commands[3].endswith(" up -d --build")
     assert any(command.endswith(" ps") for command in commands)
     assert any(" logs --tail 50 app" in command for command in commands)
-    assert commands[-1].endswith(" down --remove-orphans")
     selected_env = (
         f"LIBRARY_ROOT='{str(library_root).replace('\\', '/')}'\nAPP_PORT=34567\n"
     )
     if expect_rollback:
+        assert commands[-3].endswith(" down --remove-orphans")
+        assert commands[-2].endswith(
+            "image tag sha256:old-image local-video-downloader-app"
+        )
+        assert commands[-1].endswith(" up -d")
         assert "Ứng dụng không khởi động thành công" in result.stderr
         assert env_path.read_text(encoding="utf-8") == previous_env
+        assert restore_env.read_text(encoding="utf-8") == previous_env
     else:
+        assert commands[-1].endswith(" down --remove-orphans")
         assert "Ứng dụng không khởi động thành công" in result.stderr
         assert "Dọn container thất bại với mã lỗi 41" in result.stderr
         assert env_path.read_text(encoding="utf-8") == selected_env
+        assert not restore_env.exists()
 
 
 @pytest.mark.parametrize(
@@ -489,9 +524,13 @@ def test_setup_rolls_back_env_after_docker_compose_failure(
     fake_bin.mkdir()
     (fake_bin / "docker.cmd").write_text(
         "@echo off\r\n"
+        "echo %*|findstr /c:\" ps -q app\" >nul\r\n"
+        "if not errorlevel 1 exit /b 0\r\n"
         "echo %*|findstr /c:\"down --remove-orphans\" >nul\r\n"
         "if not errorlevel 1 exit /b 0\r\n"
-        "exit /b 37\r\n",
+        "echo %*|findstr /c:\" up -d --build\" >nul\r\n"
+        "if not errorlevel 1 exit /b 37\r\n"
+        "exit /b 99\r\n",
         encoding="ascii",
     )
     env = os.environ.copy()
@@ -529,6 +568,8 @@ def test_setup_cleans_up_partial_deployment_after_compose_up_failure(
     (fake_bin / "docker.cmd").write_text(
         "@echo off\r\n"
         f'echo %*>>"{docker_log}"\r\n'
+        "echo %*|findstr /c:\" ps -q app\" >nul\r\n"
+        "if not errorlevel 1 exit /b 0\r\n"
         "echo %*|findstr /c:\" up -d --build\" >nul\r\n"
         "if not errorlevel 1 (\r\n"
         f'  echo partial>"{partial_resource}"\r\n'
@@ -550,9 +591,10 @@ def test_setup_cleans_up_partial_deployment_after_compose_up_failure(
 
     assert result.returncode != 0
     commands = docker_log.read_text(encoding="utf-8").splitlines()
-    assert len(commands) == 2
-    assert commands[0].endswith(" up -d --build")
-    assert commands[1].endswith(" down --remove-orphans")
+    assert len(commands) == 3
+    assert commands[0].endswith(" ps -q app")
+    assert commands[1].endswith(" up -d --build")
+    assert commands[2].endswith(" down --remove-orphans")
     selected_env = (
         f"LIBRARY_ROOT='{str(library_root).replace('\\', '/')}'\nAPP_PORT=23456\n"
     )
@@ -566,3 +608,163 @@ def test_setup_cleans_up_partial_deployment_after_compose_up_failure(
         assert "Docker Compose thất bại với mã lỗi 37" in result.stderr
         assert "Dọn container thất bại với mã lỗi 41" in result.stderr
         assert env_path.read_text(encoding="utf-8") == selected_env
+
+
+@pytest.mark.parametrize(("restore_exit", "expect_restored"), [(0, True), (43, False)])
+def test_setup_restores_preexisting_active_deployment_after_failed_compose_up(
+    tmp_path: Path, restore_exit: int, expect_restored: bool
+) -> None:
+    script = copy_setup_project(tmp_path)
+    env_path = script.parent / ".env"
+    previous_env = "LIBRARY_ROOT='C:/old-library'\nAPP_PORT=22222\n"
+    env_path.write_text(previous_env, encoding="utf-8")
+    library_root = tmp_path / "Selected Library"
+    fake_bin = tmp_path / "fake-bin"
+    fake_bin.mkdir()
+    docker_log = tmp_path / "docker.log"
+    deployment_marker = tmp_path / "deployment-marker"
+    deployment_marker.write_text("old", encoding="ascii")
+    cleanup_env = tmp_path / "cleanup.env"
+    restore_env = tmp_path / "restore.env"
+    image_ready = tmp_path / "old-image-ready"
+    (fake_bin / "docker.cmd").write_text(
+        "@echo off\r\n"
+        f'echo %*>>"{docker_log}"\r\n'
+        "echo %*|findstr /c:\" ps -q app\" >nul\r\n"
+        "if not errorlevel 1 (\r\n"
+        f'  if exist "{deployment_marker}" echo active-container\r\n'
+        "  exit /b 0\r\n"
+        ")\r\n"
+        "echo %*|findstr /c:\"{{.Image}}\" >nul\r\n"
+        "if not errorlevel 1 (\r\n"
+        "  echo sha256:old-image\r\n"
+        "  exit /b 0\r\n"
+        ")\r\n"
+        "echo %*|findstr /c:\"{{.Config.Image}}\" >nul\r\n"
+        "if not errorlevel 1 (\r\n"
+        "  echo local-video-downloader-app\r\n"
+        "  exit /b 0\r\n"
+        ")\r\n"
+        "echo %*|findstr /c:\" up -d --build\" >nul\r\n"
+        "if not errorlevel 1 (\r\n"
+        f'  echo selected>"{deployment_marker}"\r\n'
+        "  exit /b 37\r\n"
+        ")\r\n"
+        "echo %*|findstr /c:\" down --remove-orphans\" >nul\r\n"
+        "if not errorlevel 1 (\r\n"
+        f'  copy /y "{env_path}" "{cleanup_env}" >nul\r\n'
+        f'  del "{deployment_marker}"\r\n'
+        "  exit /b 0\r\n"
+        ")\r\n"
+        "echo %*|findstr /c:\"image tag sha256:old-image local-video-downloader-app\" >nul\r\n"
+        "if not errorlevel 1 (\r\n"
+        f'  echo ready>"{image_ready}"\r\n'
+        "  exit /b 0\r\n"
+        ")\r\n"
+        "echo %*|findstr /c:\" up -d\" >nul\r\n"
+        "if not errorlevel 1 (\r\n"
+        f'  copy /y "{env_path}" "{restore_env}" >nul\r\n'
+        f'  if {restore_exit} equ 0 if exist "{image_ready}" echo old>"{deployment_marker}"\r\n'
+        f"  exit /b {restore_exit}\r\n"
+        ")\r\n"
+        "exit /b 99\r\n",
+        encoding="ascii",
+    )
+    env = os.environ.copy()
+    env["PATH"] = f"{fake_bin};{env['PATH']}"
+
+    result = run_setup(script, library_root, "-SkipBrowser", env=env, timeout=8)
+
+    assert result.returncode != 0
+    commands = docker_log.read_text(encoding="utf-8").splitlines()
+    assert len(commands) == 7
+    assert commands[0].endswith(" ps -q app")
+    assert "inspect --format {{.Image}} active-container" in commands[1]
+    assert "inspect --format {{.Config.Image}} active-container" in commands[2]
+    assert commands[3].endswith(" up -d --build")
+    assert commands[4].endswith(" down --remove-orphans")
+    assert commands[5].endswith(
+        "image tag sha256:old-image local-video-downloader-app"
+    )
+    assert commands[6].endswith(" up -d")
+    selected_env = (
+        f"LIBRARY_ROOT='{str(library_root).replace('\\', '/')}'\nAPP_PORT=23456\n"
+    )
+    assert cleanup_env.read_text(encoding="utf-8") == selected_env
+    assert restore_env.read_text(encoding="utf-8") == previous_env
+    assert env_path.read_text(encoding="utf-8") == previous_env
+    assert "Docker Compose thất bại với mã lỗi 37" in result.stderr
+    if expect_restored:
+        assert deployment_marker.read_text(encoding="ascii").strip() == "old"
+        assert "Khôi phục ứng dụng trước đó thất bại" not in result.stderr
+    else:
+        assert not deployment_marker.exists()
+        assert "Khôi phục ứng dụng trước đó thất bại với mã lỗi 43" in result.stderr
+
+
+def test_setup_stops_before_up_when_active_deployment_detection_fails(
+    tmp_path: Path,
+) -> None:
+    script = copy_setup_project(tmp_path)
+    env_path = script.parent / ".env"
+    previous_env = "LIBRARY_ROOT='C:/old-library'\nAPP_PORT=22222\n"
+    env_path.write_text(previous_env, encoding="utf-8")
+    library_root = tmp_path / "Selected Library"
+    fake_bin = tmp_path / "fake-bin"
+    fake_bin.mkdir()
+    docker_log = tmp_path / "docker.log"
+    (fake_bin / "docker.cmd").write_text(
+        "@echo off\r\n"
+        f'echo %*>>"{docker_log}"\r\n'
+        "echo %*|findstr /c:\" ps -q app\" >nul\r\n"
+        "if not errorlevel 1 exit /b 52\r\n"
+        "exit /b 37\r\n",
+        encoding="ascii",
+    )
+    env = os.environ.copy()
+    env["PATH"] = f"{fake_bin};{env['PATH']}"
+
+    result = run_setup(script, library_root, "-SkipBrowser", env=env, timeout=8)
+
+    assert result.returncode != 0
+    commands = docker_log.read_text(encoding="utf-8").splitlines()
+    assert len(commands) == 1
+    assert commands[0].endswith(" ps -q app")
+    assert "Không thể kiểm tra ứng dụng Docker hiện có với mã lỗi 52" in result.stderr
+    assert env_path.read_text(encoding="utf-8") == previous_env
+
+
+def test_setup_stops_before_up_when_active_deployment_has_no_previous_env(
+    tmp_path: Path,
+) -> None:
+    script = copy_setup_project(tmp_path)
+    env_path = script.parent / ".env"
+    library_root = tmp_path / "Selected Library"
+    fake_bin = tmp_path / "fake-bin"
+    fake_bin.mkdir()
+    docker_log = tmp_path / "docker.log"
+    deployment_marker = tmp_path / "deployment-marker"
+    deployment_marker.write_text("old", encoding="ascii")
+    (fake_bin / "docker.cmd").write_text(
+        "@echo off\r\n"
+        f'echo %*>>"{docker_log}"\r\n'
+        "echo %*|findstr /c:\" ps -q app\" >nul\r\n"
+        "if not errorlevel 1 (\r\n"
+        "  echo active-container\r\n"
+        "  exit /b 0\r\n"
+        ")\r\n"
+        "exit /b 37\r\n",
+        encoding="ascii",
+    )
+    env = os.environ.copy()
+    env["PATH"] = f"{fake_bin};{env['PATH']}"
+
+    result = run_setup(script, library_root, "-SkipBrowser", env=env, timeout=8)
+
+    assert result.returncode != 0
+    commands = docker_log.read_text(encoding="utf-8").splitlines()
+    assert len(commands) == 1
+    assert commands[0].endswith(" ps -q app")
+    assert "thiếu file .env trước đó để khôi phục" in result.stderr
+    assert not env_path.exists()
+    assert deployment_marker.read_text(encoding="ascii") == "old"
