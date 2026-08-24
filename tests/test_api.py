@@ -1,5 +1,6 @@
 from dataclasses import asdict
 from pathlib import Path
+import threading
 
 import pytest
 from fastapi.testclient import TestClient
@@ -7,6 +8,7 @@ from fastapi.testclient import TestClient
 from app.config import Settings
 from app.database import VideoRecord
 from app.jobs import DownloadBusyError, JobSnapshot
+from app.library import LibraryMoveRollbackError
 from app.main import create_app
 
 
@@ -100,7 +102,7 @@ def test_list_and_read_reconcile_manually_deleted_video_to_missing(tmp_path: Pat
         assert listed.status_code == 200
         assert listed.json()["items"] == []
         assert listed.json()["counts"] == {"bank": 0, "used": 0}
-        assert read.status_code == 410
+        assert read.status_code == 404
         assert read.json()["detail"]["code"] == "file_missing"
         assert app.state.repository.get_by_id(deleted.id).status == "missing"
         assert app.state.repository.blocks_duplicate(app.state.repository.get_by_id(deleted.id))
@@ -152,6 +154,41 @@ def test_batch_move_rejects_invalid_payload_and_reports_invalid_state(tmp_path: 
         assert response.json()["results"][0]["error"]["code"] == "invalid_state"
 
 
+def test_batch_continues_after_library_move_rollback_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = settings_for(tmp_path / "library")
+    app = create_app(settings)
+    with TestClient(app, raise_server_exceptions=False) as client:
+        broken = add_video(app, name="broken")
+        healthy = add_video(app, name="healthy")
+        original_remove = app.state.library._remove_source_or_rollback
+
+        def fail_one(source: Path, destination: Path) -> None:
+            if source.name == "broken.mp4":
+                raise LibraryMoveRollbackError("source and rollback both failed")
+            original_remove(source, destination)
+
+        monkeypatch.setattr(app.state.library, "_remove_source_or_rollback", fail_one)
+        response = client.post(
+            "/api/videos/move",
+            json={"ids": [broken.id, healthy.id], "destination": "used"},
+        )
+
+        assert response.status_code == 200
+        assert response.json()["results"][0]["error"]["code"] == "move_recovery_required"
+        assert response.json()["results"][1]["success"] is True
+        assert app.state.repository.get_by_id(healthy.id).status == "used"
+        assert len(list(app.state.library.temp_dir.glob("move-*.json"))) == 1
+
+    recovered_app = create_app(settings)
+    with TestClient(recovered_app):
+        recovered = recovered_app.state.repository.get_by_id(broken.id)
+        assert recovered is not None and recovered.status == "bank"
+        assert recovered_app.state.library.resolve_relative_path(Path(recovered.file_path)).read_bytes() == b"broken"  # type: ignore[arg-type]
+        assert not (recovered_app.state.library.used_dir / "broken.mp4").exists()
+
+
 def test_move_rolls_file_back_when_database_transition_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -180,6 +217,229 @@ def test_move_rolls_file_back_when_database_transition_fails(
         assert persisted.status == "bank"  # type: ignore[union-attr]
         assert app.state.library.resolve_relative_path(Path(persisted.file_path)).read_bytes() == b"preserved"  # type: ignore[arg-type,union-attr]
         assert list(app.state.library.used_dir.iterdir()) == []
+
+
+def test_move_journal_recovers_after_database_and_rollback_failures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = settings_for(tmp_path / "library")
+    first_app = create_app(settings)
+    with TestClient(first_app) as client:
+        record = add_video(first_app, name="recover", content=b"preserved")
+        original_transition = first_app.state.repository.transition
+        original_move = first_app.state.library.move_between
+        move_calls = 0
+
+        def fail_database(video_id: int, target_status: str, **changes: object) -> VideoRecord:
+            if target_status == "used":
+                raise RuntimeError("database unavailable")
+            return original_transition(video_id, target_status, **changes)
+
+        def fail_rollback(*args: object, **kwargs: object) -> Path:
+            nonlocal move_calls
+            move_calls += 1
+            if move_calls == 2:
+                raise OSError("rollback unavailable")
+            return original_move(*args, **kwargs)
+
+        monkeypatch.setattr(first_app.state.repository, "transition", fail_database)
+        monkeypatch.setattr(first_app.state.library, "move_between", fail_rollback)
+        response = client.post(
+            "/api/videos/move", json={"ids": [record.id], "destination": "used"}
+        )
+        assert response.json()["results"][0]["error"]["code"] == "move_recovery_required"
+        assert len(list(first_app.state.library.temp_dir.glob("move-*.json"))) == 1
+        assert list(first_app.state.library.bank_dir.iterdir()) == []
+        assert len(list(first_app.state.library.used_dir.iterdir())) == 1
+
+    second_app = create_app(settings)
+    with TestClient(second_app):
+        recovered = second_app.state.repository.get_by_id(record.id)
+        assert recovered is not None and recovered.status == "bank"
+        assert recovered.file_path == record.file_path
+        assert second_app.state.library.resolve_relative_path(Path(record.file_path)).read_bytes() == b"preserved"
+        assert list(second_app.state.library.used_dir.iterdir()) == []
+        assert list(second_app.state.library.temp_dir.glob("move-*.json")) == []
+
+
+def test_committed_move_recovers_after_journal_cleanup_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = settings_for(tmp_path / "library")
+    first_app = create_app(settings)
+    with TestClient(first_app) as client:
+        record = add_video(first_app, name="cleanup", content=b"committed")
+
+        def fail_cleanup(_: Path) -> None:
+            raise OSError("cleanup unavailable")
+
+        monkeypatch.setattr(first_app.state.library, "finish_move", fail_cleanup)
+        response = client.post(
+            "/api/videos/move", json={"ids": [record.id], "destination": "used"}
+        )
+        assert response.json()["results"][0]["success"] is True
+        assert len(list(first_app.state.library.temp_dir.glob("move-*.json"))) == 1
+
+    second_app = create_app(settings)
+    with TestClient(second_app):
+        recovered = second_app.state.repository.get_by_id(record.id)
+        assert recovered is not None and recovered.status == "used"
+        assert second_app.state.library.resolve_relative_path(Path(recovered.file_path)).read_bytes() == b"committed"  # type: ignore[arg-type]
+        assert list(second_app.state.library.temp_dir.glob("move-*.json")) == []
+
+
+def test_move_journal_write_failure_does_not_move_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = create_app(settings_for(tmp_path / "library"))
+    with TestClient(app) as client:
+        record = add_video(app, name="journal-write", content=b"source")
+
+        def fail_write(*_: object, **__: object) -> None:
+            raise OSError("journal unavailable")
+
+        monkeypatch.setattr(app.state.library, "_write_move_journal", fail_write)
+        response = client.post(
+            "/api/videos/move", json={"ids": [record.id], "destination": "used"}
+        )
+        assert response.json()["results"][0]["error"]["code"] == "file_unavailable"
+        assert app.state.repository.get_by_id(record.id).status == "bank"
+        assert app.state.library.resolve_relative_path(Path(record.file_path)).read_bytes() == b"source"  # type: ignore[arg-type]
+        assert list(app.state.library.used_dir.iterdir()) == []
+
+
+def test_incomplete_move_journal_is_preserved_when_destination_cleanup_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = create_app(settings_for(tmp_path / "library"))
+    with TestClient(app) as client:
+        record = add_video(app, name="journal-incomplete", content=b"source")
+        original_write = app.state.library._write_move_journal
+        original_unlink = Path.unlink
+        writes = 0
+
+        def fail_identity_write(*args: object, **kwargs: object) -> None:
+            nonlocal writes
+            writes += 1
+            if writes == 2:
+                raise OSError("identity journal unavailable")
+            original_write(*args, **kwargs)
+
+        def fail_destination_cleanup(path: Path, *args: object, **kwargs: object) -> None:
+            if path.parent == app.state.library.used_dir:
+                raise OSError("destination cleanup unavailable")
+            original_unlink(path, *args, **kwargs)
+
+        monkeypatch.setattr(app.state.library, "_write_move_journal", fail_identity_write)
+        monkeypatch.setattr(Path, "unlink", fail_destination_cleanup)
+        response = client.post(
+            "/api/videos/move", json={"ids": [record.id], "destination": "used"}
+        )
+
+        assert response.json()["results"][0]["error"]["code"] == "move_recovery_required"
+        assert app.state.repository.get_by_id(record.id).status == "bank"
+        assert len(list(app.state.library.temp_dir.glob("move-*.json"))) == 1
+        assert (app.state.library.bank_dir / "journal-incomplete.mp4").is_file()
+        assert (app.state.library.used_dir / "journal-incomplete.mp4").is_file()
+
+
+def test_transient_file_errors_do_not_mark_existing_video_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = create_app(settings_for(tmp_path / "library"))
+    with TestClient(app) as client:
+        record = add_video(app, name="permission")
+
+        def deny_access(*_: object, **__: object) -> Path:
+            raise PermissionError("temporarily locked")
+
+        monkeypatch.setattr(app.state.library, "managed_video_path", deny_access)
+        listed = client.get("/api/videos", params={"status": "bank"})
+        streamed = client.get(f"/api/videos/{record.id}/stream")
+        moved = client.post(
+            "/api/videos/move", json={"ids": [record.id], "destination": "used"}
+        )
+
+        assert [item["id"] for item in listed.json()["items"]] == [record.id]
+        assert streamed.status_code == 503
+        assert streamed.json()["detail"]["code"] == "file_unavailable"
+        assert moved.json()["results"][0]["error"]["code"] == "file_unavailable"
+        assert app.state.repository.get_by_id(record.id).status == "bank"
+
+
+def test_batch_holds_library_lock_across_all_items(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = create_app(settings_for(tmp_path / "library"))
+    with TestClient(app) as first_client, TestClient(app) as second_client:
+        first = add_video(app, name="lock-first")
+        second = add_video(app, name="lock-second")
+        from app import api as api_module
+
+        original_move_one = api_module._move_one
+        first_item_done = threading.Event()
+        release_first_batch = threading.Event()
+        second_batch_entered = threading.Event()
+
+        def paused_move_one(*args: object, **kwargs: object) -> dict[str, object]:
+            result = original_move_one(*args, **kwargs)
+            if args[3] == "used" and args[2] == first.id:
+                first_item_done.set()
+                assert release_first_batch.wait(5)
+            elif args[3] == "bank":
+                second_batch_entered.set()
+            return result
+
+        monkeypatch.setattr(api_module, "_move_one", paused_move_one)
+        responses: dict[str, object] = {}
+
+        def run_first() -> None:
+            responses["first"] = first_client.post(
+                "/api/videos/move",
+                json={"ids": [first.id, second.id], "destination": "used"},
+            )
+
+        def run_second() -> None:
+            responses["second"] = second_client.post(
+                "/api/videos/move",
+                json={"ids": [first.id, second.id], "destination": "bank"},
+            )
+
+        first_thread = threading.Thread(target=run_first, name="first-batch")
+        second_thread = threading.Thread(target=run_second, name="second-batch")
+        first_thread.start()
+        assert first_item_done.wait(5)
+        second_thread.start()
+        try:
+            assert not second_batch_entered.wait(0.2)
+        finally:
+            release_first_batch.set()
+            first_thread.join(5)
+            second_thread.join(5)
+        assert not first_thread.is_alive() and not second_thread.is_alive()
+        assert all(item["success"] for item in responses["first"].json()["results"])  # type: ignore[union-attr]
+        assert all(item["success"] for item in responses["second"].json()["results"])  # type: ignore[union-attr]
+        assert app.state.repository.get_by_id(first.id).status == "bank"
+        assert app.state.repository.get_by_id(second.id).status == "bank"
+
+
+@pytest.mark.parametrize("status", ["checking", "downloading", "processing", "failed"])
+def test_read_rejects_non_library_record_status(tmp_path: Path, status: str) -> None:
+    app = create_app(settings_for(tmp_path / "library"))
+    with TestClient(app) as client:
+        record = app.state.repository.insert(
+            VideoRecord(
+                platform="youtube",
+                platform_video_id=f"{status}-read",
+                source_url="https://youtu.be/abc123DEF45",
+                canonical_url="https://www.youtube.com/watch?v=abc123DEF45",
+                title="Failed",
+                status=status,
+            )
+        )
+        response = client.get(f"/api/videos/{record.id}")
+        assert response.status_code == 409
+        assert response.json()["detail"]["code"] == "not_library_video"
 
 
 @pytest.mark.parametrize(
@@ -223,6 +483,17 @@ def test_video_stream_rejects_invalid_or_unsatisfiable_ranges(
         assert response.status_code == 416
         assert response.headers["content-range"] == "bytes */10"
         assert response.headers["accept-ranges"] == "bytes"
+
+
+def test_video_stream_rejects_oversized_range_number(tmp_path: Path) -> None:
+    app = create_app(settings_for(tmp_path / "library"))
+    with TestClient(app, raise_server_exceptions=False) as client:
+        record = add_video(app, name="range", content=b"0123456789")
+        response = client.get(
+            f"/api/videos/{record.id}/stream", headers={"Range": f"bytes={'9' * 5000}-"}
+        )
+        assert response.status_code == 416
+        assert response.headers["content-range"] == "bytes */10"
 
 
 def test_video_stream_handles_head_zero_byte_and_missing_file(tmp_path: Path) -> None:

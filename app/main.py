@@ -51,6 +51,14 @@ def create_app(
             ),
             tracked_owners_for,
         )
+        library.recover_move_journals(
+            lambda record_id: (
+                (record.status, record.file_path)
+                if (record := repository.get_by_id(record_id)) is not None
+                else (None, None)
+            ),
+            tracked_owners_for,
+        )
         repository.recover_interrupted()
         library.clear_temp()
         manager = manager_factory(repository, library)

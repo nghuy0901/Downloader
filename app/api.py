@@ -18,7 +18,12 @@ from yt_dlp.version import __version__ as yt_dlp_version
 from app.config import Settings
 from app.database import VideoRecord, VideoRepository
 from app.jobs import DownloadBusyError
-from app.library import Library, LibraryPathError, ManagedFileMissingError
+from app.library import (
+    Library,
+    LibraryMoveRollbackError,
+    LibraryPathError,
+    ManagedFileMissingError,
+)
 from app.platforms import UnsupportedUrlError, classify_url
 
 
@@ -67,15 +72,18 @@ def install_routes(
 
     @app.post("/api/videos/move")
     def move_videos(payload: MoveRequest) -> dict[str, list[dict[str, object]]]:
-        seen: set[int] = set()
-        results: list[dict[str, object]] = []
-        for video_id in payload.ids:
-            if video_id in seen:
-                results.append(_move_error(video_id, "duplicate_id", "Duplicate id was not moved twice"))
-                continue
-            seen.add(video_id)
-            results.append(_move_one(repository, library, video_id, payload.destination))
-        return {"results": results}
+        with library.operation_lock:
+            seen: set[int] = set()
+            results: list[dict[str, object]] = []
+            for video_id in payload.ids:
+                if video_id in seen:
+                    results.append(
+                        _move_error(video_id, "duplicate_id", "Duplicate id was not moved twice")
+                    )
+                    continue
+                seen.add(video_id)
+                results.append(_move_one(repository, library, video_id, payload.destination))
+            return {"results": results}
 
     @app.get("/api/videos/{video_id}")
     def read_video(video_id: int) -> dict[str, object]:
@@ -84,7 +92,9 @@ def install_routes(
             raise HTTPException(status_code=404, detail={"code": "not_found"})
         record = _reconcile_record(repository, library, record)
         if record.status == "missing":
-            raise HTTPException(status_code=410, detail={"code": "file_missing"})
+            raise HTTPException(status_code=404, detail={"code": "file_missing"})
+        if record.status not in {"bank", "used"}:
+            raise HTTPException(status_code=409, detail={"code": "not_library_video"})
         return _video_item(record)
 
     @app.get("/api/videos/{video_id}/thumbnail", response_class=FileResponse)
@@ -113,9 +123,13 @@ def install_routes(
             try:
                 path = library.managed_video_path(Path(record.file_path), record.status)
                 size = path.stat().st_size
-            except (ManagedFileMissingError, LibraryPathError, OSError):
+            except ManagedFileMissingError:
                 _mark_missing(repository, record)
                 raise HTTPException(status_code=404, detail={"code": "file_missing"}) from None
+            except LibraryPathError:
+                raise HTTPException(status_code=404, detail={"code": "unsafe_file_path"}) from None
+            except OSError:
+                raise HTTPException(status_code=503, detail={"code": "file_unavailable"}) from None
 
             byte_range = _parse_range(request.headers.get("range"), size)
             headers = {"Accept-Ranges": "bytes"}
@@ -134,9 +148,11 @@ def install_routes(
                 return Response(status_code=status_code, headers=headers, media_type="video/mp4")
             try:
                 handle = path.open("rb")
-            except OSError:
+            except FileNotFoundError:
                 _mark_missing(repository, record)
                 raise HTTPException(status_code=404, detail={"code": "file_missing"}) from None
+            except OSError:
+                raise HTTPException(status_code=503, detail={"code": "file_unavailable"}) from None
         return StreamingResponse(
             _file_chunks(handle, start, length),
             status_code=status_code,
@@ -220,8 +236,10 @@ def _reconcile_record(
             return _mark_missing(repository, current)
         try:
             library.managed_video_path(Path(current.file_path), current.status)
-        except (ManagedFileMissingError, LibraryPathError, OSError):
+        except ManagedFileMissingError:
             return _mark_missing(repository, current)
+        except (LibraryPathError, OSError):
+            return current
         return current
 
 
@@ -254,15 +272,40 @@ def _move_one(
             _mark_missing(repository, record)
             return _move_error(video_id, "file_missing", "The managed video file is missing")
         try:
+            journal = library.new_move_journal()
+        except (LibraryPathError, OSError):
+            return _move_error(video_id, "file_unavailable", "The managed library is unavailable")
+        try:
             library.managed_video_path(Path(record.file_path), record.status)
             moved_path = library.move_between(
-                Path(record.file_path), destination, record.platform, record.platform_video_id
+                Path(record.file_path),
+                destination,
+                record.platform,
+                record.platform_video_id,
+                journal=journal,
+                record_id=record.id,
             )
-        except (ManagedFileMissingError, LibraryPathError, OSError) as error:
-            if isinstance(error, ManagedFileMissingError):
-                _mark_missing(repository, record)
-                return _move_error(video_id, "file_missing", "The managed video file is missing")
+        except ManagedFileMissingError:
+            _finish_move_journal(library, journal)
+            _mark_missing(repository, record)
+            return _move_error(video_id, "file_missing", "The managed video file is missing")
+        except LibraryMoveRollbackError:
+            return _move_error(
+                video_id,
+                "move_recovery_required",
+                "The move could not be completed and will be recovered at startup",
+            )
+        except LibraryPathError:
+            _finish_move_journal(library, journal)
             return _move_error(video_id, "move_failed", "The managed video file could not be moved")
+        except OSError:
+            if journal.exists():
+                return _move_error(
+                    video_id,
+                    "move_recovery_required",
+                    "The move journal could not be completed and requires startup recovery",
+                )
+            return _move_error(video_id, "file_unavailable", "The managed video file is unavailable")
         try:
             updated = repository.transition(
                 record.id,
@@ -278,15 +321,28 @@ def _move_one(
                 if str(rollback_path) != record.file_path:
                     repository.update(record.id, file_path=str(rollback_path))
             except Exception:
-                pass
+                return _move_error(
+                    video_id,
+                    "move_recovery_required",
+                    "The move could not be rolled back and will be recovered at startup",
+                )
+            _finish_move_journal(library, journal)
             return _move_error(
                 video_id, "database_update_failed", "The library database could not be updated"
             )
+        _finish_move_journal(library, journal)
         return {"id": video_id, "success": True, "status": updated.status}
 
 
 def _move_error(video_id: int, code: str, message: str) -> dict[str, object]:
     return {"id": video_id, "success": False, "error": {"code": code, "message": message}}
+
+
+def _finish_move_journal(library: Library, journal: Path) -> None:
+    try:
+        library.finish_move(journal)
+    except OSError:
+        pass
 
 
 def _parse_range(header: str | None, size: int) -> tuple[int, int] | None | Literal[False]:
@@ -299,17 +355,32 @@ def _parse_range(header: str | None, size: int) -> tuple[int, int] | None | Lite
     if not start_text and not end_text:
         return False
     if not start_text:
-        suffix = int(end_text)
+        suffix = _range_number(end_text)
+        if suffix is None:
+            return False
         if suffix <= 0:
             return False
         return max(0, size - suffix), size - 1
-    start = int(start_text)
+    start = _range_number(start_text)
+    if start is None:
+        return False
     if start >= size:
         return False
-    end = int(end_text) if end_text else size - 1
+    end = _range_number(end_text) if end_text else size - 1
+    if end is None:
+        return False
     if end < start:
         return False
     return start, min(end, size - 1)
+
+
+def _range_number(value: str) -> int | None:
+    if len(value) > 20:
+        return None
+    try:
+        return int(value)
+    except ValueError:
+        return None
 
 
 def _file_chunks(handle: BinaryIO, start: int, length: int):

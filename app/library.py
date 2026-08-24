@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import tempfile
 import threading
 from collections.abc import Callable
@@ -123,7 +124,11 @@ class Library:
         )
         if resolved.parent != expected_dir:
             raise LibraryPathError("Tracked video is outside its status directory")
-        if not resolved.is_file():
+        try:
+            mode = resolved.stat().st_mode
+        except FileNotFoundError as error:
+            raise ManagedFileMissingError(f"Managed file does not exist: {resolved}") from error
+        if not stat.S_ISREG(mode):
             raise ManagedFileMissingError(f"Managed file does not exist: {resolved}")
         return resolved
 
@@ -139,7 +144,11 @@ class Library:
             resolved.relative_to(thumbnails_dir)
         except ValueError as error:
             raise LibraryPathError("Tracked thumbnail is outside the thumbnail directory") from error
-        if not resolved.is_file():
+        try:
+            mode = resolved.stat().st_mode
+        except FileNotFoundError:
+            raise
+        if not stat.S_ISREG(mode):
             raise FileNotFoundError(resolved)
         return resolved
 
@@ -149,30 +158,127 @@ class Library:
         destination_status: str,
         platform: str,
         platform_video_id: str,
+        *,
+        journal: Path | None = None,
+        record_id: int | None = None,
     ) -> Path:
-        source = self.resolve_relative_path(source_relative_path)
-        source_entry = self.root / source_relative_path
-        if self._is_link(source_entry):
-            raise LibraryPathError("Managed source files cannot be symlinks or junctions")
         destination_dir, source_dir = self._move_directories(destination_status)
+        source_status = "bank" if destination_status == "used" else "used"
+        source = self.managed_video_path(source_relative_path, source_status)
         source_dir = self._managed_directory(source_dir, require_real=True)
         destination_dir = self._managed_directory(destination_dir, require_real=True)
         if source.parent != source_dir:
             raise LibraryPathError("Managed files can move only between Bank and Used")
-        if not source.is_file():
-            raise ManagedFileMissingError(f"Managed file does not exist: {source}")
+        if (journal is None) != (record_id is None):
+            raise ValueError("Move journal and record id must be provided together")
+        source_identity = self._path_identity(source)
 
         collision_number = 0
         while True:
             candidate = self._collision_candidate(
                 source, destination_dir, platform, platform_video_id, collision_number
             )
+            if journal is not None:
+                self._write_move_journal(
+                    journal,
+                    record_id,
+                    source_status,
+                    destination_status,
+                    source,
+                    candidate,
+                    source_identity,
+                    None,
+                )
+            destination_created: Callable[[], None] | None = None
+            if journal is not None:
+                def record_destination() -> None:
+                    self._write_move_journal(
+                        journal,
+                        record_id,
+                        source_status,
+                        destination_status,
+                        source,
+                        candidate,
+                        source_identity,
+                        self._path_identity(candidate),
+                    )
+
+                destination_created = record_destination
             try:
-                self._move_without_overwrite(source, candidate)
+                self._move_without_overwrite(
+                    source,
+                    candidate,
+                    destination_created=destination_created,
+                )
             except FileExistsError:
+                if journal is not None:
+                    self.finish_move(journal)
                 collision_number += 1
                 continue
             return candidate.relative_to(self.root)
+
+    def new_move_journal(self) -> Path:
+        self._managed_directory(self.temp_dir, require_real=True)
+        return self.temp_dir / f"move-{uuid4().hex}.json"
+
+    def finish_move(self, journal: Path) -> None:
+        self._validate_move_journal_path(journal)
+        journal.unlink(missing_ok=True)
+
+    def recover_move_journals(
+        self,
+        state_for: Callable[[int], tuple[str | None, str | None]],
+        tracked_owners_for: Callable[[Path], set[int]],
+    ) -> None:
+        temp_dir = self._managed_directory(self.temp_dir, require_real=True)
+        for journal in temp_dir.glob("move-*.json"):
+            try:
+                (
+                    record_id,
+                    source_status,
+                    destination_status,
+                    source,
+                    destination,
+                    source_identity,
+                    destination_identity,
+                ) = self._read_move_journal(journal)
+                status, tracked_value = state_for(record_id)
+                if status not in {source_status, destination_status} or not tracked_value:
+                    raise ValueError("record state does not match move journal")
+                tracked = self._managed_move_path(Path(tracked_value), status)
+                expected = source if status == source_status else destination
+                if tracked != expected:
+                    raise ValueError("tracked path does not match move journal")
+                for path in (source, destination):
+                    if path.exists():
+                        other_owners = tracked_owners_for(path) - {record_id}
+                        if other_owners:
+                            raise ValueError(
+                                f"move path is tracked by another video: {min(other_owners)}"
+                            )
+                if source.exists() and self._path_identity(source) != source_identity:
+                    raise ValueError("source identity does not match move journal")
+                if destination.exists():
+                    if destination_identity is None:
+                        raise ValueError("destination identity was not committed to move journal")
+                    if self._path_identity(destination) != destination_identity:
+                        raise ValueError("destination identity does not match move journal")
+
+                if status == destination_status:
+                    if not destination.exists() or source.exists():
+                        raise ValueError("committed move files do not match move journal")
+                elif source.exists():
+                    if destination.exists():
+                        destination.unlink()
+                elif destination.exists():
+                    self._move_without_overwrite(destination, source)
+                else:
+                    raise ValueError("both move paths are missing")
+                journal.unlink()
+            except Exception as error:
+                raise LibraryInitializationError(
+                    f"Move journal '{journal}' could not be recovered: {error}"
+                ) from error
 
     def place_completed(
         self,
@@ -398,6 +504,108 @@ class Library:
                     pass
             raise
 
+    def _write_move_journal(
+        self,
+        journal: Path,
+        record_id: int | None,
+        source_status: str,
+        destination_status: str,
+        source: Path,
+        destination: Path,
+        source_identity: tuple[int, int],
+        destination_identity: tuple[int, int] | None,
+    ) -> None:
+        self._validate_move_journal_path(journal)
+        if record_id is None:
+            raise ValueError("Move journal record id is required")
+        temporary: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                "w", encoding="utf-8", dir=journal.parent, delete=False
+            ) as file:
+                temporary = Path(file.name)
+                json.dump(
+                    {
+                        "record_id": record_id,
+                        "source_status": source_status,
+                        "destination_status": destination_status,
+                        "source_path": str(source.relative_to(self.root)),
+                        "destination_path": str(destination.relative_to(self.root)),
+                        "source_identity": list(source_identity),
+                        "destination_identity": (
+                            list(destination_identity) if destination_identity is not None else None
+                        ),
+                    },
+                    file,
+                )
+                file.flush()
+                os.fsync(file.fileno())
+            os.replace(temporary, journal)
+        except Exception:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+            raise
+
+    def _read_move_journal(
+        self, journal: Path
+    ) -> tuple[int, str, str, Path, Path, tuple[int, int], tuple[int, int] | None]:
+        data = json.loads(journal.read_text(encoding="utf-8"))
+        if set(data) != {
+            "record_id",
+            "source_status",
+            "destination_status",
+            "source_path",
+            "destination_path",
+            "source_identity",
+            "destination_identity",
+        }:
+            raise ValueError("move journal schema is not supported")
+        source_status = str(data["source_status"])
+        destination_status = str(data["destination_status"])
+        if {source_status, destination_status} != {"bank", "used"}:
+            raise ValueError("move journal statuses are invalid")
+        source = self._managed_move_path(Path(data["source_path"]), source_status)
+        destination = self._managed_move_path(
+            Path(data["destination_path"]), destination_status
+        )
+        destination_value = data["destination_identity"]
+        destination_identity = (
+            None if destination_value is None else self._read_identity(destination_value)
+        )
+        record_id = data["record_id"]
+        if not isinstance(record_id, int) or isinstance(record_id, bool) or record_id < 1:
+            raise ValueError("move journal record id is invalid")
+        return (
+            record_id,
+            source_status,
+            destination_status,
+            source,
+            destination,
+            self._read_identity(data["source_identity"]),
+            destination_identity,
+        )
+
+    def _validate_move_journal_path(self, journal: Path) -> None:
+        temp_dir = self._managed_directory(self.temp_dir, require_real=True)
+        if journal.parent.resolve(strict=True) != temp_dir or not re.fullmatch(
+            r"move-[0-9a-f]{32}\.json", journal.name
+        ):
+            raise LibraryPathError("Move journal is outside managed temp")
+
+    def _managed_move_path(self, relative_path: Path, status: str) -> Path:
+        if relative_path.is_absolute():
+            raise LibraryPathError("Move journal paths must be relative")
+        entry = self.root / relative_path
+        if self._is_link(entry):
+            raise LibraryPathError("Move journal paths cannot be symlinks or junctions")
+        resolved = self.resolve_relative_path(relative_path)
+        expected_dir = self._managed_directory(
+            self.bank_dir if status == "bank" else self.used_dir, require_real=True
+        )
+        if resolved.parent != expected_dir:
+            raise LibraryPathError("Move journal path is outside its status directory")
+        return resolved
+
     def _read_attempt_placement(
         self, journal: Path, temp_dir: Path, bank_dir: Path
     ) -> tuple[int, Path, Path, tuple[int, int], tuple[int, int]]:
@@ -491,19 +699,34 @@ class Library:
         stem = self._truncate_utf8(source.stem, stem_limit)
         return destination_dir / f"{stem}{identity}{numeric_suffix}{extension}"
 
-    def _move_without_overwrite(self, source: Path, destination: Path) -> None:
+    def _move_without_overwrite(
+        self,
+        source: Path,
+        destination: Path,
+        destination_created: Callable[[], None] | None = None,
+    ) -> None:
         try:
             # Hard-link first makes destination creation exclusive, so no file is overwritten.
             os.link(source, destination)
         except OSError as error:
             if error.errno not in _HARD_LINK_UNSUPPORTED_ERRORS:
                 raise
-            self._copy_without_overwrite(source, destination)
+            self._copy_without_overwrite(source, destination, destination_created)
             return
+        try:
+            if destination_created is not None:
+                destination_created()
+        except Exception:
+            destination.unlink()
+            raise
         self._remove_source_or_rollback(source, destination)
 
     @staticmethod
-    def _copy_without_overwrite(source: Path, destination: Path) -> None:
+    def _copy_without_overwrite(
+        source: Path,
+        destination: Path,
+        destination_created: Callable[[], None] | None = None,
+    ) -> None:
         created_destination = False
         completed = False
         try:
@@ -518,6 +741,8 @@ class Library:
                 shutil.copystat(source, destination, follow_symlinks=False)
             except OSError:
                 pass
+            if destination_created is not None:
+                destination_created()
             completed = True
         except Exception:
             if created_destination and not completed:
