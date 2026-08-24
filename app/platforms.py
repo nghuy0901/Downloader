@@ -48,7 +48,7 @@ def classify_url(url: str) -> PlatformHint:
     if host in {"tiktok.com", "www.tiktok.com"} and len(path) == 2 and path[0] == "t" and _code(path[1]):
         return _hint("tiktok", host, f"/t/{path[1]}")
     if host in {"instagram.com", "www.instagram.com"} and len(path) == 2:
-        if path[0] in {"reel", "reels"} and _code(path[1]):
+        if path[0] in {"p", "reel", "reels"} and _code(path[1]):
             return _hint("instagram", host, f"/{path[0]}/{path[1]}", path[1])
     if host in {"youtube.com", "www.youtube.com", "m.youtube.com"}:
         if path == ["watch"]:

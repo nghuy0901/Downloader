@@ -20,7 +20,11 @@ class MetadataExtractionError(RuntimeError):
         self.cause = cause
 
 
-class PlaylistNotSupportedError(MetadataExtractionError):
+class SingleVideoNotSupportedError(MetadataExtractionError):
+    """The public link does not resolve to exactly one downloadable video."""
+
+
+class PlaylistNotSupportedError(SingleVideoNotSupportedError):
     """The result represents a playlist instead of one video."""
 
 
@@ -86,8 +90,7 @@ def extract_metadata(url: str) -> MediaMetadata:
             info = client.extract_info(url, download=False)
             if not isinstance(info, dict):
                 raise MetadataExtractionError("The link did not resolve to a video")
-            if info.get("_type") == "playlist" or info.get("entries") is not None:
-                raise PlaylistNotSupportedError("Playlists are not supported")
+            _validate_single_video_info(info)
             cookies = tuple(copy(cookie) for cookie in client.cookiejar)
             _remove_serialized_cookies(info)
         metadata = metadata_from_info(url, info)
@@ -97,6 +100,23 @@ def extract_metadata(url: str) -> MediaMetadata:
         raise
     except Exception as error:
         raise MetadataExtractionError("Unable to read video metadata", cause=error) from error
+
+
+def _validate_single_video_info(info: dict[str, Any]) -> None:
+    if info.get("_type") in {"playlist", "multi_video"} or info.get("entries") is not None:
+        raise PlaylistNotSupportedError("Only a single video is supported")
+    if (
+        str(info.get("ext") or "").lower() in {"jpg", "jpeg", "png", "webp"}
+        or info.get("vcodec") == "none"
+        or (
+            info.get("formats") is not None
+            and not any(
+                isinstance(item, dict) and item.get("vcodec") not in (None, "none")
+                for item in info["formats"]
+            )
+        )
+    ):
+        raise SingleVideoNotSupportedError("Only a single video is supported")
 
 
 def _remove_serialized_cookies(value: object) -> None:

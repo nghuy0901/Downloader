@@ -13,6 +13,7 @@ import app.downloader as downloader_module
 from app.downloader import (
     MediaDownloadError,
     MediaMetadata,
+    MetadataExtractionError,
     PlaylistNotSupportedError,
     download_media,
     extract_metadata,
@@ -371,6 +372,41 @@ def test_extract_metadata_rejects_playlist_results(monkeypatch: pytest.MonkeyPat
         extract_metadata("https://www.youtube.com/watch?v=abc")
 
     assert closed is True
+
+
+@pytest.mark.parametrize(
+    ("info", "error_type", "error_name"),
+    [
+        ({"_type": "multi_video", "entries": []}, PlaylistNotSupportedError, "PlaylistNotSupportedError"),
+        ({"ext": "jpg"}, MetadataExtractionError, "SingleVideoNotSupportedError"),
+        ({"vcodec": "none"}, MetadataExtractionError, "SingleVideoNotSupportedError"),
+        ({"formats": [{"vcodec": "none", "acodec": "mp4a"}]}, MetadataExtractionError, "SingleVideoNotSupportedError"),
+    ],
+)
+def test_extract_metadata_rejects_results_that_are_not_one_video(
+    info: dict[str, object], error_type: type[MetadataExtractionError], error_name: str
+) -> None:
+    class Client:
+        def __init__(self, _: dict[str, object]) -> None:
+            self.cookiejar: list[object] = []
+
+        def __enter__(self) -> "Client":
+            return self
+
+        def __exit__(self, *_: object) -> None:
+            return None
+
+        def extract_info(self, _: str, *, download: bool) -> dict[str, object]:
+            assert download is False
+            return {"extractor": "instagram", "id": "post", **info}
+
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.setattr("app.downloader.yt_dlp.YoutubeDL", Client)
+
+        with pytest.raises(error_type, match="single video") as caught:
+            extract_metadata("https://www.instagram.com/p/post")
+
+    assert type(caught.value).__name__ == error_name
 
 
 def test_format_selector_prefers_compatible_video_and_audio_with_orientation_caps() -> None:
