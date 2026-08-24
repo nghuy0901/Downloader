@@ -282,6 +282,172 @@ def test_recovery_discards_owned_marker_after_crash_before_identity_journal_writ
     assert not journal.exists()
 
 
+@pytest.mark.parametrize("marker_kind", ["reservation", "prepared"])
+@pytest.mark.parametrize("marker_content", [b"", b"partial"], ids=["empty", "partial"])
+def test_startup_recovers_incomplete_uncommitted_move_markers(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    marker_kind: str,
+    marker_content: bytes,
+) -> None:
+    settings = settings_for(tmp_path / "library")
+    first_app = create_app(settings)
+    with TestClient(first_app):
+        library = first_app.state.library
+        stored = first_app.state.repository.insert(
+            record("incomplete-marker", "bank", "Bank/source.mp4")
+        )
+        source = library.bank_dir / "source.mp4"
+        source.write_bytes(b"source")
+        journal = library.new_move_journal(stored.id)  # type: ignore[arg-type]
+
+        def leave_incomplete_marker(path: Path, *_: object) -> tuple[int, int]:
+            path.write_bytes(marker_content)
+            raise SimulatedCrash
+
+        def leave_incomplete_copy(
+            _: Path, path: Path, *__: object
+        ) -> tuple[int, int]:
+            path.write_bytes(marker_content)
+            raise SimulatedCrash
+
+        if marker_kind == "reservation":
+            monkeypatch.setattr(library, "_create_move_reservation", leave_incomplete_marker)
+        else:
+            monkeypatch.setattr(
+                "app.library.os.link",
+                lambda *_: (_ for _ in ()).throw(OSError(errno.EPERM, "unsupported")),
+            )
+            monkeypatch.setattr(library, "_copy_move_reservation", leave_incomplete_copy)
+
+        with pytest.raises(SimulatedCrash):
+            library.move_between(
+                Path("Bank/source.mp4"),
+                "used",
+                "youtube",
+                "source",
+                journal=journal,
+                record_id=stored.id,
+            )
+
+        data = json.loads(journal.read_text(encoding="utf-8"))
+        marker = library.resolve_relative_path(Path(data[f"{marker_kind}_path"]))
+        assert data[f"{marker_kind}_identity"] is None
+        assert marker.read_bytes() == marker_content
+        assert source.read_bytes() == b"source"
+        assert not (library.used_dir / "source.mp4").exists()
+
+    monkeypatch.undo()
+    second_app = create_app(settings)
+    with TestClient(second_app):
+        recovered = second_app.state.repository.get_by_id(stored.id)
+        assert recovered is not None and recovered.status == "bank"
+        assert recovered.file_path == "Bank/source.mp4"
+        assert (second_app.state.library.bank_dir / "source.mp4").read_bytes() == b"source"
+        assert list(second_app.state.library.temp_dir.glob("move-*.json")) == []
+        assert list(second_app.state.library.temp_dir.glob("move-*-*.reserve")) == []
+        assert list(second_app.state.library.temp_dir.glob("move-*-*.prepared")) == []
+
+    with TestClient(create_app(settings)):
+        pass
+
+
+def test_recovery_preserves_move_marker_with_committed_identity_mismatch(
+    tmp_path: Path,
+) -> None:
+    library = Library(tmp_path / "library")
+    library.ensure_structure()
+    source = library.bank_dir / "source.mp4"
+    source.write_bytes(b"source")
+    journal = library.temp_dir / "move-1.json"
+    write_journal(
+        journal,
+        source_identity=list(library._path_identity(source)),
+        reservation_identity=[-1, -1],
+    )
+    data = json.loads(journal.read_text(encoding="utf-8"))
+    marker = library.resolve_relative_path(Path(data["reservation_path"]))
+    marker.write_bytes(b"unrelated")
+
+    with pytest.raises(LibraryInitializationError, match="identity"):
+        _recover_as(library, 1, "bank", "Bank/source.mp4")
+
+    assert marker.read_bytes() == b"unrelated"
+    assert journal.exists()
+
+
+def test_normal_cleanup_does_not_remove_incomplete_move_marker(tmp_path: Path) -> None:
+    library = Library(tmp_path / "library")
+    library.ensure_structure()
+    journal = library.temp_dir / "move-1.json"
+    write_journal(
+        journal,
+        reservation_identity=None,
+        prepared_identity=None,
+    )
+    data = json.loads(journal.read_text(encoding="utf-8"))
+    marker = library.resolve_relative_path(Path(data["reservation_path"]))
+    marker.write_bytes(b"partial")
+
+    with pytest.raises(OSError, match="token"):
+        library.finish_move(journal)
+
+    assert marker.read_bytes() == b"partial"
+    assert journal.exists()
+
+
+def test_recovery_preserves_non_regular_incomplete_move_marker(tmp_path: Path) -> None:
+    library = Library(tmp_path / "library")
+    library.ensure_structure()
+    source = library.bank_dir / "source.mp4"
+    source.write_bytes(b"source")
+    journal = library.temp_dir / "move-1.json"
+    write_journal(
+        journal,
+        source_identity=list(library._path_identity(source)),
+        reservation_identity=None,
+        prepared_identity=None,
+    )
+    data = json.loads(journal.read_text(encoding="utf-8"))
+    marker = library.resolve_relative_path(Path(data["reservation_path"]))
+    marker.mkdir()
+
+    with pytest.raises(LibraryInitializationError, match="regular file"):
+        _recover_as(library, 1, "bank", "Bank/source.mp4")
+
+    assert marker.is_dir()
+    assert journal.exists()
+
+
+def test_recovery_preserves_incomplete_marker_when_destination_is_ambiguous(
+    tmp_path: Path,
+) -> None:
+    library = Library(tmp_path / "library")
+    library.ensure_structure()
+    source = library.bank_dir / "source.mp4"
+    destination = library.used_dir / "source.mp4"
+    source.write_bytes(b"source")
+    destination.write_bytes(b"unrelated")
+    journal = library.temp_dir / "move-1.json"
+    write_journal(
+        journal,
+        source_identity=list(library._path_identity(source)),
+        reservation_identity=None,
+        prepared_identity=None,
+    )
+    data = json.loads(journal.read_text(encoding="utf-8"))
+    marker = library.resolve_relative_path(Path(data["reservation_path"]))
+    marker.write_bytes(b"partial")
+
+    with pytest.raises(LibraryInitializationError, match="token"):
+        _recover_as(library, 1, "bank", "Bank/source.mp4")
+
+    assert source.read_bytes() == b"source"
+    assert destination.read_bytes() == b"unrelated"
+    assert marker.read_bytes() == b"partial"
+    assert journal.exists()
+
+
 @pytest.mark.parametrize("collision", [b"", b"unrelated"], ids=["empty", "nonempty"])
 @pytest.mark.parametrize("force_copy", [False, True], ids=["hardlink", "copy"])
 def test_collision_survives_journal_cleanup_failure(

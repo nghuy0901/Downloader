@@ -387,7 +387,8 @@ class Library:
                             raise ValueError(
                                 f"move path is tracked by another video: {min(other_owners)}"
                             )
-                if source.exists() and self._path_identity(source) != source_identity:
+                source_exists = source.exists()
+                if source_exists and self._path_identity(source) != source_identity:
                     raise ValueError("source identity does not match move journal")
                 destination_identity = (
                     self._path_identity(destination) if destination.exists() else None
@@ -400,10 +401,10 @@ class Library:
                 if status == destination_status:
                     if (
                         destination_identity != source_identity
-                        or source.exists()
+                        or source_exists
                     ):
                         raise ValueError("committed move files do not match move journal")
-                elif source.exists():
+                elif source_exists:
                     if destination_identity in owned_reservation_identities:
                         destination.unlink()
                     elif destination.exists() and not (
@@ -417,8 +418,28 @@ class Library:
                     os.replace(destination, source)
                 else:
                     raise ValueError("move files do not match move journal")
-                self._remove_move_marker(prepared, token, prepared_identity)
-                self._remove_move_marker(reservation, token, reservation_identity)
+                allow_incomplete_markers = (
+                    status == source_status
+                    and source_exists
+                    and destination_identity is None
+                    and destination_state == "pending"
+                )
+                self._remove_move_marker(
+                    prepared,
+                    token,
+                    prepared_identity,
+                    allow_incomplete=(
+                        allow_incomplete_markers and prepared_identity is None
+                    ),
+                )
+                self._remove_move_marker(
+                    reservation,
+                    token,
+                    reservation_identity,
+                    allow_incomplete=(
+                        allow_incomplete_markers and reservation_identity is None
+                    ),
+                )
                 journal.unlink(missing_ok=True)
             except Exception as error:
                 raise LibraryInitializationError(
@@ -888,17 +909,20 @@ class Library:
         marker: Path,
         token: str,
         expected_identity: tuple[int, int] | None,
+        *,
+        allow_incomplete: bool = False,
     ) -> None:
         try:
-            marker_identity = self._path_identity(marker)
+            marker_stat = marker.stat(follow_symlinks=False)
         except FileNotFoundError:
             return
-        if self._is_link(marker):
-            raise OSError("Move marker cannot be a symlink or junction")
+        if self._is_link(marker) or not stat.S_ISREG(marker_stat.st_mode):
+            raise OSError("Move marker must be a regular file")
+        marker_identity = marker_stat.st_dev, marker_stat.st_ino
         if expected_identity is not None:
             if marker_identity != expected_identity:
                 raise OSError("Move marker identity does not match its journal")
-        elif marker.read_bytes() != token.encode("ascii"):
+        elif not allow_incomplete and marker.read_bytes() != token.encode("ascii"):
             raise OSError("Move marker token does not match its journal")
         marker.unlink()
 
