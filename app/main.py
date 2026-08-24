@@ -37,7 +37,7 @@ def create_app(
                     raise LibraryInitializationError(
                         f"Tracked path for video {record.id} is invalid: {error}"
                     ) from error
-                if tracked == path:
+                if library.managed_paths_match(tracked, path):
                     owners.add(record.id)
             return owners
 

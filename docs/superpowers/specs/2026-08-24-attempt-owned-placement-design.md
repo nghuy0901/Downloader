@@ -2,19 +2,19 @@
 
 ## Bối cảnh
 
-Pipeline hiện dùng đường dẫn `pending` và `final` để khôi phục sau crash. Nhiều
+Pipeline cũ dùng đường dẫn `pending` và `final` để khôi phục sau crash. Nhiều
 trạng thái trung gian khiến startup phải suy đoán file nào thuộc lần tải và có
 thể xóa nhầm file không do ứng dụng tạo ra.
 
-Thiết kế mới dùng một namespace riêng cho từng lần tải. Mục tiêu là giảm số
-trạng thái cần khôi phục và giữ invariant: recovery chỉ được thay đổi file mà
-nó xác định thuộc đúng lần tải trong journal.
+Thiết kế mới dùng namespace và bằng chứng filesystem riêng cho từng lần tải.
+Invariant chính: recovery chỉ được thay đổi file khi identity hiện tại chứng
+minh file thuộc đúng attempt trong journal và không record nào khác sở hữu nó.
 
 ## Phạm vi và giả định
 
-- Ứng dụng chỉ chạy trên máy hiện tại, một người dùng, qua localhost.
-- Không hỗ trợ tiến trình khác đồng thời ghi file vào `Bank/` trong lúc tải hoặc
-  startup recovery.
+- Ứng dụng chạy trên máy hiện tại, một người dùng, qua localhost.
+- Tiến trình khác có thể tạo hoặc thay thế một đường dẫn trong `Bank/`; khi
+  không chứng minh được ownership, placement và recovery phải fail closed.
 - Mỗi download tạo một token ngẫu nhiên bằng UUID.
 - Filename vẫn dễ đọc và bắt đầu bằng `<platform>_<video-id>_<title>`.
 
@@ -26,30 +26,35 @@ File hoàn tất có dạng:
 <platform>_<video-id>_<title>__lvdl_<uuid>.mp4
 ```
 
-Hậu tố `__lvdl_<uuid>` tạo namespace riêng cho attempt. Journal chỉ lưu:
+Journal lưu:
 
 - `record_id`
 - `source_path` trong job temp
 - `final_path` trong `Bank/`
 - `placement_token`
+- `source_identity` là cặp `(st_dev, st_ino)` của source
+- `reservation_identity` là cặp `(st_dev, st_ino)` của file giữ chỗ
 
-Không còn `pending_path` hoặc vòng lặp tên collision xác định. Token mới phải
-hợp lệ, khớp chính xác filename và đường dẫn chưa tồn tại trước khi journal
-được ghi.
+Không còn `pending_path` hoặc vòng lặp tên collision xác định. Token phải hợp
+lệ và khớp chính xác filename. Final được giữ chỗ nguyên tử bằng exclusive
+create, thay vì kiểm tra `exists()` rồi mới move.
 
 ## Luồng placement
 
 1. Tạo UUID và filename an toàn có hậu tố ownership.
 2. Xác nhận source nằm trong `.downloader/tmp/` và final nằm trực tiếp trong
    `Bank/`.
-3. Ghi journal nguyên tử và `fsync` trước khi move.
-4. Move source thẳng tới final bằng thao tác không overwrite.
-5. Commit record sang `bank` với đúng `file_path`.
-6. Xóa journal và job temp.
+3. Tạo file giữ chỗ final bằng `open("xb")`, `fsync`, rồi lưu identity của
+   source và reservation.
+4. Ghi journal nguyên tử và `fsync`.
+5. Đọc lại identity của final; chỉ khi vẫn đúng reservation mới dùng
+   `os.replace(source, final)`.
+6. Commit record sang `bank` với đúng `file_path`.
+7. Xóa journal và job temp.
 
-Nếu token path hiếm khi đã tồn tại trước bước 3, tạo token khác. Nếu move vẫn
-gặp collision hoặc lỗi, không được xóa path đích; job thất bại hoặc retry bằng
-attempt mới.
+Nếu token path đã tồn tại khi exclusive create, tạo token khác. Nếu final bị
+thay sau khi ghi journal, placement dừng mà không xóa file thay thế; journal
+được giữ để startup kiểm tra identity và fail closed.
 
 ## Startup recovery
 
@@ -58,39 +63,56 @@ Journal chỉ hợp lệ khi:
 - token đúng định dạng UUID;
 - token trong journal khớp hậu tố của `final_path`;
 - source/final đều nằm trong các thư mục được quản lý;
-- final nằm trực tiếp trong `Bank/`.
+- final nằm trực tiếp trong `Bank/`;
+- source/reservation identity có đúng schema hai số nguyên.
 
 Quy tắc:
 
-- Record `bank` và `record.file_path == final_path`: giữ final, xóa journal.
-- Record chưa commit và final tồn tại với token hợp lệ của journal: đưa file về
-  source nếu có thể; nếu source đã tồn tại thì xóa bản final của attempt.
+- Trước mọi mutation, quét toàn bộ DB ownership. So sánh path đã resolve bằng
+  equality trước, rồi dùng `samefile()` khi cả hai path tồn tại. Lỗi identity
+  comparison làm startup fail closed.
+- Record `bank` và tracked path trỏ tới cùng file với final: giữ final, xóa
+  journal.
+- Record khác đang theo dõi cùng file, kể cả qua case alias trên Windows bind
+  mount hoặc hard-link alias: không sửa final và giữ journal.
+- Record chưa commit chỉ được sửa final khi identity hiện tại khớp
+  `source_identity` hoặc `reservation_identity` trong journal.
+- Nếu source tồn tại, xóa final đã chứng minh thuộc attempt. Nếu source không
+  tồn tại, đưa final đã chứng minh về source.
 - Chỉ source tồn tại: giữ source để cleanup job temp bình thường.
 - Recovery phải idempotent; chạy lại sau khi bị gián đoạn không làm mất file
   đang được database theo dõi.
 - Không bao giờ sửa/xóa filename thông thường không có token hợp lệ.
+- Không casefold toàn cục; hai file khác nhau chỉ khác chữ hoa/thường trên
+  filesystem Linux native vẫn là hai file riêng.
 
-Journal cũ có `pending_path` được xử lý bảo thủ: không xóa `final_path` mơ hồ;
-chỉ dọn đường dẫn khi có bằng chứng nó là hard-link của pending hoặc đang được
-database theo dõi. Đây chỉ là tương thích chuyển tiếp trước khi ứng dụng phát
-hành.
+Journal cũ hoặc journal thiếu identity bị từ chối và giữ nguyên file để tránh
+suy đoán ownership.
 
 ## Xử lý lỗi
 
-- Lỗi ghi journal: source vẫn ở temp, không có file Bank cần rollback.
-- Lỗi move/copy: không overwrite; giữ journal để startup xử lý phần thuộc
-  attempt.
+- Lỗi ghi journal: source vẫn ở temp; chỉ xóa reservation nếu identity vẫn
+  khớp, nếu không thì fail closed.
+- Lỗi verify/replace: không xóa final mơ hồ; giữ journal để startup xác minh.
 - Lỗi commit database: rollback final về job temp; nếu rollback lỗi, journal
   còn lại để startup xử lý.
-- Lỗi cleanup: ghi log và để startup thử lại, không nuốt mất ownership state.
+- Lỗi cleanup: giữ ownership state để startup thử lại.
 
 ## Kiểm thử bắt buộc
 
 - File tên thông thường không liên quan vẫn nguyên vẹn khi crash ở collision.
+- Racer thay final sau journal: file racer và journal đều được giữ, recovery
+  fail closed.
+- Crash sau reservation nhưng trước replace: chỉ reservation bị xóa, source
+  còn nguyên.
+- Crash sau replace nhưng trước DB commit: final đúng identity được rollback.
 - Attempt lỗi rồi retry thành công: chỉ file được database theo dõi còn lại.
 - Journal đã commit: giữ file Bank và dọn journal.
 - Recovery bị ngắt giữa chừng rồi chạy lại vẫn cho cùng kết quả.
-- Hard-link và copy fallback tuân theo cùng invariant ownership.
+- Global DB ownership nhận ra case alias/samefile; Linux native vẫn phân biệt
+  file khác nhau chỉ khác hoa/thường.
+- Hard-link và copy fallback của move `Bank` sang `Used` vẫn không overwrite;
+  placement không dùng copy fallback.
 - Path traversal, symlink/junction và token giả bị từ chối.
 - Full suite, FFmpeg integration và Docker smoke tiếp tục pass.
 

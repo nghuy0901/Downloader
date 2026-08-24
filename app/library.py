@@ -162,15 +162,41 @@ class Library:
         destination_dir = self._managed_directory(self.bank_dir, require_real=True)
         if not filename or Path(filename).name != filename:
             raise LibraryPathError("Completed destination filename must be one plain filename")
-        token = uuid4().hex
-        candidate = destination_dir / self._attempt_filename(filename, token)
-        while candidate.exists():
+        source_identity = self._path_identity(source)
+        while True:
             token = uuid4().hex
             candidate = destination_dir / self._attempt_filename(filename, token)
+            try:
+                with candidate.open("xb") as reservation:
+                    reservation.flush()
+                    os.fsync(reservation.fileno())
+                    stat = os.fstat(reservation.fileno())
+                    reservation_identity = (stat.st_dev, stat.st_ino)
+                break
+            except FileExistsError:
+                continue
         journal = source.parent / "placement.json" if record_id is not None else None
         if journal is not None:
-            self._write_placement_journal(journal, record_id, source, candidate, token)
-        self._move_without_overwrite(source, candidate)
+            try:
+                self._write_placement_journal(
+                    journal,
+                    record_id,
+                    source,
+                    candidate,
+                    token,
+                    source_identity,
+                    reservation_identity,
+                )
+            except Exception as journal_error:
+                try:
+                    if self._path_identity(candidate) == reservation_identity:
+                        candidate.unlink()
+                except Exception as cleanup_error:
+                    raise LibraryMoveRollbackError(
+                        f"Placement journal failed ({journal_error}); reservation cleanup failed ({cleanup_error})"
+                    ) from journal_error
+                raise
+        self._replace_reserved_source(source, candidate, reservation_identity)
         return candidate.relative_to(self.root)
 
     @staticmethod
@@ -188,7 +214,13 @@ class Library:
         bank_dir = self._managed_directory(self.bank_dir, require_real=True)
         for journal in temp_dir.glob("*/placement.json"):
             try:
-                record_id, source, final = self._read_attempt_placement(
+                (
+                    record_id,
+                    source,
+                    final,
+                    source_identity,
+                    reservation_identity,
+                ) = self._read_attempt_placement(
                     journal, temp_dir, bank_dir
                 )
             except Exception as error:
@@ -201,20 +233,33 @@ class Library:
                 raise LibraryInitializationError(
                     f"Tracked placement for video {record_id} is outside Bank"
                 )
+            tracked_matches = (
+                tracked is not None and self.managed_paths_match(tracked, final)
+            )
             owners = tracked_owners_for(final)
             other_owners = owners - {record_id}
             if other_owners:
                 raise LibraryInitializationError(
                     f"Attempt final is tracked by another video: {min(other_owners)}"
                 )
-            if owners and not (status == "bank" and tracked == final):
+            if owners and not (status == "bank" and tracked_matches):
                 raise LibraryInitializationError(
                     f"Attempt final is still tracked by video {record_id}"
                 )
-            if status == "bank" and tracked == final:
+            if status == "bank" and tracked_matches:
                 journal.unlink(missing_ok=True)
                 continue
             if final.exists():
+                try:
+                    final_identity = self._path_identity(final)
+                except OSError as error:
+                    raise LibraryInitializationError(
+                        f"Attempt final identity could not be read: {error}"
+                    ) from error
+                if final_identity not in {source_identity, reservation_identity}:
+                    raise LibraryInitializationError(
+                        "Attempt final identity does not match its journal"
+                    )
                 if source.exists():
                     final.unlink()
                 else:
@@ -245,6 +290,8 @@ class Library:
         source: Path,
         final: Path,
         token: str,
+        source_identity: tuple[int, int],
+        reservation_identity: tuple[int, int],
     ) -> None:
         temporary: Path | None = None
         try:
@@ -258,6 +305,8 @@ class Library:
                         "source_path": str(source.relative_to(self.root)),
                         "final_path": str(final.relative_to(self.root)),
                         "placement_token": token,
+                        "source_identity": list(source_identity),
+                        "reservation_identity": list(reservation_identity),
                     },
                     file,
                 )
@@ -274,9 +323,16 @@ class Library:
 
     def _read_attempt_placement(
         self, journal: Path, temp_dir: Path, bank_dir: Path
-    ) -> tuple[int, Path, Path]:
+    ) -> tuple[int, Path, Path, tuple[int, int], tuple[int, int]]:
         data = json.loads(journal.read_text(encoding="utf-8"))
-        if set(data) != {"record_id", "source_path", "final_path", "placement_token"}:
+        if set(data) != {
+            "record_id",
+            "source_path",
+            "final_path",
+            "placement_token",
+            "source_identity",
+            "reservation_identity",
+        }:
             raise ValueError("placement journal schema is not supported")
         token = str(data["placement_token"])
         source_relative = Path(data["source_path"])
@@ -291,7 +347,44 @@ class Library:
         match = _PLACEMENT_SUFFIX.search(final.name)
         if final.parent != bank_dir or match is None or match.group(1) != token:
             raise ValueError("placement token does not own final path")
-        return int(data["record_id"]), source, final
+        source_identity = self._read_identity(data["source_identity"])
+        reservation_identity = self._read_identity(data["reservation_identity"])
+        return int(data["record_id"]), source, final, source_identity, reservation_identity
+
+    @staticmethod
+    def _read_identity(value: object) -> tuple[int, int]:
+        if (
+            not isinstance(value, list)
+            or len(value) != 2
+            or any(not isinstance(item, int) or isinstance(item, bool) for item in value)
+        ):
+            raise ValueError("placement identity is invalid")
+        return value[0], value[1]
+
+    @staticmethod
+    def _path_identity(path: Path) -> tuple[int, int]:
+        stat = path.stat(follow_symlinks=False)
+        return stat.st_dev, stat.st_ino
+
+    def _replace_reserved_source(
+        self, source: Path, final: Path, reservation_identity: tuple[int, int]
+    ) -> None:
+        if self._path_identity(final) != reservation_identity:
+            raise LibraryMoveRollbackError("Reserved placement path changed before replace")
+        os.replace(source, final)
+
+    @staticmethod
+    def managed_paths_match(first: Path, second: Path) -> bool:
+        if first == second:
+            return True
+        if not first.exists() or not second.exists():
+            return False
+        try:
+            return first.samefile(second)
+        except OSError as error:
+            raise LibraryInitializationError(
+                f"Managed file identity comparison failed: {error}"
+            ) from error
 
     def _attempt_filename(self, filename: str, token: str) -> str:
         suffix = f"__lvdl_{token}.mp4"

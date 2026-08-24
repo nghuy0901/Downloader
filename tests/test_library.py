@@ -8,7 +8,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.library import Library, LibraryMoveRollbackError, LibraryPathError, ManagedFileMissingError
+from app.library import (
+    Library,
+    LibraryInitializationError,
+    LibraryMoveRollbackError,
+    LibraryPathError,
+    ManagedFileMissingError,
+)
 
 
 def test_ensure_structure_creates_the_managed_library_directories(tmp_path: Path) -> None:
@@ -336,11 +342,156 @@ def test_place_completed_uses_unique_attempt_owned_filenames_and_journal(tmp_pat
     second_journal = json.loads((second_job / "placement.json").read_text(encoding="utf-8"))
     assert set(first_journal) == {
         "record_id", "source_path", "final_path", "placement_token",
+        "source_identity", "reservation_identity",
     }
     assert first_journal["placement_token"] == first_match.group(1)
     assert second_journal["placement_token"] == second_match.group(1)
     assert first_journal["final_path"] == str(first_path)
     assert second_journal["final_path"] == str(second_path)
+
+
+def test_racing_destination_after_journal_is_never_treated_as_attempt_owned(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library = Library(tmp_path / "library")
+    library.ensure_structure()
+    job_dir = library.temp_dir / "racing-destination"
+    job_dir.mkdir()
+    source = job_dir / "normalized.mp4"
+    source.write_bytes(b"attempt")
+    original_write = library._write_placement_journal
+
+    def replace_destination_after_journal(*args: object, **kwargs: object) -> None:
+        original_write(*args, **kwargs)
+        final = args[3]
+        assert isinstance(final, Path)
+        final.unlink(missing_ok=True)
+        final.write_bytes(b"unrelated racer")
+
+    monkeypatch.setattr(library, "_write_placement_journal", replace_destination_after_journal)
+    with pytest.raises((FileExistsError, LibraryMoveRollbackError)):
+        library.place_completed(
+            source, "youtube_abc_Title.mp4", "youtube", "abc", record_id=1
+        )
+    journal = json.loads((job_dir / "placement.json").read_text(encoding="utf-8"))
+    final = library.resolve_relative_path(Path(journal["final_path"]))
+    monkeypatch.setattr(library, "_write_placement_journal", original_write)
+
+    with pytest.raises(LibraryInitializationError, match="identity"):
+        library.recover_attempt_placements(
+            lambda _: ("processing", None), lambda _: set()
+        )
+
+    assert final.read_bytes() == b"unrelated racer"
+    assert (job_dir / "placement.json").is_file()
+
+
+def test_crash_after_reservation_before_replace_rolls_back_only_reservation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library = Library(tmp_path / "library")
+    library.ensure_structure()
+    job_dir = library.temp_dir / "reserved-attempt"
+    job_dir.mkdir()
+    source = job_dir / "normalized.mp4"
+    source.write_bytes(b"attempt")
+
+    def crash_before_replace(*_: object) -> None:
+        raise OSError("simulated crash before replace")
+
+    monkeypatch.setattr(library, "_replace_reserved_source", crash_before_replace, raising=False)
+    with pytest.raises(OSError, match="before replace"):
+        library.place_completed(
+            source, "youtube_abc_Title.mp4", "youtube", "abc", record_id=1
+        )
+    journal = json.loads((job_dir / "placement.json").read_text(encoding="utf-8"))
+    final = library.resolve_relative_path(Path(journal["final_path"]))
+    assert source.read_bytes() == b"attempt"
+    assert final.read_bytes() == b""
+
+    monkeypatch.undo()
+    library.recover_attempt_placements(
+        lambda _: ("processing", None), lambda _: set()
+    )
+    assert source.read_bytes() == b"attempt"
+    assert not final.exists()
+    assert not (job_dir / "placement.json").exists()
+
+
+def test_source_identity_failure_does_not_leave_an_unjournaled_reservation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library = Library(tmp_path / "library")
+    library.ensure_structure()
+    job_dir = library.temp_dir / "identity-failure"
+    job_dir.mkdir()
+    source = job_dir / "normalized.mp4"
+    source.write_bytes(b"attempt")
+    original_identity = library._path_identity
+
+    def fail_source_identity(path: Path) -> tuple[int, int]:
+        if path == source:
+            raise OSError("source identity unavailable")
+        return original_identity(path)
+
+    monkeypatch.setattr(library, "_path_identity", fail_source_identity)
+
+    with pytest.raises(OSError, match="source identity unavailable"):
+        library.place_completed(
+            source, "youtube_abc_Title.mp4", "youtube", "abc", record_id=1
+        )
+
+    assert list(library.bank_dir.iterdir()) == []
+    assert not (job_dir / "placement.json").exists()
+
+
+def test_managed_path_match_uses_samefile_for_existing_aliases(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library = Library(tmp_path / "library")
+    library.ensure_structure()
+    first = library.bank_dir / "first.mp4"
+    second = library.bank_dir / "second.mp4"
+    first.write_bytes(b"first")
+    second.write_bytes(b"second")
+    monkeypatch.setattr(Path, "samefile", lambda *_: True)
+
+    assert library.managed_paths_match(first, second) is True
+
+
+def test_managed_path_match_fails_closed_when_samefile_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library = Library(tmp_path / "library")
+    library.ensure_structure()
+    first = library.bank_dir / "first.mp4"
+    second = library.bank_dir / "second.mp4"
+    first.write_bytes(b"first")
+    second.write_bytes(b"second")
+
+    def fail_samefile(*_: object) -> bool:
+        raise OSError("identity unavailable")
+
+    monkeypatch.setattr(Path, "samefile", fail_samefile)
+
+    with pytest.raises(LibraryInitializationError, match="identity comparison failed"):
+        library.managed_paths_match(first, second)
+
+
+def test_managed_path_match_keeps_native_case_sensitive_files_distinct(tmp_path: Path) -> None:
+    library = Library(tmp_path / "library")
+    library.ensure_structure()
+    upper = library.bank_dir / "Case.mp4"
+    lower = library.bank_dir / "case.mp4"
+    upper.write_bytes(b"upper")
+    lower.write_bytes(b"lower")
+    try:
+        if upper.samefile(lower):
+            pytest.skip("filesystem is case-insensitive")
+    except OSError as error:
+        pytest.skip(f"samefile is unavailable: {error}")
+
+    assert library.managed_paths_match(upper, lower) is False
 
 
 def test_attempt_token_collision_is_skipped_before_journaling_or_recovery(
@@ -360,10 +511,10 @@ def test_attempt_token_collision_is_skipped_before_journaling_or_recovery(
     tokens = iter((collision_token, selected_token))
     monkeypatch.setattr("app.library.uuid4", lambda: SimpleNamespace(hex=next(tokens)))
 
-    def crash_before_move(_: Path, __: Path) -> None:
+    def crash_before_move(*_: object) -> None:
         raise OSError("simulated crash before move")
 
-    monkeypatch.setattr(library, "_move_without_overwrite", crash_before_move)
+    monkeypatch.setattr(library, "_replace_reserved_source", crash_before_move)
     with pytest.raises(OSError, match="before move"):
         library.place_completed(source, filename, "youtube", "abc", record_id=1)
 
@@ -376,35 +527,6 @@ def test_attempt_token_collision_is_skipped_before_journaling_or_recovery(
     )
     assert unrelated.read_bytes() == b"unrelated"
     assert list(library.bank_dir.iterdir()) == [unrelated]
-
-
-def test_place_completed_and_recovery_use_copy_fallback_with_same_ownership(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    library = Library(tmp_path / "library")
-    library.ensure_structure()
-    job_dir = library.temp_dir / "copy-attempt"
-    job_dir.mkdir()
-    source = job_dir / "normalized.mp4"
-    source.write_bytes(b"copied video")
-
-    def unsupported_hardlink(*_: object) -> None:
-        raise OSError(errno.EPERM, "hard links unavailable")
-
-    monkeypatch.setattr("app.library.os.link", unsupported_hardlink)
-    relative = library.place_completed(
-        source, "youtube_abc_Title.mp4", "youtube", "abc", record_id=1
-    )
-    final = library.resolve_relative_path(relative)
-    assert final.read_bytes() == b"copied video"
-    assert "__lvdl_" in final.name
-
-    library.recover_attempt_placements(
-        lambda _: ("processing", None), lambda _: set()
-    )
-    assert not final.exists()
-    assert source.read_bytes() == b"copied video"
-    assert not (job_dir / "placement.json").exists()
 
 
 def test_place_completed_rejects_sources_outside_temp_and_symlinks(tmp_path: Path) -> None:

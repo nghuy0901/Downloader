@@ -1,5 +1,5 @@
-import errno
 import json
+import os
 from pathlib import Path
 import sqlite3
 
@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 
 from app.config import Settings
 from app.database import VideoRecord
-from app.library import Library, LibraryInitializationError, LibraryMoveRollbackError
+from app.library import Library, LibraryInitializationError
 from app.main import create_app
 
 
@@ -221,10 +221,10 @@ def test_startup_never_touches_an_unrelated_deterministic_collision(
         source = job_dir / "normalized.mp4"
         source.write_bytes(b"attempt")
 
-        def crash_before_move(_: Path, __: Path) -> None:
+        def crash_before_move(*_: object) -> None:
             raise OSError("simulated crash before move")
 
-        monkeypatch.setattr(library, "_move_without_overwrite", crash_before_move)
+        monkeypatch.setattr(library, "_replace_reserved_source", crash_before_move)
         with pytest.raises(OSError, match="before move"):
             library.place_completed(
                 source,
@@ -270,6 +270,8 @@ def test_startup_rejects_invalid_attempt_ownership_without_mutating_final(
                 "source_path": str(source.relative_to(library.root)),
                 "final_path": str(final_relative),
                 "placement_token": token,
+                "source_identity": list(library._path_identity(source)),
+                "reservation_identity": list(library._path_identity(final)),
             }
         ),
         encoding="utf-8",
@@ -339,6 +341,8 @@ def test_startup_rejects_an_attempt_final_symlink_without_touching_target(tmp_pa
                 "source_path": str(source.relative_to(library.root)),
                 "final_path": str(final_relative),
                 "placement_token": token,
+                "source_identity": list(library._path_identity(source)),
+                "reservation_identity": list(library._path_identity(final_entry)),
             }
         ),
         encoding="utf-8",
@@ -404,6 +408,8 @@ def test_startup_never_mutates_a_final_tracked_by_another_record(
                     "source_path": str(source.relative_to(library.root)),
                     "final_path": str(final_relative),
                     "placement_token": token,
+                    "source_identity": list(library._path_identity(source)),
+                    "reservation_identity": list(library._path_identity(final)),
                 }
             ),
             encoding="utf-8",
@@ -417,6 +423,69 @@ def test_startup_never_mutates_a_final_tracked_by_another_record(
     persisted_owner = second_app.state.repository.get_by_id(owner.id)
     assert persisted_owner is not None and persisted_owner.status == "bank"
     assert final.read_bytes() == b"record b"
+    assert journal.is_file()
+
+
+def test_startup_never_mutates_a_final_tracked_through_a_samefile_alias(
+    tmp_path: Path,
+) -> None:
+    settings = settings_for(tmp_path / "library")
+    first_app = create_app(settings)
+    with TestClient(first_app):
+        repository = first_app.state.repository
+        library = first_app.state.library
+        token = "c" * 32
+        final_relative = Path(f"Bank/shared__lvdl_{token}.mp4")
+        final = library.resolve_relative_path(final_relative)
+        final.write_bytes(b"record b")
+        owner_alias = library.bank_dir / "owner-alias.mp4"
+        try:
+            os.link(final, owner_alias)
+        except OSError as error:
+            pytest.skip(f"hard links are unavailable: {error}")
+        owner = repository.insert(
+            VideoRecord(
+                platform="youtube", platform_video_id="owner-alias",
+                source_url="https://owner.test", canonical_url="https://owner.test",
+                title="Owner Alias", status="bank",
+                file_path=str(owner_alias.relative_to(library.root)),
+            )
+        )
+        attempt = repository.insert(
+            VideoRecord(
+                platform="youtube", platform_video_id="attempt-alias",
+                source_url="https://attempt.test", canonical_url="https://attempt.test",
+                title="Attempt Alias", status="processing",
+            )
+        )
+        job_dir = library.temp_dir / "samefile-owner-journal"
+        job_dir.mkdir()
+        source = job_dir / "normalized.mp4"
+        source.write_bytes(b"attempt a")
+        journal = job_dir / "placement.json"
+        journal.write_text(
+            json.dumps(
+                {
+                    "record_id": attempt.id,
+                    "source_path": str(source.relative_to(library.root)),
+                    "final_path": str(final_relative),
+                    "placement_token": token,
+                    "source_identity": list(library._path_identity(source)),
+                    "reservation_identity": list(library._path_identity(final)),
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    second_app = create_app(settings)
+    with pytest.raises(LibraryInitializationError, match="tracked by another video"):
+        with TestClient(second_app):
+            pass
+
+    persisted_owner = second_app.state.repository.get_by_id(owner.id)
+    assert persisted_owner is not None and persisted_owner.status == "bank"
+    assert final.read_bytes() == b"record b"
+    assert owner_alias.samefile(final)
     assert journal.is_file()
 
 
@@ -462,9 +531,7 @@ def test_attempt_recovery_is_idempotent_after_journal_cleanup_failure(
     assert not journal.exists()
 
 
-def test_startup_cleans_attempt_hardlinks_left_by_failed_move_rollback(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_startup_cleans_attempt_final_when_source_and_final_are_samefile(tmp_path: Path) -> None:
     settings = settings_for(tmp_path / "library")
     first_app = create_app(settings)
     with TestClient(first_app):
@@ -482,62 +549,6 @@ def test_startup_cleans_attempt_hardlinks_left_by_failed_move_rollback(
         job_dir.mkdir()
         source = job_dir / "normalized.mp4"
         source.write_bytes(b"video")
-        original_unlink = Path.unlink
-
-        def fail_move_cleanup(path: Path, *args: object, **kwargs: object) -> None:
-            if path == source:
-                raise OSError("simulated source unlink failure")
-            if path.parent == library.bank_dir and "__lvdl_" in path.name:
-                raise OSError("simulated destination rollback failure")
-            original_unlink(path, *args, **kwargs)
-
-        monkeypatch.setattr(Path, "unlink", fail_move_cleanup)
-        with pytest.raises(LibraryMoveRollbackError, match="rollback failed"):
-            library.place_completed(
-                source,
-                library.safe_filename(record.platform, record.platform_video_id, record.title),
-                record.platform,
-                record.platform_video_id,
-                record_id=record.id,
-            )
-        monkeypatch.setattr(Path, "unlink", original_unlink)
-        final = next(library.bank_dir.iterdir())
-        assert source.samefile(final)
-        assert (job_dir / "placement.json").is_file()
-
-    second_app = create_app(settings)
-    with TestClient(second_app):
-        recovered = second_app.state.repository.get_by_id(record.id)
-        assert recovered is not None and recovered.status == "failed"
-        assert list(second_app.state.library.bank_dir.iterdir()) == []
-        assert list(second_app.state.library.temp_dir.iterdir()) == []
-
-
-def test_startup_recovers_an_interrupted_copy_fallback_attempt(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    settings = settings_for(tmp_path / "library")
-    first_app = create_app(settings)
-    with TestClient(first_app):
-        repository = first_app.state.repository
-        library = first_app.state.library
-        record = repository.insert(
-            VideoRecord(
-                platform="youtube", platform_video_id="copy", source_url="https://example.test",
-                canonical_url="https://example.test", title="Copy",
-            )
-        )
-        record = repository.transition(record.id, "downloading")
-        record = repository.transition(record.id, "processing")
-        job_dir = library.temp_dir / "copy-job"
-        job_dir.mkdir()
-        source = job_dir / "normalized.mp4"
-        source.write_bytes(b"copied video")
-
-        def unsupported_hardlink(*_: object) -> None:
-            raise OSError(errno.EPERM, "hard links unavailable")
-
-        monkeypatch.setattr("app.library.os.link", unsupported_hardlink)
         relative = library.place_completed(
             source,
             library.safe_filename(record.platform, record.platform_video_id, record.title),
@@ -545,7 +556,10 @@ def test_startup_recovers_an_interrupted_copy_fallback_attempt(
             record.platform_video_id,
             record_id=record.id,
         )
-        assert library.resolve_relative_path(relative).read_bytes() == b"copied video"
+        final = library.resolve_relative_path(relative)
+        os.link(final, source)
+        assert source.samefile(final)
+        assert (job_dir / "placement.json").is_file()
 
     second_app = create_app(settings)
     with TestClient(second_app):
