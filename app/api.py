@@ -1,0 +1,342 @@
+"""JSON and managed-media endpoints for the local UI."""
+
+import mimetypes
+import os
+import re
+import shutil
+import subprocess
+from dataclasses import asdict
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import BinaryIO, Literal
+
+from fastapi import FastAPI, HTTPException, Query, Request, Response
+from fastapi.responses import FileResponse, StreamingResponse
+from pydantic import BaseModel, ConfigDict, Field, PositiveInt
+from yt_dlp.version import __version__ as yt_dlp_version
+
+from app.config import Settings
+from app.database import VideoRecord, VideoRepository
+from app.jobs import DownloadBusyError
+from app.library import Library, LibraryPathError, ManagedFileMissingError
+from app.platforms import UnsupportedUrlError, classify_url
+
+
+class MoveRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    ids: list[PositiveInt] = Field(min_length=1)
+    destination: Literal["bank", "used"]
+
+
+class DownloadRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    url: str = Field(min_length=1, max_length=4096)
+
+
+def install_routes(
+    app: FastAPI, settings: Settings, library: Library, repository: VideoRepository
+) -> None:
+    @app.get("/api/videos")
+    def list_videos(
+        status: Literal["bank", "used"] = "bank",
+        search: str | None = Query(default=None, max_length=200),
+        platform: Literal["tiktok", "instagram", "youtube"] | None = None,
+        page: int = Query(default=1, ge=1),
+        page_size: int = Query(default=50, ge=1, le=100),
+    ) -> dict[str, object]:
+        with library.operation_lock:
+            _reconcile_library(repository, library)
+            records, total = repository.list_videos(
+                status=status,
+                search=search.strip() if search else None,
+                platform=platform,
+                page=page,
+                page_size=page_size,
+            )
+            items = [_video_item(record) for record in records]
+            return {
+                "items": items,
+                "page": page,
+                "page_size": page_size,
+                "count": len(items),
+                "total": total,
+                "counts": repository.count_library_statuses(),
+            }
+
+    @app.post("/api/videos/move")
+    def move_videos(payload: MoveRequest) -> dict[str, list[dict[str, object]]]:
+        seen: set[int] = set()
+        results: list[dict[str, object]] = []
+        for video_id in payload.ids:
+            if video_id in seen:
+                results.append(_move_error(video_id, "duplicate_id", "Duplicate id was not moved twice"))
+                continue
+            seen.add(video_id)
+            results.append(_move_one(repository, library, video_id, payload.destination))
+        return {"results": results}
+
+    @app.get("/api/videos/{video_id}")
+    def read_video(video_id: int) -> dict[str, object]:
+        record = repository.get_by_id(video_id)
+        if record is None:
+            raise HTTPException(status_code=404, detail={"code": "not_found"})
+        record = _reconcile_record(repository, library, record)
+        if record.status == "missing":
+            raise HTTPException(status_code=410, detail={"code": "file_missing"})
+        return _video_item(record)
+
+    @app.get("/api/videos/{video_id}/thumbnail", response_class=FileResponse)
+    def thumbnail(video_id: int) -> FileResponse:
+        record = repository.get_by_id(video_id)
+        if record is None or not record.thumbnail_path:
+            raise HTTPException(status_code=404, detail={"code": "thumbnail_not_found"})
+        try:
+            path = library.managed_thumbnail_path(Path(record.thumbnail_path))
+        except (FileNotFoundError, LibraryPathError, OSError):
+            raise HTTPException(status_code=404, detail={"code": "thumbnail_not_found"}) from None
+        media_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+        return FileResponse(path, media_type=media_type)
+
+    @app.api_route("/api/videos/{video_id}/stream", methods=["GET", "HEAD"])
+    def stream_video(video_id: int, request: Request) -> Response:
+        with library.operation_lock:
+            record = repository.get_by_id(video_id)
+            if record is None:
+                raise HTTPException(status_code=404, detail={"code": "not_found"})
+            record = _reconcile_record(repository, library, record)
+            if record.status == "missing":
+                raise HTTPException(status_code=404, detail={"code": "file_missing"})
+            if record.status not in {"bank", "used"} or not record.file_path:
+                raise HTTPException(status_code=409, detail={"code": "not_streamable"})
+            try:
+                path = library.managed_video_path(Path(record.file_path), record.status)
+                size = path.stat().st_size
+            except (ManagedFileMissingError, LibraryPathError, OSError):
+                _mark_missing(repository, record)
+                raise HTTPException(status_code=404, detail={"code": "file_missing"}) from None
+
+            byte_range = _parse_range(request.headers.get("range"), size)
+            headers = {"Accept-Ranges": "bytes"}
+            if byte_range is None:
+                start, end, status_code = 0, size - 1, 200
+            elif byte_range is False:
+                headers["Content-Range"] = f"bytes */{size}"
+                return Response(status_code=416, headers=headers)
+            else:
+                start, end = byte_range
+                status_code = 206
+                headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+            length = max(0, end - start + 1)
+            headers["Content-Length"] = str(length)
+            if request.method == "HEAD":
+                return Response(status_code=status_code, headers=headers, media_type="video/mp4")
+            try:
+                handle = path.open("rb")
+            except OSError:
+                _mark_missing(repository, record)
+                raise HTTPException(status_code=404, detail={"code": "file_missing"}) from None
+        return StreamingResponse(
+            _file_chunks(handle, start, length),
+            status_code=status_code,
+            headers=headers,
+            media_type="video/mp4",
+        )
+
+    @app.get("/api/settings")
+    def read_settings() -> dict[str, object]:
+        return {
+            "library_root": str(library.root),
+            "localhost_url": f"http://127.0.0.1:{settings.app_port}",
+            "app_port": settings.app_port,
+            "yt_dlp_version": yt_dlp_version,
+            "ffmpeg_version": _ffmpeg_version(),
+            "writable": os.access(library.root, os.W_OK),
+            "free_disk_bytes": shutil.disk_usage(library.root).free,
+        }
+
+    @app.post("/api/downloads", status_code=202)
+    def start_download(payload: DownloadRequest) -> dict[str, object]:
+        url = payload.url.strip()
+        try:
+            classify_url(url)
+        except UnsupportedUrlError as error:
+            raise HTTPException(
+                status_code=422,
+                detail={"code": "unsupported_url", "message": str(error)},
+            ) from None
+        try:
+            return asdict(app.state.manager.start(url))
+        except DownloadBusyError as error:
+            raise HTTPException(
+                status_code=409, detail={"code": "download_busy", "message": str(error)}
+            ) from None
+
+    @app.get("/api/downloads/current")
+    def current_download() -> dict[str, object]:
+        snapshot = app.state.manager.get_snapshot()
+        if snapshot is None:
+            raise HTTPException(status_code=404, detail={"code": "no_download"})
+        return asdict(snapshot)
+
+
+def _video_item(record: VideoRecord) -> dict[str, object]:
+    return {
+        "id": record.id,
+        "platform": record.platform,
+        "platform_video_id": record.platform_video_id,
+        "title": record.title,
+        "uploader": record.uploader,
+        "duration_seconds": record.duration_seconds,
+        "width": record.width,
+        "height": record.height,
+        "file_size": record.file_size,
+        "status": record.status,
+        "downloaded_at": record.downloaded_at,
+        "used_at": record.used_at,
+        "video_url": f"/api/videos/{record.id}/stream" if record.status in {"bank", "used"} else None,
+        "thumbnail_url": f"/api/videos/{record.id}/thumbnail" if record.thumbnail_path else None,
+    }
+
+
+def _reconcile_library(repository: VideoRepository, library: Library) -> None:
+    with library.operation_lock:
+        for status in ("bank", "used"):
+            for record in repository.list_by_status(status):
+                _reconcile_record(repository, library, record)
+
+
+def _reconcile_record(
+    repository: VideoRepository, library: Library, record: VideoRecord
+) -> VideoRecord:
+    with library.operation_lock:
+        if record.status not in {"bank", "used"}:
+            return record
+        current = repository.get_by_id(record.id)
+        if current is None or current.status not in {"bank", "used"}:
+            return current or record
+        if not current.file_path:
+            return _mark_missing(repository, current)
+        try:
+            library.managed_video_path(Path(current.file_path), current.status)
+        except (ManagedFileMissingError, LibraryPathError, OSError):
+            return _mark_missing(repository, current)
+        return current
+
+
+def _mark_missing(repository: VideoRepository, record: VideoRecord) -> VideoRecord:
+    if record.status == "missing":
+        return record
+    try:
+        return repository.transition(
+            record.id,
+            "missing",
+            error_code="file_missing",
+            error_message="The managed video file is missing.",
+        )
+    except ValueError:
+        return repository.get_by_id(record.id) or record
+
+
+def _move_one(
+    repository: VideoRepository, library: Library, video_id: int, destination: str
+) -> dict[str, object]:
+    with library.operation_lock:
+        record = repository.get_by_id(video_id)
+        if record is None:
+            return _move_error(video_id, "not_found", "Video does not exist")
+        if record.status == "missing":
+            return _move_error(video_id, "file_missing", "The managed video file is missing")
+        if record.status not in {"bank", "used"} or record.status == destination:
+            return _move_error(video_id, "invalid_state", f"Cannot move {record.status} to {destination}")
+        if not record.file_path:
+            _mark_missing(repository, record)
+            return _move_error(video_id, "file_missing", "The managed video file is missing")
+        try:
+            library.managed_video_path(Path(record.file_path), record.status)
+            moved_path = library.move_between(
+                Path(record.file_path), destination, record.platform, record.platform_video_id
+            )
+        except (ManagedFileMissingError, LibraryPathError, OSError) as error:
+            if isinstance(error, ManagedFileMissingError):
+                _mark_missing(repository, record)
+                return _move_error(video_id, "file_missing", "The managed video file is missing")
+            return _move_error(video_id, "move_failed", "The managed video file could not be moved")
+        try:
+            updated = repository.transition(
+                record.id,
+                destination,
+                file_path=str(moved_path),
+                used_at=datetime.now(UTC).isoformat() if destination == "used" else None,
+            )
+        except Exception:
+            try:
+                rollback_path = library.move_between(
+                    moved_path, record.status, record.platform, record.platform_video_id
+                )
+                if str(rollback_path) != record.file_path:
+                    repository.update(record.id, file_path=str(rollback_path))
+            except Exception:
+                pass
+            return _move_error(
+                video_id, "database_update_failed", "The library database could not be updated"
+            )
+        return {"id": video_id, "success": True, "status": updated.status}
+
+
+def _move_error(video_id: int, code: str, message: str) -> dict[str, object]:
+    return {"id": video_id, "success": False, "error": {"code": code, "message": message}}
+
+
+def _parse_range(header: str | None, size: int) -> tuple[int, int] | None | Literal[False]:
+    if header is None:
+        return None
+    match = re.fullmatch(r"bytes=(\d*)-(\d*)", header)
+    if match is None or size == 0:
+        return False
+    start_text, end_text = match.groups()
+    if not start_text and not end_text:
+        return False
+    if not start_text:
+        suffix = int(end_text)
+        if suffix <= 0:
+            return False
+        return max(0, size - suffix), size - 1
+    start = int(start_text)
+    if start >= size:
+        return False
+    end = int(end_text) if end_text else size - 1
+    if end < start:
+        return False
+    return start, min(end, size - 1)
+
+
+def _file_chunks(handle: BinaryIO, start: int, length: int):
+    remaining = length
+    try:
+        handle.seek(start)
+        while remaining:
+            chunk = handle.read(min(64 * 1024, remaining))
+            if not chunk:
+                break
+            remaining -= len(chunk)
+            yield chunk
+    finally:
+        handle.close()
+
+
+def _ffmpeg_version() -> str:
+    try:
+        result = subprocess.run(
+            ["ffmpeg", "-version"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+            shell=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return "unavailable"
+    first_line = result.stdout.splitlines()
+    return first_line[0] if first_line else "unavailable"

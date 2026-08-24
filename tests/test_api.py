@@ -1,0 +1,361 @@
+from dataclasses import asdict
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.config import Settings
+from app.database import VideoRecord
+from app.jobs import DownloadBusyError, JobSnapshot
+from app.main import create_app
+
+
+def settings_for(root: Path) -> Settings:
+    metadata_dir = root / ".downloader"
+    return Settings(
+        library_root=root,
+        app_port=32123,
+        bank_dir=root / "Bank",
+        used_dir=root / "Used",
+        metadata_dir=metadata_dir,
+        thumbnails_dir=metadata_dir / "thumbnails",
+        temp_dir=metadata_dir / "tmp",
+    )
+
+
+def add_video(app: object, *, name: str, status: str = "bank", **changes: object) -> VideoRecord:
+    library = app.state.library
+    relative = Path("Bank" if status == "bank" else "Used") / f"{name}.mp4"
+    library.resolve_relative_path(relative).write_bytes(changes.pop("content", name.encode()))
+    values: dict[str, object] = {
+        "platform": "youtube",
+        "platform_video_id": name,
+        "source_url": f"https://youtu.be/{name}",
+        "canonical_url": f"https://www.youtube.com/watch?v={name}",
+        "title": name,
+        "uploader": "Uploader",
+        "status": status,
+        "file_path": str(relative),
+        "file_size": library.resolve_relative_path(relative).stat().st_size,
+    }
+    values.update(changes)
+    return app.state.repository.insert(VideoRecord(**values))  # type: ignore[arg-type]
+
+
+def test_list_search_filter_pagination_counts_and_validation(tmp_path: Path) -> None:
+    app = create_app(settings_for(tmp_path / "library"))
+    with TestClient(app) as client:
+        add_video(app, name="old-ocean", title="Ocean old")
+        add_video(app, name="city", title="City", status="used")
+        add_video(app, name="new-ocean", title="Ocean new", platform="tiktok")
+
+        response = client.get(
+            "/api/videos",
+            params={"status": "bank", "search": "ocean", "platform": "tiktok", "page": 1, "page_size": 1},
+        )
+
+        assert response.status_code == 200
+        assert response.json() == {
+            "items": [
+                {
+                    "id": response.json()["items"][0]["id"],
+                    "platform": "tiktok",
+                    "platform_video_id": "new-ocean",
+                    "title": "Ocean new",
+                    "uploader": "Uploader",
+                    "duration_seconds": None,
+                    "width": None,
+                    "height": None,
+                    "file_size": len(b"new-ocean"),
+                    "status": "bank",
+                    "downloaded_at": None,
+                    "used_at": None,
+                    "video_url": f"/api/videos/{response.json()['items'][0]['id']}/stream",
+                    "thumbnail_url": None,
+                }
+            ],
+            "page": 1,
+            "page_size": 1,
+            "count": 1,
+            "total": 1,
+            "counts": {"bank": 2, "used": 1},
+        }
+        assert "file_path" not in response.text
+        assert str(tmp_path) not in response.text
+        assert client.get("/api/videos", params={"status": "missing"}).status_code == 422
+        assert client.get("/api/videos", params={"platform": "vimeo"}).status_code == 422
+        assert client.get("/api/videos", params={"page": 0}).status_code == 422
+        assert client.get("/api/videos", params={"page_size": 101}).status_code == 422
+
+
+def test_list_and_read_reconcile_manually_deleted_video_to_missing(tmp_path: Path) -> None:
+    app = create_app(settings_for(tmp_path / "library"))
+    with TestClient(app) as client:
+        deleted = add_video(app, name="deleted")
+        Path(app.state.library.root / deleted.file_path).unlink()  # type: ignore[arg-type]
+
+        listed = client.get("/api/videos", params={"status": "bank"})
+        read = client.get(f"/api/videos/{deleted.id}")
+
+        assert listed.status_code == 200
+        assert listed.json()["items"] == []
+        assert listed.json()["counts"] == {"bank": 0, "used": 0}
+        assert read.status_code == 410
+        assert read.json()["detail"]["code"] == "file_missing"
+        assert app.state.repository.get_by_id(deleted.id).status == "missing"
+        assert app.state.repository.blocks_duplicate(app.state.repository.get_by_id(deleted.id))
+
+
+def test_batch_move_preserves_order_deduplicates_and_keeps_partial_success(tmp_path: Path) -> None:
+    app = create_app(settings_for(tmp_path / "library"))
+    with TestClient(app) as client:
+        first = add_video(app, name="first")
+        missing = add_video(app, name="missing")
+        Path(app.state.library.root / missing.file_path).unlink()  # type: ignore[arg-type]
+
+        response = client.post(
+            "/api/videos/move",
+            json={"ids": [first.id, missing.id, 999999, first.id], "destination": "used"},
+        )
+
+        assert response.status_code == 200
+        results = response.json()["results"]
+        assert [item["id"] for item in results] == [first.id, missing.id, 999999, first.id]
+        assert results[0]["success"] is True and results[0]["status"] == "used"
+        assert results[1]["error"]["code"] == "file_missing"
+        assert results[2]["error"]["code"] == "not_found"
+        assert results[3]["error"]["code"] == "duplicate_id"
+        moved = app.state.repository.get_by_id(first.id)
+        assert moved.status == "used" and moved.used_at is not None  # type: ignore[union-attr]
+        assert moved.file_path.startswith("Used")  # type: ignore[union-attr]
+        assert app.state.repository.get_by_id(missing.id).status == "missing"
+
+        restored = client.post(
+            "/api/videos/move", json={"ids": [first.id], "destination": "bank"}
+        )
+        assert restored.json()["results"][0]["success"] is True
+        bank = app.state.repository.get_by_id(first.id)
+        assert bank.status == "bank" and bank.used_at is None  # type: ignore[union-attr]
+        assert bank.file_path.startswith("Bank")  # type: ignore[union-attr]
+
+
+def test_batch_move_rejects_invalid_payload_and_reports_invalid_state(tmp_path: Path) -> None:
+    app = create_app(settings_for(tmp_path / "library"))
+    with TestClient(app) as client:
+        bank = add_video(app, name="bank")
+        assert client.post("/api/videos/move", json={"ids": [], "destination": "used"}).status_code == 422
+        assert client.post("/api/videos/move", json={"ids": [bank.id], "destination": "missing"}).status_code == 422
+
+        response = client.post(
+            "/api/videos/move", json={"ids": [bank.id], "destination": "bank"}
+        )
+        assert response.json()["results"][0]["error"]["code"] == "invalid_state"
+
+
+def test_move_rolls_file_back_when_database_transition_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = create_app(settings_for(tmp_path / "library"))
+    with TestClient(app) as client:
+        record = add_video(app, name="rollback", content=b"preserved")
+        original_transition = app.state.repository.transition
+
+        def fail_used(video_id: int, target_status: str, **changes: object) -> VideoRecord:
+            if target_status == "used":
+                raise RuntimeError(f"database failed near {tmp_path}")
+            return original_transition(video_id, target_status, **changes)
+
+        monkeypatch.setattr(app.state.repository, "transition", fail_used)
+        response = client.post(
+            "/api/videos/move", json={"ids": [record.id], "destination": "used"}
+        )
+
+        result = response.json()["results"][0]
+        persisted = app.state.repository.get_by_id(record.id)
+        assert result["error"] == {
+            "code": "database_update_failed",
+            "message": "The library database could not be updated",
+        }
+        assert str(tmp_path) not in response.text
+        assert persisted.status == "bank"  # type: ignore[union-attr]
+        assert app.state.library.resolve_relative_path(Path(persisted.file_path)).read_bytes() == b"preserved"  # type: ignore[arg-type,union-attr]
+        assert list(app.state.library.used_dir.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("range_header", "status", "body", "content_range"),
+    [
+        (None, 200, b"0123456789", None),
+        ("bytes=2-5", 206, b"2345", "bytes 2-5/10"),
+        ("bytes=7-", 206, b"789", "bytes 7-9/10"),
+        ("bytes=-4", 206, b"6789", "bytes 6-9/10"),
+        ("bytes=8-99", 206, b"89", "bytes 8-9/10"),
+    ],
+)
+def test_video_stream_supports_single_ranges(
+    tmp_path: Path, range_header: str | None, status: int, body: bytes, content_range: str | None
+) -> None:
+    app = create_app(settings_for(tmp_path / "library"))
+    with TestClient(app) as client:
+        record = add_video(app, name="range", content=b"0123456789")
+        response = client.get(
+            f"/api/videos/{record.id}/stream",
+            headers={"Range": range_header} if range_header else {},
+        )
+
+        assert response.status_code == status
+        assert response.content == body
+        assert response.headers["accept-ranges"] == "bytes"
+        assert response.headers["content-length"] == str(len(body))
+        assert response.headers.get("content-range") == content_range
+        assert response.headers["content-type"].startswith("video/mp4")
+
+
+@pytest.mark.parametrize("range_header", ["bytes=10-", "bytes=5-4", "bytes=-0", "bytes=0-1,3-4", "items=0-1"])
+def test_video_stream_rejects_invalid_or_unsatisfiable_ranges(
+    tmp_path: Path, range_header: str
+) -> None:
+    app = create_app(settings_for(tmp_path / "library"))
+    with TestClient(app) as client:
+        record = add_video(app, name="range", content=b"0123456789")
+        response = client.get(f"/api/videos/{record.id}/stream", headers={"Range": range_header})
+
+        assert response.status_code == 416
+        assert response.headers["content-range"] == "bytes */10"
+        assert response.headers["accept-ranges"] == "bytes"
+
+
+def test_video_stream_handles_head_zero_byte_and_missing_file(tmp_path: Path) -> None:
+    app = create_app(settings_for(tmp_path / "library"))
+    with TestClient(app) as client:
+        empty = add_video(app, name="empty", content=b"")
+        head = client.head(f"/api/videos/{empty.id}/stream")
+        ranged = client.get(f"/api/videos/{empty.id}/stream", headers={"Range": "bytes=0-"})
+        assert head.status_code == 200 and head.headers["content-length"] == "0"
+        assert ranged.status_code == 416 and ranged.headers["content-range"] == "bytes */0"
+
+        gone = add_video(app, name="gone")
+        Path(app.state.library.root / gone.file_path).unlink()  # type: ignore[arg-type]
+        response = client.get(f"/api/videos/{gone.id}/stream")
+        assert response.status_code == 404
+        assert app.state.repository.get_by_id(gone.id).status == "missing"
+
+
+def test_stream_and_thumbnail_reject_symlinks_and_unmanaged_paths(tmp_path: Path) -> None:
+    app = create_app(settings_for(tmp_path / "library"))
+    with TestClient(app) as client:
+        record = add_video(app, name="linked")
+        outside_video = tmp_path / "outside.mp4"
+        outside_video.write_bytes(b"secret")
+        tracked = app.state.library.root / record.file_path
+        tracked.unlink()
+        try:
+            tracked.symlink_to(outside_video)
+        except OSError as error:
+            pytest.skip(f"symlinks are unavailable: {error}")
+        assert client.get(f"/api/videos/{record.id}/stream").status_code == 404
+        assert outside_video.read_bytes() == b"secret"
+
+
+def test_stream_and_thumbnail_reject_unmanaged_database_paths(tmp_path: Path) -> None:
+    app = create_app(settings_for(tmp_path / "library"))
+    with TestClient(app) as client:
+        outside_video = tmp_path / "outside.mp4"
+        outside_video.write_bytes(b"secret")
+        video = add_video(app, name="outside-video")
+        app.state.repository.update(video.id, file_path=str(outside_video))
+        assert client.get(f"/api/videos/{video.id}/stream").status_code == 404
+        assert outside_video.read_bytes() == b"secret"
+
+        outside_thumbnail = tmp_path / "outside.jpg"
+        outside_thumbnail.write_bytes(b"image")
+        thumb_record = add_video(app, name="outside-thumb", thumbnail_path="../outside.jpg")
+        assert client.get(f"/api/videos/{thumb_record.id}/thumbnail").status_code == 404
+        assert outside_thumbnail.read_bytes() == b"image"
+
+
+def test_thumbnail_rejects_symlink_without_touching_target(tmp_path: Path) -> None:
+    app = create_app(settings_for(tmp_path / "library"))
+    with TestClient(app) as client:
+        outside_thumbnail = tmp_path / "outside.jpg"
+        outside_thumbnail.write_bytes(b"image")
+        thumbnail_link = app.state.library.thumbnails_dir / "linked.jpg"
+        try:
+            thumbnail_link.symlink_to(outside_thumbnail)
+        except OSError as error:
+            pytest.skip(f"symlinks are unavailable: {error}")
+        thumb_record = add_video(
+            app, name="thumb", thumbnail_path=str(thumbnail_link.relative_to(app.state.library.root))
+        )
+        assert client.get(f"/api/videos/{thumb_record.id}/thumbnail").status_code == 404
+        assert outside_thumbnail.read_bytes() == b"image"
+
+
+def test_thumbnail_serves_only_record_owned_managed_file(tmp_path: Path) -> None:
+    app = create_app(settings_for(tmp_path / "library"))
+    with TestClient(app) as client:
+        thumbnail = app.state.library.thumbnails_dir / "preview.png"
+        thumbnail.write_bytes(b"png")
+        record = add_video(
+            app, name="thumb", thumbnail_path=str(thumbnail.relative_to(app.state.library.root))
+        )
+        response = client.get(f"/api/videos/{record.id}/thumbnail")
+        assert response.status_code == 200
+        assert response.content == b"png"
+        assert response.headers["content-type"] == "image/png"
+
+
+def test_settings_are_read_only_and_report_runtime_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    app = create_app(settings_for(tmp_path / "library"))
+    monkeypatch.setattr("app.api._ffmpeg_version", lambda: "ffmpeg test-version")
+    with TestClient(app) as client:
+        response = client.get("/api/settings")
+        rejected = client.post("/api/settings", json={"app_port": 1})
+
+        assert response.status_code == 200
+        assert response.json()["library_root"] == str(app.state.library.root)
+        assert response.json()["localhost_url"] == "http://127.0.0.1:32123"
+        assert response.json()["app_port"] == 32123
+        assert response.json()["yt_dlp_version"]
+        assert response.json()["ffmpeg_version"] == "ffmpeg test-version"
+        assert response.json()["writable"] is True
+        assert response.json()["free_disk_bytes"] >= 0
+        assert rejected.status_code == 405
+
+
+class StubManager:
+    def __init__(self, *_: object) -> None:
+        self.snapshot: JobSnapshot | None = None
+        self.closed = False
+
+    def start(self, url: str) -> JobSnapshot:
+        if self.snapshot and self.snapshot.stage == "downloading":
+            raise DownloadBusyError("busy")
+        self.snapshot = JobSnapshot(stage="checking", url=url)
+        return self.snapshot
+
+    def get_snapshot(self) -> JobSnapshot | None:
+        return self.snapshot
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def test_download_start_and_current_status_validate_one_supported_link(tmp_path: Path) -> None:
+    app = create_app(settings_for(tmp_path / "library"), manager_factory=StubManager)
+    with TestClient(app) as client:
+        empty = client.get("/api/downloads/current")
+        started = client.post("/api/downloads", json={"url": "https://youtu.be/abc123DEF45"})
+        current = client.get("/api/downloads/current")
+        unsupported = client.post("/api/downloads", json={"url": "https://example.com/video"})
+        extra = client.post(
+            "/api/downloads", json={"url": "https://youtu.be/abc123DEF45", "other": "link"}
+        )
+
+        assert empty.status_code == 404
+        assert started.status_code == 202
+        assert started.json() == asdict(JobSnapshot(stage="checking", url="https://youtu.be/abc123DEF45"))
+        assert current.json() == started.json()
+        assert unsupported.status_code == 422
+        assert unsupported.json()["detail"]["code"] == "unsupported_url"
+        assert extra.status_code == 422

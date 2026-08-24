@@ -262,6 +262,23 @@ class VideoRepository:
             ).fetchall()
         return [_record_from_row(row) for row in rows]
 
+    def list_by_status(self, status: str) -> list[VideoRecord]:
+        with self.database.connection() as connection:
+            rows = connection.execute(
+                "SELECT * FROM videos WHERE status = ? ORDER BY id DESC", (status,)
+            ).fetchall()
+        return [_record_from_row(row) for row in rows]
+
+    def count_library_statuses(self) -> dict[str, int]:
+        with self.database.connection() as connection:
+            rows = connection.execute(
+                "SELECT status, COUNT(*) AS count FROM videos "
+                "WHERE status IN ('bank', 'used') GROUP BY status"
+            ).fetchall()
+        counts = {"bank": 0, "used": 0}
+        counts.update({row["status"]: row["count"] for row in rows})
+        return counts
+
     def recover_interrupted(self) -> int:
         message = "The previous operation was interrupted when the application stopped. Retry this video."
         placeholders = ", ".join("?" for _ in INTERRUPTED_STATUSES)

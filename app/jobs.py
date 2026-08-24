@@ -140,31 +140,32 @@ class DownloadManager:
             filename = self.library.safe_filename(
                 record.platform, record.platform_video_id, record.title
             )
-            relative_path = self.library.place_completed(
-                result.path,
-                filename,
-                record.platform,
-                record.platform_video_id,
-                record_id=record.id,
-            )
-            placed_path = relative_path
             thumbnail_path = self._thumbnail(prepared.metadata.thumbnail_url, record)
-            final_path = self.library.resolve_relative_path(relative_path)
-            downloaded_at = datetime.now(UTC).isoformat()
-            record = self.repository.transition(
-                record.id,
-                "bank",
-                file_path=str(relative_path),
-                thumbnail_path=str(thumbnail_path) if thumbnail_path else None,
-                file_size=final_path.stat().st_size,
-                width=result.probe.width,
-                height=result.probe.height,
-                downloaded_at=downloaded_at,
-                progress_percent=100.0,
-                error_code=None,
-                error_message=None,
-            )
-            placed_path = None
+            with self.library.operation_lock:
+                relative_path = self.library.place_completed(
+                    result.path,
+                    filename,
+                    record.platform,
+                    record.platform_video_id,
+                    record_id=record.id,
+                )
+                placed_path = relative_path
+                final_path = self.library.resolve_relative_path(relative_path)
+                downloaded_at = datetime.now(UTC).isoformat()
+                record = self.repository.transition(
+                    record.id,
+                    "bank",
+                    file_path=str(relative_path),
+                    thumbnail_path=str(thumbnail_path) if thumbnail_path else None,
+                    file_size=final_path.stat().st_size,
+                    width=result.probe.width,
+                    height=result.probe.height,
+                    downloaded_at=downloaded_at,
+                    progress_percent=100.0,
+                    error_code=None,
+                    error_message=None,
+                )
+                placed_path = None
             try:
                 self.library.finish_placement(job_dir)
             except OSError:

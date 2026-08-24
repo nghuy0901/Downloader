@@ -6,6 +6,7 @@ from pathlib import Path
 
 from fastapi import FastAPI
 
+from app.api import install_routes
 from app.config import Settings
 from app.database import Database, VideoRepository
 from app.jobs import DownloadManager
@@ -68,6 +69,8 @@ def create_app(
     @app.get("/health")
     def health() -> dict[str, str]:
         return {"status": "ok"}
+
+    install_routes(app, configured_settings, library, repository)
 
     return app
 

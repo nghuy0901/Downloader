@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import tempfile
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from uuid import uuid4
@@ -42,6 +43,7 @@ class Library:
         self.metadata_dir = self.root / ".downloader"
         self.thumbnails_dir = self.metadata_dir / "thumbnails"
         self.temp_dir = self.metadata_dir / "tmp"
+        self.operation_lock = threading.RLock()
 
     def ensure_structure(self) -> None:
         """Create every managed directory and prove that it accepts writes."""
@@ -105,6 +107,40 @@ class Library:
             resolved.relative_to(self.root)
         except ValueError as error:
             raise LibraryPathError("Library path escapes the library root") from error
+        return resolved
+
+    def managed_video_path(self, relative_path: Path, status: str) -> Path:
+        if status not in {"bank", "used"}:
+            raise LibraryPathError("Managed videos must be in Bank or Used")
+        if relative_path.is_absolute():
+            raise LibraryPathError("Managed video paths must be relative")
+        entry = self.root / relative_path
+        if self._is_link(entry):
+            raise LibraryPathError("Managed video files cannot be symlinks or junctions")
+        resolved = self.resolve_relative_path(relative_path)
+        expected_dir = self._managed_directory(
+            self.bank_dir if status == "bank" else self.used_dir, require_real=True
+        )
+        if resolved.parent != expected_dir:
+            raise LibraryPathError("Tracked video is outside its status directory")
+        if not resolved.is_file():
+            raise ManagedFileMissingError(f"Managed file does not exist: {resolved}")
+        return resolved
+
+    def managed_thumbnail_path(self, relative_path: Path) -> Path:
+        if relative_path.is_absolute():
+            raise LibraryPathError("Managed thumbnail paths must be relative")
+        entry = self.root / relative_path
+        if self._is_link(entry):
+            raise LibraryPathError("Managed thumbnails cannot be symlinks or junctions")
+        resolved = self.resolve_relative_path(relative_path)
+        thumbnails_dir = self._managed_directory(self.thumbnails_dir, require_real=True)
+        try:
+            resolved.relative_to(thumbnails_dir)
+        except ValueError as error:
+            raise LibraryPathError("Tracked thumbnail is outside the thumbnail directory") from error
+        if not resolved.is_file():
+            raise FileNotFoundError(resolved)
         return resolved
 
     def move_between(
