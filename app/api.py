@@ -9,7 +9,7 @@ import subprocess
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, BinaryIO, Literal
+from typing import Any, Literal
 
 import anyio
 from fastapi import FastAPI, HTTPException, Query, Request, Response
@@ -25,7 +25,6 @@ from pydantic import (
     field_validator,
     model_validator,
 )
-from starlette.background import BackgroundTask
 from yt_dlp.version import __version__ as yt_dlp_version
 
 from app.config import Settings
@@ -553,13 +552,11 @@ def _stream_path(path: Path, request: Request) -> Response:
         headers["Content-Range"] = f"bytes {start}-{end}/{size}"
     length = max(0, end - start + 1)
     headers["Content-Length"] = str(length)
-    handle = path.open("rb")
     return StreamingResponse(
-        _file_chunks(handle, start, length),
+        _file_chunks(path, start, length),
         status_code=status_code,
         headers=headers,
         media_type="video/mp4",
-        background=BackgroundTask(handle.close),
     )
 
 
@@ -605,8 +602,9 @@ def _range_number(value: str) -> int:
     return int(value.lstrip("0") or "0")
 
 
-async def _file_chunks(handle: BinaryIO, start: int, length: int):
+async def _file_chunks(path: Path, start: int, length: int):
     remaining = length
+    handle = await anyio.to_thread.run_sync(path.open, "rb")
     try:
         await anyio.to_thread.run_sync(handle.seek, start)
         while remaining:

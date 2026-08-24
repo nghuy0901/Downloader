@@ -1012,9 +1012,17 @@ def test_stream_closes_handle_on_asgi_disconnect(
     from app import api as api_module
 
     class SlowHandle(io.BytesIO):
+        def __init__(self, value: bytes) -> None:
+            super().__init__(value)
+            self.close_calls = 0
+
         def read(self, size: int = -1) -> bytes:
             time.sleep(0.1)
             return super().read(size)
+
+        def close(self) -> None:
+            self.close_calls += 1
+            super().close()
 
     path = tmp_path / "preview.mp4"
     path.write_bytes(b"x" * (128 * 1024))
@@ -1045,6 +1053,94 @@ def test_stream_closes_handle_on_asgi_disconnect(
 
     asyncio.run(disconnecting_request())
     assert handle.closed
+    assert handle.close_calls == 1
+
+
+def test_stream_does_not_open_handle_before_asgi_start_completes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app import api as api_module
+
+    path = tmp_path / "preview.mp4"
+    path.write_bytes(b"preview")
+    content = path.read_bytes()
+    opened: list[io.BytesIO] = []
+
+    def open_file(*_: object) -> io.BytesIO:
+        handle = io.BytesIO(content)
+        opened.append(handle)
+        return handle
+
+    monkeypatch.setattr(Path, "open", open_file)
+    request = api_module.Request({"type": "http", "method": "GET", "headers": []})
+    response = api_module._stream_path(path, request)
+
+    async def cancelled_start() -> None:
+        started = asyncio.Event()
+
+        async def receive() -> dict[str, object]:
+            await asyncio.sleep(3600)
+            return {"type": "http.disconnect"}
+
+        async def send(message: dict[str, object]) -> None:
+            if message["type"] == "http.response.start":
+                started.set()
+                await asyncio.Event().wait()
+
+        task = asyncio.create_task(
+            response(
+                {"type": "http", "asgi": {"spec_version": "2.3"}, "method": "GET"},
+                receive,
+                send,
+            )
+        )
+        await started.wait()
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+    asyncio.run(cancelled_start())
+    assert opened == []
+
+
+def test_stream_does_not_open_handle_when_asgi_start_send_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app import api as api_module
+    from starlette.requests import ClientDisconnect
+
+    path = tmp_path / "preview.mp4"
+    path.write_bytes(b"preview")
+    content = path.read_bytes()
+    opened: list[io.BytesIO] = []
+
+    def open_file(*_: object) -> io.BytesIO:
+        handle = io.BytesIO(content)
+        opened.append(handle)
+        return handle
+
+    monkeypatch.setattr(Path, "open", open_file)
+    request = api_module.Request({"type": "http", "method": "GET", "headers": []})
+    response = api_module._stream_path(path, request)
+
+    async def failed_start() -> None:
+        async def receive() -> dict[str, object]:
+            return {"type": "http.disconnect"}
+
+        async def send(_: dict[str, object]) -> None:
+            raise OSError("client disconnected")
+
+        await response(
+            {"type": "http", "asgi": {"spec_version": "2.4"}, "method": "GET"},
+            receive,
+            send,
+        )
+
+    with pytest.raises(ClientDisconnect):
+        asyncio.run(failed_start())
+    assert opened == []
 
 
 @pytest.mark.parametrize("range_header", ["bytes=10-", "bytes=5-4", "bytes=-0", "bytes=0-1,3-4"])
