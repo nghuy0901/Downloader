@@ -1,15 +1,28 @@
 # Local Video Downloader - Implementation Plan
 
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Hỗ trợ Instagram `/p/` chứa một video công khai, preview video nguồn thật, đổi tỷ lệ/crop trước khi lưu và cho phép xác nhận tải lại thành file mới.
+
+**Architecture:** Giữ một container FastAPI hiện có và chuyển download pipeline thành hai giai đoạn: chuẩn bị nguồn MP4 tạm để preview, sau đó finalize theo cấu hình khung hình. SQLite thêm `copy_number` để nhiều file dùng chung danh tính nguồn; FFmpeg và UI dùng chung tọa độ crop chuẩn hóa.
+
+**Tech Stack:** Python 3.13, FastAPI, SQLite, `yt-dlp`, FFmpeg/FFprobe, HTML/CSS/JavaScript thuần, Docker Compose và pytest.
+
+---
+
 > Trạng thái: Đang triển khai. Phase 0-5 đã hoàn tất và được review; Phase 6 đã
-> pass final image regression cho cả ba nền tảng, còn hai kiểm tra thủ công Windows.
+> pass final image regression cho cả ba nền tảng và kiểm tra Docker Desktop
+> restart. Deployment thật đang chạy tại `127.0.0.1:34567` với thư mục người dùng
+> đã chọn. Phase 7 đã có đặc tả được duyệt và kế hoạch chi tiết, chưa bắt đầu sửa
+> code. Còn kiểm tra hộp chọn thư mục native và một lần đăng nhập Windows thực tế.
 >
 > Cập nhật lần cuối: 2026-08-24
 
 ## 1. Mục tiêu
 
 Xây dựng một web tool chạy cục bộ bằng Docker để tải video công khai từ TikTok,
-Instagram Reel và YouTube/YouTube Shorts về một thư viện duy nhất trên máy Windows.
-Tool tự nhận diện nền tảng, chặn video đã từng tải và quản lý hai trạng thái:
+Instagram và YouTube/YouTube Shorts về một thư viện duy nhất trên máy Windows.
+Tool tự nhận diện nền tảng, cảnh báo video đã từng tải và quản lý hai trạng thái:
 
 - `Bank/`: video chưa sử dụng.
 - `Used/`: video đã sử dụng.
@@ -23,7 +36,7 @@ Tool tự nhận diện nền tảng, chặn video đã từng tải và quản 
 - Mỗi lần nhận một link video công khai.
 - Hỗ trợ bắt buộc:
   - TikTok video, kể cả link chia sẻ rút gọn `vm.tiktok.com` và `vt.tiktok.com`.
-  - Instagram Reel.
+  - Instagram Reel và bài `/p/` chứa đúng một video.
   - YouTube video và YouTube Shorts.
 - Tự nhận diện nền tảng từ URL.
 - Tải chất lượng tốt nhất, tối đa 1080p.
@@ -32,9 +45,15 @@ Tool tự nhận diện nền tảng, chặn video đã từng tải và quản 
 - Tự tạo `Bank/`, `Used/` và thư mục metadata `.downloader/`.
 - Danh sách gọn với thumbnail và metadata.
 - Chọn nhiều video bằng checkbox để chuyển `Bank <-> Used`.
-- Chặn tải lại dựa trên `platform + video_id`, không dựa trên chuỗi URL thô.
+- Nhận diện lịch sử dựa trên `platform + video_id`, không dựa trên chuỗi URL thô.
+- Khi link đã có trong lịch sử, hỏi xác nhận; nếu tiếp tục thì tạo file và dòng
+  thư viện mới, không ghi đè bản cũ.
+- Preview video nguồn thật trước khi lưu và cho chọn `Nguyên bản`, `16:9`, `4:5`,
+  `2:3`, `1:1` hoặc `9:16`.
+- Cho chọn giữ toàn bộ video với nền mờ hoặc cắt đầy khung; chế độ crop cho phép
+  kéo và dùng bàn phím để căn vùng giữ lại.
 - Video trong `Used` có thể được khôi phục về `Bank` thay vì tải lại.
-- Nếu file bị xóa thủ công, lịch sử vẫn chặn tải lại.
+- Nếu file bị xóa thủ công, lịch sử vẫn nhận ra video và yêu cầu xác nhận trước khi tải lại.
 - Docker tự khởi động lại container sau khi Docker Desktop sẵn sàng.
 - Cổng localhost được chọn ngẫu nhiên một lần khi thiết lập và được lưu cố định.
 
@@ -55,7 +74,12 @@ Tool tự nhận diện nền tảng, chặn video đã từng tải và quản 
 - [x] Mỗi nền tảng tải thành công ít nhất một video công khai thực tế.
 - [x] File đầu ra là MP4 có âm thanh và độ phân giải không vượt 1080p.
 - [x] Link rút gọn, link chia sẻ và link có tracking của cùng video bị nhận là trùng.
-- [x] Video đã tải thành công không được tải lại khi nằm trong `Bank`, `Used` hoặc khi file đã bị xóa thủ công.
+- [ ] Video đã tải hiển thị cảnh báo trước khi tải media; xác nhận tải lại tạo file
+  và record mới dù bản cũ ở `Bank`, `Used` hoặc `missing`.
+- [ ] Instagram `/p/` chứa đúng một video công khai tải và preview thành công; bài
+  ảnh và carousel bị từ chối.
+- [ ] Preview phát video thật, hỗ trợ sáu tỷ lệ, hai chế độ framing và kéo vùng crop.
+- [ ] File framing cuối là MP4 H.264/AAC, đúng tỷ lệ và không vượt 1080-class.
 - [x] Video tải thất bại có thể được thử lại.
 - [x] Thư mục và database còn nguyên sau khi recreate/restart container.
 - [x] Chuyển nhiều video giữa `Bank` và `Used` hoạt động và báo riêng từng lỗi.
@@ -108,7 +132,7 @@ sao lưu.
 ### URL classifier
 
 - Nhận URL do người dùng gửi.
-- Chỉ chấp nhận host và dạng đường dẫn của TikTok, Instagram Reel và YouTube.
+- Chỉ chấp nhận host và dạng đường dẫn của TikTok, Instagram Reel/`/p/` và YouTube.
 - Từ chối playlist, profile, channel, album và URL không được hỗ trợ.
 - Trả về nền tảng dự kiến; downloader vẫn là nguồn xác nhận cuối cùng.
 
@@ -137,7 +161,8 @@ sao lưu.
 Một bảng `videos` là đủ cho phạm vi một người dùng. Các cột chính:
 
 - `id`: khóa nội bộ.
-- `platform` và `platform_video_id`: unique key chống trùng.
+- `platform`, `platform_video_id` và `copy_number`: unique key của từng bản tải;
+  lịch sử vẫn nhóm theo hai trường đầu.
 - `source_url` và `canonical_url`.
 - `title`, `uploader`, `duration_seconds`.
 - `width`, `height`, `file_size`.
@@ -147,15 +172,14 @@ Một bảng `videos` là đủ cho phạm vi một người dùng. Các cột c
 - `progress_percent`, `error_code`, `error_message`.
 - `created_at`, `updated_at`, `downloaded_at`, `used_at`.
 
-Trạng thái `bank`, `used` và `missing` luôn chặn tải lại. Trạng thái `failed` cho
-phép retry trên cùng record. Khi ứng dụng khởi động, record còn ở `checking`,
+Trạng thái `bank`, `used` và `missing` kích hoạt cảnh báo xác nhận tải lại. Trạng
+thái `failed` cho phép retry trên cùng record. Khi ứng dụng khởi động, record còn ở `checking`,
 `downloading` hoặc `processing` được chuyển thành `failed`.
 
 ### Web/API
 
 - Endpoint health check.
-- Endpoint kiểm tra và bắt đầu download.
-- Endpoint đọc trạng thái download hiện tại.
+- Endpoint tạo, đọc, stream, finalize và hủy phiên preview.
 - Endpoint liệt kê/tìm kiếm/lọc video.
 - Endpoint chuyển batch giữa `Bank` và `Used`.
 - Endpoint phục vụ thumbnail và stream video có hỗ trợ HTTP Range.
@@ -166,24 +190,26 @@ nội bộ và phải nằm trong `/library`.
 
 ## 6. Luồng nghiệp vụ
 
-### Tải video mới
+### Chuẩn bị và tải video
 
 1. UI nhận một URL và hiển thị badge nền tảng dự kiến.
 2. Backend validate URL và từ chối dạng URL ngoài phạm vi.
 3. `yt-dlp` lấy metadata mà chưa tải file.
-4. Backend tìm unique key `platform + video_id`.
-5. Nếu record thành công đã tồn tại, backend trả thông báo trùng và vị trí hiện tại.
-6. Nếu record là `failed`, backend reset record để retry.
-7. Backend tải file vào `.downloader/tmp/` và cập nhật progress.
-8. FFmpeg ghép/chuẩn hóa file nếu cần.
+4. Backend tìm lịch sử theo `platform + video_id`.
+5. Nếu record thành công đã tồn tại, backend trả thông báo trùng và vị trí hiện
+   tại; chỉ tiếp tục sau xác nhận rõ ràng.
+6. Backend tải và chuẩn hóa nguồn vào `.downloader/tmp/` để phát preview.
+7. Người dùng chọn tỷ lệ, mode và vị trí crop rồi bấm lưu.
+8. Backend tạo/retry record, FFmpeg render file cuối và cập nhật progress.
 9. Backend move file hoàn tất vào `Bank/`, lưu thumbnail và metadata.
-10. Record chuyển sang `bank`; UI refresh danh sách.
+10. Record mới chuyển sang `bank`; UI refresh danh sách và xóa nguồn tạm.
 
 ### Video trùng
 
-- `bank`: thông báo video đã có trong Bank và cho mở record.
-- `used`: thông báo video đã sử dụng và cung cấp thao tác khôi phục về Bank.
-- `missing`: thông báo file không còn tồn tại nhưng lịch sử vẫn chặn tải lại.
+- `bank`: thông báo video đã có trong Bank và hỏi có tải thêm bản mới hay không.
+- `used`: thông báo video đã có trong Used và hỏi có tải thêm bản mới hay không.
+- `missing`: thông báo file cũ không còn tồn tại nhưng lịch sử vẫn ghi nhận, rồi
+  hỏi có tải thêm bản mới hay không.
 - `failed`: cho phép retry.
 
 ### Chuyển trạng thái
@@ -200,7 +226,7 @@ nội bộ và phải nằm trong `/library`.
 
 - Một input URL và một nút Download.
 - Badge nền tảng sau khi dán link.
-- Các bước: `Checking`, `Downloading`, `Processing MP4`, `Completed`.
+- Các bước: `Checking`, `Downloading`, `Preview ready`, `Processing MP4`, `Completed`.
 - Progress, tốc độ và dung lượng khi metadata của downloader có sẵn.
 - Thông báo lỗi và trùng lặp bằng ngôn ngữ dễ hiểu.
 
@@ -230,7 +256,8 @@ nội bộ và phải nằm trong `/library`.
 - FFmpeg thất bại: không move file vào Bank; cleanup temp và cho retry.
 - Hết dung lượng/quyền ghi: dừng và báo lỗi; không ghi record thành công.
 - Batch move lỗi: giữ nguyên database của item lỗi và trả kết quả từng item.
-- File bị xóa thủ công: đánh dấu `missing`, giữ unique key và tiếp tục chặn tải lại.
+- File bị xóa thủ công: đánh dấu `missing`, giữ danh tính nguồn và yêu cầu xác nhận
+  nếu người dùng tải lại.
 - Tên file được sanitize, giới hạn độ dài và không được thoát khỏi library root.
 - Server chỉ bind localhost; không có CORS mở và không expose Docker socket.
 - Không có fallback tự động sang downloader website bên thứ ba.
@@ -242,7 +269,7 @@ nội bộ và phải nằm trong `/library`.
 - [x] Nhận diện URL TikTok thường, `vm`, `vt` và từ chối profile/tag.
 - [x] Nhận diện Instagram Reel và từ chối profile/carousel/album.
 - [x] Nhận diện YouTube watch, `youtu.be`, Shorts và từ chối playlist/channel.
-- [x] Chuẩn hóa unique key và phát hiện các biến thể URL trùng nhau.
+- [x] Chuẩn hóa danh tính nguồn và phát hiện các biến thể URL trùng nhau.
 - [x] Filename sanitation, path containment và xử lý tên Unicode/dài.
 - [x] State transition hợp lệ và startup recovery.
 - [x] Quy tắc retry cho `failed`, chặn cho `bank/used/missing`.
@@ -254,7 +281,7 @@ nội bộ và phải nằm trong `/library`.
 - [x] Download/FFmpeg được stub để kiểm tra `tmp -> Bank`.
 - [x] Move đơn và move batch `Bank <-> Used`.
 - [x] Batch partial failure không rollback item đã thành công.
-- [x] Xóa file thủ công chuyển record thành `missing` và vẫn chặn duplicate.
+- [x] Xóa file thủ công chuyển record thành `missing` và vẫn nhận ra lịch sử nguồn.
 - [x] Restart ứng dụng giữ SQLite và thư viện.
 - [x] Video streaming trả HTTP Range đúng.
 
@@ -270,6 +297,8 @@ nội bộ và phải nằm trong `/library`.
 ### Docker/system tests
 
 - [x] `setup.ps1` tạo/kiểm tra folder được truyền, kiểm tra write và ghi `.env` đúng.
+- [x] Setup thật với thư mục do người dùng chỉ định tạo đúng `Bank/`, `Used/`,
+  `.downloader/` và UI Settings hiển thị đường dẫn Windows.
 - [ ] Hộp thoại chọn folder được kiểm tra thủ công với người dùng.
 - [x] Port ngẫu nhiên được chọn từ port đang trống và được giữ cố định.
 - [x] Docker image build thành công.
@@ -278,7 +307,7 @@ nội bộ và phải nằm trong `/library`.
 - [x] Restart/recreate container không mất lịch sử.
 - [x] Port chỉ bind `127.0.0.1`.
 - [x] Container có `restart: unless-stopped` và giữ dữ liệu qua restart/recreate.
-- [ ] `restart: unless-stopped` hoạt động sau Docker Desktop restart.
+- [x] `restart: unless-stopped` hoạt động sau Docker Desktop restart.
 
 ### Live smoke tests
 
@@ -289,7 +318,7 @@ nền tảng. Trước khi nghiệm thu sẽ chạy thủ công:
 - [x] Một Instagram Reel public.
 - [x] Một YouTube Short public.
 - [x] Xác nhận MP4, audio, resolution `<=1080p`, thumbnail và metadata.
-- [x] Dán lại cùng video để xác nhận duplicate blocking.
+- [x] Baseline Phase 6 nhận ra duplicate trước khi Phase 7 đổi sang hộp xác nhận.
 - [x] Chuyển cả ba sang Used và khôi phục ít nhất một video về Bank.
 
 ## 10. Các giai đoạn triển khai
@@ -349,11 +378,13 @@ nền tảng. Trước khi nghiệm thu sẽ chạy thủ công:
 - [x] Chạy live smoke test cho TikTok, Instagram Reel và YouTube Short.
 - [x] Kiểm tra duplicate bằng biến thể link.
 - [x] Kiểm tra persistence qua restart/recreate container.
-- [ ] Kiểm tra restart Docker Desktop và tự khởi động cùng Windows.
+- [x] Kiểm tra container tự chạy lại sau Docker Desktop restart.
+- [x] Chạy setup thật trên thư mục người dùng chọn và kiểm tra UI Settings.
+- [ ] Kiểm tra Docker Desktop tự khởi động cùng Windows ở lần đăng nhập thực tế.
 - [x] Ghi hướng dẫn cài đặt, cập nhật `yt-dlp`, backup và xử lý lỗi.
 - [ ] Đánh dấu tất cả tiêu chí nghiệm thu đã đạt.
 
-Phase 6 tổng hợp vẫn chưa hoàn tất. HEAD `38d2d24` đã pass `294` automated tests,
+Phase 6 tổng hợp vẫn chưa hoàn tất. HEAD `2a71b53` đã pass `294` automated tests,
 `12` test được skip theo điều kiện, hai Docker tests cho build/bind mount/health/
 restart/recreate/persistence, cùng compile, dependency và diff checks. Live
 regression trên HEAD pass Instagram Reel và YouTube Short với MP4 H.264/AAC,
@@ -362,20 +393,43 @@ public từng pass trên image `36b0f28`, nhưng lượt xác minh HEAD ngày 20
 JS challenge `Unable to extract universal data for rehydration` ở metadata cho cả
 hai candidate; đây là giới hạn response/extractor bên ngoài và không tạo record.
 
-Kiểm tra thủ công `FolderBrowserDialog` và xác nhận `restart: unless-stopped` sau
-khi Docker Desktop tự khởi động cùng Windows chưa được thực hiện. Không đánh dấu
-hai mục này chỉ từ automated test hoặc container restart/recreate. Do TikTok chưa
-pass lại trên HEAD tại thời điểm nghiệm thu cuối, mục định nghĩa hoàn thành vẫn để
-mở dù acceptance live trước đó đã chứng minh luồng TikTok end-to-end.
+Worktree sau fix deployment thật đã pass `297` test, `12` test được skip theo
+điều kiện và một cảnh báo deprecation có sẵn từ `Starlette TestClient`.
+`compileall`, `pip check` và `git diff --check` đều pass. Regression test mới chạy
+trên cả Windows PowerShell và PowerShell 7, bao gồm parent environment viết thường
+có giá trị và viết hoa có giá trị rỗng.
+
+Kiểm tra thủ công `FolderBrowserDialog` và một lần Docker Desktop tự khởi động sau
+đăng nhập Windows chưa được thực hiện. Không đánh dấu hai mục này chỉ từ automated
+test hoặc cấu hình AutoStart. Do TikTok chưa pass lại trên HEAD tại thời điểm
+nghiệm thu cuối, mục định nghĩa hoàn thành vẫn để mở dù acceptance live trước đó
+đã chứng minh luồng TikTok end-to-end.
 
 Lần thử manual ngày 2026-08-24 đã chạy bản sao tạm của `setup.ps1` với
 `-SkipDocker -SkipBrowser`; process chờ tại bước chọn folder nhưng
 `FolderBrowserDialog` không xuất hiện trong desktop session mà Computer Use có thể
-điều khiển. Process và thư mục tạm đã được dọn, không thay đổi `.env` hoặc
-deployment thật. Docker Desktop hiện có `AutoStart=false` và sáu container ngoài
-dự án đang chạy, nên không tự ý đổi setting hoặc restart engine nếu chưa có xác
-nhận của người dùng. Hai kiểm tra này vẫn cần thực hiện trong phiên desktop của
-người dùng.
+điều khiển. Process và thư mục tạm đã được dọn, không thay đổi deployment thật.
+
+Sau khi người dùng xác nhận, Docker Desktop AutoStart đã được bật. Một deployment
+thật bằng `setup.ps1` tại `127.0.0.1:24827` được dùng để restart Docker Desktop:
+container `local-video-downloader-app-1` tự chạy lại với session Docker mới,
+`StartedAt` đổi từ `2026-08-24T12:57:39Z` sang `2026-08-24T13:06:44Z`, trạng thái
+`healthy`, restart policy vẫn là `unless-stopped` và port vẫn chỉ bind
+`127.0.0.1`. Cả sáu container ngoài dự án đang chạy trước restart cũng quay lại.
+Health endpoint trả HTTP 200; SQLite marker, file marker và SHA-256 database
+`8bcaa96a0f99a219999f47470007e95507c7fa37dbd8ab33f58b0ac0c20911d2` được giữ
+nguyên. AutoStart vẫn là `true` sau restart. Bằng chứng này hoàn tất kiểm tra
+Docker Desktop restart, nhưng chưa thay thế một lần đăng nhập Windows thực tế.
+
+Deployment production được thiết lập bằng `setup.ps1` với thư mục
+`C:\Workspaces\video\_downloaded`. Lượt đầu phát hiện PowerShell 7 giữ các biến
+`APP_PORT`/`LIBRARY_ROOT` rỗng trong Environment Provider, khiến Compose ưu tiên
+chuỗi rỗng hơn `.env`; setup đã rollback sạch container và khôi phục `.env` cũ.
+Sau khi sửa cách loại bỏ/khôi phục parent environment và thêm test regression,
+setup chạy thành công tại `http://127.0.0.1:34567`. Container đang `healthy`, bind
+chỉ `127.0.0.1`, dùng `restart: unless-stopped` và mount đúng thư mục đã chọn.
+Settings UI hiển thị `C:/Workspaces/video/_downloaded` thay vì `/library`; browser
+console không có warning/error.
 
 ## 11. Định nghĩa hoàn thành
 
@@ -400,3 +454,1453 @@ Công việc chỉ được coi là hoàn thành khi:
 - SQLite/file lệch trạng thái do thao tác ngoài app: phát hiện file mất và đánh dấu
   `missing`; không tự động import file lạ.
 - Port bị chiếm sau này: chạy lại setup để chọn port trống mới và recreate mapping.
+
+## 13. Phase 7 - Instagram `/p/`, preview thật và framing
+
+Đặc tả đã duyệt: `docs/superpowers/specs/2026-08-24-instagram-post-aspect-ratio-preview-design.md`.
+
+### Bản đồ file
+
+- `app/platforms.py`: chỉ xác thực hình thức URL và chuẩn hóa Instagram `/p/`.
+- `app/downloader.py`: xác nhận metadata là một video đơn có video stream.
+- `app/database.py`: migration `copy_number`, lịch sử theo danh tính nguồn và cấp số bản sao.
+- `app/catalog.py`: tách kiểm tra metadata/lịch sử khỏi thời điểm tạo record tải.
+- `app/media.py`: mô hình framing, phép tính crop/canvas và filter graph FFmpeg.
+- `app/jobs.py`: giữ một phiên preview, tải/normalize nguồn tạm, finalize hoặc cancel.
+- `app/api.py`: request validation, preview lifecycle và stream HTTP Range dùng chung.
+- `app/static/index.html`: markup preview và các điều khiển tỷ lệ/chế độ.
+- `app/static/app.css`: khung preview responsive, nền mờ và lớp kéo crop.
+- `app/static/ui_helpers.js`: phép tính focus khi kéo/bấm phím, không gọi DOM/API.
+- `app/static/app.js`: orchestration prepare, duplicate confirm, poll, preview, finalize và cancel.
+- `tests/test_platforms.py`, `tests/test_downloader.py`: URL `/p/`, ảnh và carousel.
+- `tests/test_database.py`, `tests/test_catalog.py`: migration, nhiều bản và lịch sử.
+- `tests/test_media.py`: filter graph, kích thước và FFmpeg thực tế.
+- `tests/test_jobs.py`, `tests/test_api.py`: vòng đời preview và an toàn stream.
+- `tests/test_ui.py`: markup/CSS và helper JavaScript chạy bằng Node.
+- `README.md`, `docs/live-smoke-2026-08-24.md`: hướng dẫn và bằng chứng nghiệm thu.
+
+### Task 0: Cố định baseline trước Phase 7
+
+**Files:**
+- Commit existing: `app/api.py`, `app/config.py`, `compose.yaml`, `setup.ps1`
+- Commit existing tests: `tests/test_api.py`, `tests/test_config.py`, `tests/test_setup_script.py`
+- Commit existing docs: `docs/live-smoke-2026-08-24.md`, `implementation_plan.md`
+
+- [ ] **Step 1: Xác nhận chỉ có các thay đổi baseline đã biết**
+
+Run:
+
+```powershell
+git status --short
+```
+
+Expected: đúng các path `app/api.py`, `app/config.py`, `compose.yaml`, `setup.ps1`,
+`tests/test_api.py`, `tests/test_config.py`, `tests/test_setup_script.py`,
+`docs/live-smoke-2026-08-24.md`, `implementation_plan.md`; spec đã commit nên không
+xuất hiện trong working tree.
+
+- [ ] **Step 2: Chạy baseline trước khi thêm tính năng**
+
+Run:
+
+```powershell
+python -m pytest
+python -m compileall -q app tests
+python -m pip check
+git diff --check
+```
+
+Expected: `297 passed, 12 skipped`, compile/pip/diff đều exit code `0`; cảnh báo deprecation có sẵn của Starlette được chấp nhận.
+
+- [ ] **Step 3: Commit riêng fix setup/settings đã review**
+
+Run:
+
+```powershell
+git add app/api.py app/config.py compose.yaml setup.ps1 tests/test_api.py tests/test_config.py tests/test_setup_script.py docs/live-smoke-2026-08-24.md
+git commit -m "fix: preserve selected library settings in Docker"
+```
+
+Expected: commit chỉ chứa fix PowerShell 7, `LIBRARY_DISPLAY_ROOT` và bằng chứng deployment.
+
+- [ ] **Step 4: Commit kế hoạch Phase 7**
+
+Run:
+
+```powershell
+git add implementation_plan.md
+git commit -m "docs: plan Instagram preview and aspect framing"
+```
+
+Expected: working tree sạch trước khi viết test tính năng.
+
+### Task 1: Nhận Instagram `/p/` và từ chối bài không phải video đơn
+
+**Files:**
+- Modify: `app/platforms.py`
+- Modify: `app/downloader.py`
+- Test: `tests/test_platforms.py`
+- Test: `tests/test_downloader.py`
+
+- [ ] **Step 1: Viết test classifier thất bại cho Instagram `/p/`**
+
+Thêm case hợp lệ vào `test_classify_url_accepts_only_single_video_forms`:
+
+```python
+(
+    "https://www.instagram.com/p/DT9-OHYE-In/?utm_source=ig_web_copy_link",
+    "instagram",
+    "https://www.instagram.com/p/DT9-OHYE-In",
+    "DT9-OHYE-In",
+),
+```
+
+Thêm các case từ chối:
+
+```python
+"https://www.instagram.com/p/",
+"https://www.instagram.com/p/DT9-OHYE-In/extra",
+"https://www.instagram.com/p/invalid%2Fcode/",
+```
+
+- [ ] **Step 2: Chạy test để thấy `/p/` đang bị từ chối**
+
+Run:
+
+```powershell
+python -m pytest tests/test_platforms.py -q
+```
+
+Expected: FAIL tại case `/p/` với `UnsupportedUrlError`.
+
+- [ ] **Step 3: Mở rộng đúng một nhánh classifier**
+
+Trong `classify_url`, dùng cùng validation shortcode hiện có:
+
+```python
+if host in {"instagram.com", "www.instagram.com"} and len(path) == 2:
+    if path[0] in {"reel", "reels", "p"} and _code(path[1]):
+        return _hint("instagram", host, f"/{path[0]}/{path[1]}", path[1])
+```
+
+- [ ] **Step 4: Viết test metadata cho ảnh và carousel**
+
+Thêm vào `tests/test_downloader.py`:
+
+```python
+@pytest.mark.parametrize(
+    "info",
+    [
+        {"id": "PHOTO", "extractor_key": "Instagram", "ext": "jpg", "vcodec": "none", "formats": []},
+        {"_type": "playlist", "id": "ALBUM", "entries": [{"id": "one"}, {"id": "two"}]},
+    ],
+)
+def test_extract_metadata_rejects_non_single_video_posts(
+    monkeypatch: pytest.MonkeyPatch, info: dict[str, object]
+) -> None:
+    class FakeYoutubeDL:
+        def __init__(self, _: dict[str, object]) -> None: pass
+        def __enter__(self): return self
+        def __exit__(self, *_: object) -> None: pass
+        def extract_info(self, _: str, download: bool) -> dict[str, object]:
+            assert download is False
+            return info
+
+    monkeypatch.setattr("app.downloader.YoutubeDL", FakeYoutubeDL)
+    with pytest.raises(SingleVideoNotSupportedError, match="single video"):
+        extract_metadata("https://www.instagram.com/p/PHOTO/")
+```
+
+- [ ] **Step 5: Thêm một validation dùng chung cho metadata**
+
+Trong `app/downloader.py`, thêm error cha để API map cả playlist và bài ảnh về cùng
+mã nghiệp vụ; `PlaylistNotSupportedError` kế thừa error này để giữ compatibility:
+
+```python
+class SingleVideoNotSupportedError(MetadataExtractionError):
+    """The public link did not resolve to exactly one downloadable video."""
+
+
+class PlaylistNotSupportedError(SingleVideoNotSupportedError):
+    """Playlist, album and carousel results are outside the one-video scope."""
+```
+
+Gọi helper ngay sau khi `extract_info` trả về và trước `metadata_from_info`:
+
+```python
+def _require_single_video(info: dict[str, Any]) -> dict[str, Any]:
+    if info.get("_type") in {"playlist", "multi_video"} or info.get("entries") is not None:
+        raise PlaylistNotSupportedError("The link must resolve to one public video")
+    formats = info.get("formats")
+    has_video_format = formats is None or any(
+        item.get("vcodec") not in {None, "none"}
+        for item in formats
+        if isinstance(item, dict)
+    )
+    is_image = str(info.get("ext") or "").lower() in {"jpg", "jpeg", "png", "webp"}
+    if not has_video_format or info.get("vcodec") == "none" or is_image:
+        raise SingleVideoNotSupportedError("The link must resolve to one public video")
+    return info
+```
+
+Không thêm extractor hoặc website tải phụ.
+
+- [ ] **Step 6: Chạy test URL/downloader**
+
+Run:
+
+```powershell
+python -m pytest tests/test_platforms.py tests/test_downloader.py -q
+```
+
+Expected: PASS toàn bộ hai file test.
+
+- [ ] **Step 7: Commit**
+
+```powershell
+git add app/platforms.py app/downloader.py tests/test_platforms.py tests/test_downloader.py
+git commit -m "feat: support single-video Instagram posts"
+```
+
+### Task 2: Migration database cho nhiều bản tải cùng nguồn
+
+**Files:**
+- Modify: `app/database.py`
+- Test: `tests/test_database.py`
+
+- [ ] **Step 1: Viết test schema mới và migration dữ liệu cũ**
+
+Thêm các test:
+
+```python
+def test_initialize_migrates_legacy_unique_source_to_copy_numbers(tmp_path: Path) -> None:
+    path = tmp_path / "library.db"
+    connection = sqlite3.connect(path)
+    connection.executescript(LEGACY_VIDEOS_SCHEMA)
+    connection.execute(
+        "INSERT INTO videos (platform, platform_video_id, source_url, canonical_url, title, "
+        "status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        ("instagram", "abc", "source", "canonical", "title", "bank", "now", "now"),
+    )
+    connection.commit()
+    connection.close()
+
+    Database(path).initialize()
+    record = VideoRepository(Database(path)).get_by_platform_video_id("instagram", "abc")
+
+    assert record is not None
+    assert record.copy_number == 1
+
+
+def test_reserve_download_allocates_independent_forced_copy(tmp_path: Path) -> None:
+    repo = repository(tmp_path)
+    first, first_duplicate, _ = repo.reserve_download(video(), allow_duplicate=False)
+    second, second_duplicate, _ = repo.reserve_download(video(), allow_duplicate=True)
+
+    assert (first.copy_number, second.copy_number) == (1, 2)
+    assert first.id != second.id
+    assert (first_duplicate, second_duplicate) == (False, False)
+```
+
+`LEGACY_VIDEOS_SCHEMA` phải sao chép schema trước migration ngay trong test để thực sự kiểm tra nâng cấp database đang dùng.
+
+- [ ] **Step 2: Chạy test để xác nhận schema hiện tại không có `copy_number`**
+
+Run:
+
+```powershell
+python -m pytest tests/test_database.py::test_initialize_migrates_legacy_unique_source_to_copy_numbers tests/test_database.py::test_reserve_download_allocates_independent_forced_copy -q
+```
+
+Expected: FAIL vì `VideoRecord.copy_number` và `reserve_download` chưa tồn tại.
+
+- [ ] **Step 3: Thêm trường và schema đích**
+
+Thêm cuối các field mặc định của `VideoRecord`:
+
+```python
+copy_number: int = 1
+```
+
+Đổi import thành `from dataclasses import dataclass, replace`.
+
+Schema mới dùng:
+
+```sql
+copy_number INTEGER NOT NULL DEFAULT 1 CHECK (copy_number >= 1),
+UNIQUE(platform, platform_video_id, copy_number)
+```
+
+Thêm `copy_number` vào `_record_values`. `get_by_platform_video_id` phải trả bản mới nhất:
+
+```sql
+SELECT * FROM videos
+WHERE platform = ? AND platform_video_id = ?
+ORDER BY copy_number DESC
+LIMIT 1
+```
+
+- [ ] **Step 4: Thực hiện migration transaction-safe**
+
+Trong `Database.initialize`, nếu bảng tồn tại nhưng `PRAGMA table_info(videos)` chưa có `copy_number`, chạy trong cùng connection:
+
+```sql
+ALTER TABLE videos RENAME TO videos_legacy;
+CREATE TABLE videos (
+    id INTEGER PRIMARY KEY,
+    platform TEXT NOT NULL,
+    platform_video_id TEXT NOT NULL,
+    copy_number INTEGER NOT NULL DEFAULT 1 CHECK (copy_number >= 1),
+    source_url TEXT NOT NULL,
+    canonical_url TEXT NOT NULL,
+    title TEXT NOT NULL,
+    uploader TEXT,
+    duration_seconds REAL,
+    width INTEGER,
+    height INTEGER,
+    file_size INTEGER,
+    thumbnail_path TEXT,
+    file_path TEXT,
+    status TEXT NOT NULL CHECK (status IN (
+        'checking', 'downloading', 'processing', 'bank', 'used', 'missing', 'failed'
+    )),
+    progress_percent REAL,
+    error_code TEXT,
+    error_message TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    downloaded_at TEXT,
+    used_at TEXT,
+    UNIQUE(platform, platform_video_id, copy_number)
+);
+INSERT INTO videos (
+    id, platform, platform_video_id, copy_number, source_url, canonical_url, title,
+    uploader, duration_seconds, width, height, file_size, thumbnail_path, file_path,
+    status, progress_percent, error_code, error_message, created_at, updated_at,
+    downloaded_at, used_at
+)
+SELECT
+    id, platform, platform_video_id, 1, source_url, canonical_url, title,
+    uploader, duration_seconds, width, height, file_size, thumbnail_path, file_path,
+    status, progress_percent, error_code, error_message, created_at, updated_at,
+    downloaded_at, used_at
+FROM videos_legacy;
+DROP TABLE videos_legacy;
+```
+
+Sau đó tạo lại hai index hiện có.
+
+- [ ] **Step 5: Quyết định duplicate và cấp `copy_number` trong cùng `BEGIN IMMEDIATE`**
+
+Thêm method atomic; không kiểm tra duplicate ở một connection rồi insert ở connection khác:
+
+```python
+def reserve_download(
+    self, record: VideoRecord, *, allow_duplicate: bool
+) -> tuple[VideoRecord, bool, str]:
+    with self.database.connection() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        blocking = connection.execute(
+            "SELECT * FROM videos WHERE platform = ? AND platform_video_id = ? "
+            "AND status != 'failed' ORDER BY copy_number DESC LIMIT 1",
+            (record.platform, record.platform_video_id),
+        ).fetchone()
+        if blocking is not None and not allow_duplicate:
+            existing = _record_from_row(blocking)
+            return existing, True, existing.status
+        failed = connection.execute(
+            "SELECT * FROM videos WHERE platform = ? AND platform_video_id = ? "
+            "AND status = 'failed' ORDER BY copy_number DESC LIMIT 1",
+            (record.platform, record.platform_video_id),
+        ).fetchone()
+        if failed is not None:
+            return _record_from_row(failed), False, "retry"
+        next_number = connection.execute(
+            "SELECT COALESCE(MAX(copy_number), 0) + 1 FROM videos "
+            "WHERE platform = ? AND platform_video_id = ?",
+            (record.platform, record.platform_video_id),
+        ).fetchone()[0]
+        record_id = self._insert_with_connection(
+            connection, replace(record, copy_number=int(next_number))
+        )
+    inserted = self.get_by_id(record_id)
+    if inserted is None:
+        raise RuntimeError("Reserved video record was not found")
+    return inserted, False, "new" if inserted.copy_number == 1 else "copy"
+```
+
+Tách phần SQL insert hiện có thành `_insert_with_connection` để `insert` và
+`reserve_download` không lặp code. Thêm concurrency test với hai repository cùng
+database: hai lượt `allow_duplicate=False` đồng thời phải cho đúng một record mới
+và một duplicate, tổng số row bằng `1`.
+
+```python
+def _insert_with_connection(
+    self, connection: sqlite3.Connection, record: VideoRecord
+) -> int:
+    now = _timestamp()
+    values = _record_values(record)
+    values["created_at"] = record.created_at or now
+    values["updated_at"] = record.updated_at or now
+    columns = ", ".join(values)
+    placeholders = ", ".join(f":{column}" for column in values)
+    cursor = connection.execute(
+        f"INSERT INTO videos ({columns}) VALUES ({placeholders})", values
+    )
+    if cursor.lastrowid is None:
+        raise RuntimeError("Video insert did not return an id")
+    return int(cursor.lastrowid)
+```
+
+- [ ] **Step 6: Thêm truy vấn lịch sử rõ nghĩa**
+
+```python
+def get_latest_blocking(self, platform: str, platform_video_id: str) -> VideoRecord | None:
+    with self.database.connection() as connection:
+        row = connection.execute(
+            "SELECT * FROM videos WHERE platform = ? AND platform_video_id = ? "
+            "AND status != 'failed' ORDER BY copy_number DESC LIMIT 1",
+            (platform, platform_video_id),
+        ).fetchone()
+    return _record_from_row(row) if row else None
+```
+
+- [ ] **Step 7: Chạy database tests, kể cả concurrency và Windows handles**
+
+Run:
+
+```powershell
+python -m pytest tests/test_database.py -q
+```
+
+Expected: PASS; migration giữ nguyên ID/path/status cũ và hai thread không nhận cùng `copy_number`.
+
+- [ ] **Step 8: Commit**
+
+```powershell
+git add app/database.py tests/test_database.py
+git commit -m "feat: store multiple downloads per source video"
+```
+
+### Task 3: Tách kiểm tra link khỏi việc tạo record tải
+
+**Files:**
+- Modify: `app/catalog.py`
+- Test: `tests/test_catalog.py`
+
+- [ ] **Step 1: Viết test cho `inspect` không ghi database**
+
+```python
+def test_inspect_returns_metadata_without_creating_download_record(tmp_path: Path) -> None:
+    repo = repository(tmp_path)
+    result = catalog(repo).inspect("https://youtu.be/dQw4w9WgXcQ")
+
+    assert result.metadata.video_id == "dQw4w9WgXcQ"
+    assert result.duplicate is None
+    assert repo.list_videos()[1] == 0
+```
+
+Thêm test duplicate trực tiếp không gọi extractor khi chưa xác nhận, và
+`inspect(url, allow_duplicate=True)` phải gọi extractor để có `download_info` dùng
+cho bước tải.
+
+- [ ] **Step 2: Viết test reserve new/retry/forced copy**
+
+```python
+def test_reserve_creates_new_copy_only_after_confirmation(tmp_path: Path) -> None:
+    repo = repository(tmp_path)
+    service = catalog(repo)
+    first = service.reserve(metadata("source"), allow_duplicate=False)
+    repo.transition(first.record.id, "downloading")
+    repo.transition(first.record.id, "processing")
+    repo.transition(first.record.id, "bank")
+
+    blocked = service.reserve(metadata("source"), allow_duplicate=False)
+    forced = service.reserve(metadata("source"), allow_duplicate=True)
+
+    assert blocked.duplicate is True
+    assert forced.duplicate is False
+    assert forced.record.copy_number == 2
+```
+
+- [ ] **Step 3: Chạy test để xác nhận API catalog cũ tạo record quá sớm**
+
+Run:
+
+```powershell
+python -m pytest tests/test_catalog.py -q
+```
+
+Expected: FAIL vì chưa có `inspect` và `reserve`.
+
+- [ ] **Step 4: Thêm các result type mới**
+
+```python
+@dataclass(frozen=True, slots=True)
+class InspectionResult:
+    metadata: MediaMetadata
+    duplicate: VideoRecord | None
+    location: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class ReservationResult:
+    record: VideoRecord
+    duplicate: bool
+    location: str
+```
+
+- [ ] **Step 5: Implement `inspect`**
+
+```python
+def inspect(self, url: str, *, allow_duplicate: bool = False) -> InspectionResult:
+    hint = classify_url(url)
+    if hint.video_id is not None and not allow_duplicate:
+        existing = self.repository.get_latest_blocking(hint.platform, hint.video_id)
+        if existing is not None:
+            return InspectionResult(_metadata_from_record(existing), existing, existing.status)
+    metadata = self.metadata_extractor(hint.normalized_url)
+    if metadata.platform != hint.platform:
+        raise MetadataExtractionError("The link resolved to a different platform")
+    existing = self.repository.get_latest_blocking(metadata.platform, metadata.video_id)
+    return InspectionResult(metadata, existing, existing.status if existing else None)
+```
+
+- [ ] **Step 6: Implement `reserve`**
+
+Quy tắc chính xác:
+
+```python
+def reserve(self, metadata: MediaMetadata, *, allow_duplicate: bool) -> ReservationResult:
+    record, duplicate, location = self.repository.reserve_download(
+        _record(metadata), allow_duplicate=allow_duplicate
+    )
+    if duplicate:
+        return ReservationResult(record, True, location)
+    if location == "retry":
+        try:
+            record = self.repository.transition(record.id, "checking", **_metadata_changes(metadata))
+        except ValueError:
+            winner = self.repository.get_latest_blocking(metadata.platform, metadata.video_id)
+            if winner is None:
+                raise
+            return ReservationResult(winner, True, winner.status)
+    return ReservationResult(record, False, location)
+```
+
+Xóa đường `sqlite3.IntegrityError` cũ sau khi concurrency được xử lý tại repository.
+
+- [ ] **Step 7: Chạy catalog/database tests**
+
+Run:
+
+```powershell
+python -m pytest tests/test_catalog.py tests/test_database.py -q
+```
+
+Expected: PASS; `inspect` không tạo record, reserve forced tạo copy mới, failed retry tái sử dụng record failed.
+
+- [ ] **Step 8: Commit**
+
+```powershell
+git add app/catalog.py tests/test_catalog.py
+git commit -m "refactor: separate preview inspection from download records"
+```
+
+### Task 4: Xây framing model và phép tính FFmpeg
+
+**Files:**
+- Modify: `app/media.py`
+- Test: `tests/test_media.py`
+
+- [ ] **Step 1: Viết test validation và kích thước cho đủ sáu lựa chọn**
+
+```python
+@pytest.mark.parametrize(
+    ("ratio", "expected"),
+    [
+        ("16:9", (1920, 1080)),
+        ("4:5", (1080, 1350)),
+        ("2:3", (1080, 1620)),
+        ("1:1", (1080, 1080)),
+        ("9:16", (1080, 1920)),
+    ],
+)
+def test_frame_caps_match_the_1080_class_contract(ratio: str, expected: tuple[int, int]) -> None:
+    assert frame_cap(ratio) == expected
+
+
+@pytest.mark.parametrize(
+    "framing",
+    [
+        Framing("bad", "crop"),
+        Framing("16:9", None),
+        Framing("original", "crop"),
+        Framing("16:9", "crop", float("nan"), 0.5),
+        Framing("16:9", "crop", -0.1, 0.5),
+    ],
+)
+def test_framing_rejects_invalid_requests(framing: Framing) -> None:
+    with pytest.raises(ValueError):
+        framing.validate()
+```
+
+- [ ] **Step 2: Viết test crop focus**
+
+```python
+def test_crop_box_moves_across_the_only_overflow_axis() -> None:
+    left = crop_box(1920, 1080, "9:16", 0.0, 0.5)
+    center = crop_box(1920, 1080, "9:16", 0.5, 0.5)
+    right = crop_box(1920, 1080, "9:16", 1.0, 0.5)
+
+    assert left[1:] == center[1:] == right[1:]
+    assert left[0] == 0
+    assert left[0] < center[0] < right[0]
+    assert right[0] + right[2] <= 1920
+```
+
+- [ ] **Step 3: Chạy test để xác nhận framing chưa tồn tại**
+
+Run:
+
+```powershell
+python -m pytest tests/test_media.py -q
+```
+
+Expected: FAIL import `Framing`, `frame_cap` hoặc `crop_box`.
+
+- [ ] **Step 4: Thêm model tối thiểu và constant**
+
+```python
+FRAME_CAPS = {
+    "16:9": (1920, 1080),
+    "4:5": (1080, 1350),
+    "2:3": (1080, 1620),
+    "1:1": (1080, 1080),
+    "9:16": (1080, 1920),
+}
+
+
+@dataclass(frozen=True, slots=True)
+class Framing:
+    ratio: str = "original"
+    mode: str | None = None
+    focus_x: float = 0.5
+    focus_y: float = 0.5
+
+    def validate(self) -> None:
+        if self.ratio not in {"original", *FRAME_CAPS}:
+            raise ValueError("Unknown aspect ratio")
+        if self.ratio == "original" and self.mode is not None:
+            raise ValueError("Original ratio does not use a framing mode")
+        if self.ratio != "original" and self.mode not in {"fit", "crop"}:
+            raise ValueError("A framing mode is required")
+        if not all(math.isfinite(value) and 0.0 <= value <= 1.0 for value in (self.focus_x, self.focus_y)):
+            raise ValueError("Crop focus must be between zero and one")
+```
+
+- [ ] **Step 5: Implement kích thước không upscale và crop box số chẵn**
+
+`crop_box(width, height, ratio, focus_x, focus_y)` trả `(x, y, crop_width,
+crop_height)`; nếu nguồn rộng hơn tỷ lệ đích thì crop ngang, nếu nguồn cao hơn thì
+crop dọc. Mọi kích thước được tạo từ cùng một `unit` để tỷ lệ vẫn chính xác sau khi
+làm chẵn:
+
+```python
+def _ratio_size(limit_width: int, limit_height: int, ratio: str) -> tuple[int, int]:
+    ratio_width, ratio_height = (int(value) for value in ratio.split(":"))
+    unit = min(limit_width // ratio_width, limit_height // ratio_height)
+    while unit > 0 and ((ratio_width * unit) % 2 or (ratio_height * unit) % 2):
+        unit -= 1
+    if unit <= 0:
+        raise MediaProcessingError("The source is too small for an even output frame")
+    return ratio_width * unit, ratio_height * unit
+```
+
+`fit_canvas(width, height, ratio)` dùng đúng quy tắc:
+
+```python
+ratio_width, ratio_height = (int(value) for value in ratio.split(":"))
+target = ratio_width / ratio_height
+source = width / height
+cap_width, cap_height = FRAME_CAPS[ratio]
+if source >= target:
+    return _ratio_size(min(width, cap_width), cap_height, ratio)
+else:
+    return _ratio_size(cap_width, min(height, cap_height), ratio)
+```
+
+`crop_box` gọi `_ratio_size(width, height, ratio)` để lấy crop lớn nhất nằm trong
+nguồn, rồi tính `crop_x = round((width - crop_width) * focus_x)` và tương tự cho
+`crop_y`; cuối cùng kẹp vào `0..width-crop_width`/`0..height-crop_height`. Kích
+thước output crop gọi lại `_ratio_size(min(crop_width, cap_width),
+min(crop_height, cap_height), ratio)` nên không upscale và luôn đúng tỷ lệ.
+
+- [ ] **Step 6: Thêm `render_media` và giữ `normalize_media` là wrapper original**
+
+```python
+def normalize_media(source: Path, output: Path, **kwargs: object) -> MediaResult:
+    return render_media(source, output, Framing(), **kwargs)
+```
+
+Với `fit`, tạo filter graph bằng kích thước đã tính:
+
+```python
+filter_graph = (
+    "[0:v]split=2[bg][fg];"
+    f"[bg]scale={canvas_width}:{canvas_height}:force_original_aspect_ratio=increase,"
+    f"crop={canvas_width}:{canvas_height},boxblur=20:10,eq=brightness=-0.08[bg2];"
+    f"[fg]scale={canvas_width}:{canvas_height}:force_original_aspect_ratio=decrease[fg2];"
+    "[bg2][fg2]overlay=(W-w)/2:(H-h)/2,format=yuv420p[v]"
+)
+```
+
+Với `crop`, filter là:
+
+```python
+filter_graph = (
+    f"crop={crop_width}:{crop_height}:{crop_x}:{crop_y},"
+    f"scale={output_width}:{output_height},format=yuv420p"
+)
+```
+
+Map `[v]` hoặc `0:v:0`, luôn map `0:a:0`, dùng `libx264`, AAC, `+faststart`; chỉ original tương thích mới được stream-copy.
+
+- [ ] **Step 7: Chạy media unit tests**
+
+Run:
+
+```powershell
+python -m pytest tests/test_media.py -q
+```
+
+Expected: PASS các test args/filter hiện có và test framing mới.
+
+- [ ] **Step 8: Commit**
+
+```powershell
+git add app/media.py tests/test_media.py
+git commit -m "feat: render videos into selectable aspect ratios"
+```
+
+### Task 5: Kiểm chứng framing bằng FFmpeg thật
+
+**Files:**
+- Modify tests: `tests/test_media.py`
+
+- [ ] **Step 1: Thêm fixture video có vùng màu để kiểm tra crop focus**
+
+Thêm helper cụ thể:
+
+```python
+def make_test_video(path: Path, *, size: str = "600x400") -> Path:
+    subprocess.run(
+        [
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i",
+            f"color=red:size={size}:duration=0.3[red];"
+            f"color=blue:size={size}:duration=0.3[blue];"
+            "[red]crop=iw/2:ih:0:0[left];[blue]crop=iw/2:ih:iw/2:0[right];"
+            "[left][right]hstack=inputs=2[v]",
+            "-f", "lavfi", "-i", "sine=frequency=1000:duration=0.3",
+            "-map", "[v]", "-map", "1:a:0", "-c:v", "ffv1", "-c:a", "pcm_s16le",
+            str(path),
+        ],
+        check=True,
+        timeout=30,
+    )
+    return path
+```
+
+Render `1:1 crop` với `focus_x=0` và `focus_x=1`; dùng `ffmpeg -frames:v 1`
+đọc một frame của mỗi output và xác nhận màu trung bình của bản trái/bản phải khác
+nhau theo hướng mong đợi.
+
+- [ ] **Step 2: Thêm test tham số hóa cho mọi tỷ lệ và hai mode**
+
+```python
+@pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="FFmpeg tools are absent")
+@pytest.mark.parametrize("ratio", ["16:9", "4:5", "2:3", "1:1", "9:16"])
+@pytest.mark.parametrize("mode", ["fit", "crop"])
+def test_real_ffmpeg_renders_bounded_ratio_with_audio(
+    tmp_path: Path, ratio: str, mode: str
+) -> None:
+    source = make_test_video(tmp_path / "source.mkv", size="600x400")
+    result = render_media(source, tmp_path / f"{ratio.replace(':', '-')}-{mode}.mp4", Framing(ratio, mode))
+    cap_width, cap_height = frame_cap(ratio)
+
+    assert result.probe.width * int(ratio.split(":")[1]) == result.probe.height * int(ratio.split(":")[0])
+    assert result.probe.width <= cap_width
+    assert result.probe.height <= cap_height
+    assert result.probe.video_codec == "h264"
+    assert result.probe.audio_codec == "aac"
+```
+
+- [ ] **Step 3: Chạy riêng real FFmpeg tests**
+
+Run:
+
+```powershell
+python -m pytest tests/test_media.py -q -k "real_ffmpeg"
+```
+
+Expected: PASS; nếu crop focus sai, test màu frame phải FAIL trước khi sửa phép nội suy.
+
+- [ ] **Step 4: Commit test chứng minh media thực tế**
+
+```powershell
+git add tests/test_media.py
+git commit -m "test: verify real FFmpeg aspect rendering"
+```
+
+### Task 6: Chuyển DownloadManager thành vòng đời preview hai giai đoạn
+
+**Files:**
+- Modify: `app/jobs.py`
+- Test: `tests/test_jobs.py`
+
+- [ ] **Step 1: Viết test prepare dừng ở `preview_ready`**
+
+```python
+def test_prepare_downloads_browser_compatible_preview_without_creating_record(tmp_path: Path) -> None:
+    manager, repo, library = preview_manager(tmp_path)
+    try:
+        started = manager.prepare("https://youtu.be/dQw4w9WgXcQ")
+        ready = wait_for(manager, started.preview_id, "preview_ready")
+        preview = manager.preview_path(started.preview_id)
+    finally:
+        manager.close()
+
+    assert preview.name == "preview.mp4"
+    assert preview.is_file()
+    assert ready.record_id is None
+    assert repo.list_videos()[1] == 0
+```
+
+- [ ] **Step 2: Viết test duplicate/cancel/finalize/retry**
+
+Các assertion bắt buộc:
+
+```python
+assert duplicate.stage == "duplicate"
+assert media_downloader_calls == []
+assert manager.cancel(preview_id).stage == "cancelled"
+assert not preview_dir.exists()
+assert completed.stage == "completed"
+assert completed.record_id is not None
+assert repo.get_by_id(completed.record_id).copy_number == 2
+```
+
+Finalize lỗi phải giữ `preview.mp4`, record thành `failed`, và lần finalize kế tiếp tái sử dụng record failed thay vì cấp copy mới.
+
+- [ ] **Step 3: Chạy jobs tests để thấy manager cũ finalize ngay**
+
+Run:
+
+```powershell
+python -m pytest tests/test_jobs.py -q
+```
+
+Expected: FAIL vì chưa có `prepare`, `finalize`, `cancel`, `preview_path` và `preview_id`.
+
+- [ ] **Step 4: Mở rộng snapshot và session nội bộ**
+
+```python
+@dataclass(frozen=True, slots=True)
+class JobSnapshot:
+    stage: str
+    url: str
+    preview_id: str
+    record_id: int | None = None
+    location: str | None = None
+    progress_percent: float | None = None
+    speed_bytes_per_second: float | None = None
+    total_bytes: int | None = None
+    title: str | None = None
+    width: int | None = None
+    height: int | None = None
+    error_code: str | None = None
+    error_message: str | None = None
+
+
+@dataclass(slots=True)
+class PreviewSession:
+    preview_id: str
+    url: str
+    allow_duplicate: bool
+    metadata: MediaMetadata | None
+    job_dir: Path
+    preview_path: Path | None
+    record_id: int | None
+    touched_at: float
+```
+
+Manager chỉ giữ một `PreviewSession`; `PREVIEW_TTL_SECONDS = 3600`.
+
+- [ ] **Step 5: Implement prepare worker**
+
+`prepare(url, allow_duplicate=False)` tạo ID UUID, kiểm tra busy/closed, tạo snapshot `checking`, rồi worker:
+
+1. `catalog.inspect(url, allow_duplicate=allow_duplicate)`.
+2. Nếu có duplicate và chưa cho phép, trả stage `duplicate`, không tạo thư mục và không tải media.
+3. Tạo `job_dir = self.library.temp_dir / preview_id`, rồi truyền chính thư mục
+   này cho downloader hiện có; downloader trả về đường dẫn source cụ thể.
+4. Gọi `normalize_media(source, job_dir / "preview.mp4")` để stream preview luôn là H.264/AAC MP4.
+5. Lưu session metadata/path và trả stage `preview_ready`.
+
+Không gọi `catalog.reserve` trong prepare.
+
+`_failure` map `SingleVideoNotSupportedError` thành `error_code="single_video_required"`;
+`PlaylistNotSupportedError` không còn rơi vào lỗi `general`.
+
+- [ ] **Step 6: Implement finalize**
+
+`finalize(preview_id, framing)` phải:
+
+1. Kiểm tra đúng session, chưa hết hạn và không có future đang chạy.
+2. Trong worker, gọi `catalog.reserve(metadata, allow_duplicate=session.allow_duplicate)`.
+3. Transition `checking -> downloading -> processing` với progress `100`; không tải network lần hai.
+4. Gọi `render_media(preview.mp4, final.mp4, framing)`.
+5. Dùng `Library.place_completed`, thumbnail và transition `processing -> bank` giống code an toàn hiện có.
+6. Sau commit thành công, xóa session temp; khi FFmpeg lỗi, giữ preview và `record_id` để retry.
+
+- [ ] **Step 7: Implement cancel, expiry và close**
+
+- `cancel(preview_id)` không được chạy khi finalize đang ghi placement.
+- `preview_path(preview_id)` chỉ trả file regular nằm đúng trong session directory.
+- Trước prepare/status/finalize, nếu `time.monotonic() - touched_at > 3600`, xóa session và trả lỗi expired.
+- `close()` chờ worker rồi dọn session không có placement journal.
+- Startup cleanup hiện có của `Library.initialize()` tiếp tục xóa preview bị bỏ lại sau container restart; không thêm scheduler.
+
+- [ ] **Step 8: Chạy jobs/startup tests**
+
+Run:
+
+```powershell
+python -m pytest tests/test_jobs.py tests/test_startup.py -q
+```
+
+Expected: PASS; crash recovery và placement journal cũ không bị yếu đi.
+
+- [ ] **Step 9: Commit**
+
+```powershell
+git add app/jobs.py tests/test_jobs.py
+git commit -m "feat: add two-stage video preview jobs"
+```
+
+### Task 7: Thêm Preview API và stream tạm an toàn
+
+**Files:**
+- Modify: `app/api.py`
+- Test: `tests/test_api.py`
+
+- [ ] **Step 1: Viết test request validation**
+
+```python
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"ratio": "bad", "mode": "crop", "focus_x": 0.5, "focus_y": 0.5},
+        {"ratio": "16:9", "mode": None, "focus_x": 0.5, "focus_y": 0.5},
+        {"ratio": "original", "mode": "fit", "focus_x": 0.5, "focus_y": 0.5},
+        {"ratio": "16:9", "mode": "crop", "focus_x": 1.1, "focus_y": 0.5},
+    ],
+)
+def test_finalize_rejects_invalid_framing(tmp_path: Path, payload: dict[str, object]) -> None:
+    with client(tmp_path) as api:
+        response = api.post("/api/previews/example/finalize", json=payload)
+    assert response.status_code == 422
+```
+
+- [ ] **Step 2: Viết test đầy đủ cho endpoints**
+
+Test các route:
+
+```text
+POST   /api/previews
+GET    /api/previews/{id}
+GET    /api/previews/{id}/stream
+HEAD   /api/previews/{id}/stream
+POST   /api/previews/{id}/finalize
+DELETE /api/previews/{id}
+```
+
+Duplicate phải trả snapshot `stage=duplicate` và `record_id/location`, không trả HTTP lỗi chung. Preview stream phải cover full, suffix range, open range, invalid range `416`, zero-byte và symlink/unmanaged path.
+
+- [ ] **Step 3: Chạy API tests để xác nhận routes chưa tồn tại**
+
+Run:
+
+```powershell
+python -m pytest tests/test_api.py -q
+```
+
+Expected: FAIL `404` tại `/api/previews`.
+
+- [ ] **Step 4: Thêm request models có cross-field validation**
+
+```python
+class PreviewRequest(BaseModel):
+    url: str
+    allow_duplicate: bool = False
+
+
+class FinalizeRequest(BaseModel):
+    ratio: Literal["original", "16:9", "4:5", "2:3", "1:1", "9:16"]
+    mode: Literal["fit", "crop"] | None = None
+    focus_x: float = Field(default=0.5, ge=0.0, le=1.0, allow_inf_nan=False)
+    focus_y: float = Field(default=0.5, ge=0.0, le=1.0, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def validate_mode(self) -> "FinalizeRequest":
+        if self.ratio == "original" and self.mode is not None:
+            raise ValueError("Original ratio does not use a mode")
+        if self.ratio != "original" and self.mode is None:
+            raise ValueError("A framing mode is required")
+        return self
+```
+
+- [ ] **Step 5: Implement routes và stable errors**
+
+Map exception thành code:
+
+```text
+UnsupportedUrlError -> unsupported_url (422)
+DownloadBusyError -> download_busy (409)
+unknown preview -> preview_not_found (404)
+expired preview -> preview_expired (410)
+invalid state -> preview_state (409)
+unsafe/missing preview file -> preview_unavailable (404/503)
+```
+
+Xóa hoặc chuyển UI khỏi `/api/downloads`; không giữ hai pipeline chạy song song.
+
+- [ ] **Step 6: Tái sử dụng một helper HTTP Range**
+
+Tách phần hiện có thành:
+
+```python
+def _stream_path(path: Path, request: Request) -> Response:
+    size = path.stat().st_size
+    byte_range = _parse_range(request.headers.get("range"), size)
+    headers = {"Accept-Ranges": "bytes"}
+    if byte_range is None:
+        start, end, status_code = 0, size - 1, 200
+    elif byte_range is False:
+        headers["Content-Range"] = f"bytes */{size}"
+        return Response(status_code=416, headers=headers)
+    else:
+        start, end = byte_range
+        status_code = 206
+        headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+    length = max(0, end - start + 1)
+    headers["Content-Length"] = str(length)
+    if request.method == "HEAD":
+        return Response(status_code=status_code, headers=headers, media_type="video/mp4")
+    handle = path.open("rb")
+    return StreamingResponse(
+        _file_chunks(handle, start, length),
+        status_code=status_code,
+        headers=headers,
+        media_type="video/mp4",
+    )
+```
+
+Route thư viện vẫn resolve/lock/reconcile trước khi gọi helper; route preview lấy path từ manager rồi gọi cùng helper. Không nhận path từ request.
+
+- [ ] **Step 7: Chạy API/UI route regression**
+
+Run:
+
+```powershell
+python -m pytest tests/test_api.py tests/test_ui.py tests/test_health.py -q
+```
+
+Expected: PASS, bao gồm video library stream cũ.
+
+- [ ] **Step 8: Commit**
+
+```powershell
+git add app/api.py tests/test_api.py
+git commit -m "feat: expose preview and finalize API"
+```
+
+### Task 8: Thêm UI preview responsive và helper kéo crop
+
+**Files:**
+- Modify: `app/static/index.html`
+- Modify: `app/static/app.css`
+- Modify: `app/static/ui_helpers.js`
+- Test: `tests/test_ui.py`
+
+- [ ] **Step 1: Viết test markup/CSS trước**
+
+Assert `index.html` có các ID:
+
+```python
+for element_id in (
+    "preview-panel", "preview-frame", "preview-background", "preview-video",
+    "preview-drag-surface", "preview-ratio", "preview-mode-fit",
+    "preview-mode-crop", "preview-save", "preview-cancel",
+):
+    assert f'id="{element_id}"' in index
+```
+
+Assert CSS có `aspect-ratio`, `.is-fit`, `.is-crop`, `object-fit: cover`, `object-position`, breakpoint `520px` và `prefers-reduced-motion` vẫn còn.
+
+- [ ] **Step 2: Viết test Node cho drag/keyboard focus**
+
+Thêm helper tests:
+
+```javascript
+assert.deepStrictEqual(h.cropFocusFromDrag(0.5, 0.5, 50, 0, 200, 0), { x: 0.25, y: 0.5 });
+assert.deepStrictEqual(h.cropFocusFromDrag(0.5, 0.5, -500, 0, 200, 0), { x: 1, y: 0.5 });
+assert.deepStrictEqual(h.nudgeCropFocus(0.5, 0.5, "ArrowRight", 0.02), { x: 0.52, y: 0.5 });
+assert.deepStrictEqual(h.nudgeCropFocus(0.01, 0.5, "ArrowLeft", 0.02), { x: 0, y: 0.5 });
+```
+
+- [ ] **Step 3: Chạy UI tests để thấy markup/helper chưa tồn tại**
+
+Run:
+
+```powershell
+python -m pytest tests/test_ui.py -q
+```
+
+Expected: FAIL ở ID preview và helper mới.
+
+- [ ] **Step 4: Thêm markup preview**
+
+Đặt sau `job-card` và trước `download-notice`:
+
+```html
+<section id="preview-panel" class="preview-panel" hidden aria-labelledby="preview-title">
+  <div class="preview-head">
+    <div><p class="kicker">Xem trước</p><h3 id="preview-title">Căn khung video</h3></div>
+    <button id="preview-cancel" class="icon-button" type="button" aria-label="Hủy video tạm">×</button>
+  </div>
+  <div id="preview-frame" class="preview-frame is-original">
+    <video id="preview-background" muted playsinline aria-hidden="true"></video>
+    <video id="preview-video" controls playsinline preload="metadata"></video>
+    <div id="preview-drag-surface" tabindex="0" role="application"
+         aria-label="Kéo hoặc dùng phím mũi tên để căn vùng cắt" hidden></div>
+  </div>
+  <div class="preview-controls">
+    <label for="preview-ratio">Tỷ lệ</label>
+    <select id="preview-ratio">
+      <option value="original">Nguyên bản</option>
+      <option value="16:9">16:9</option>
+      <option value="4:5">4:5</option>
+      <option value="2:3">2:3</option>
+      <option value="1:1">1:1</option>
+      <option value="9:16">9:16</option>
+    </select>
+    <fieldset id="preview-mode">
+      <legend>Cách đặt video</legend>
+      <label><input id="preview-mode-fit" type="radio" name="preview-mode" value="fit" checked> Giữ toàn bộ</label>
+      <label><input id="preview-mode-crop" type="radio" name="preview-mode" value="crop"> Cắt đầy khung</label>
+    </fieldset>
+    <button id="preview-save" class="primary-button" type="button">Lưu vào Bank</button>
+  </div>
+</section>
+```
+
+Select chứa đúng `original`, `16:9`, `4:5`, `2:3`, `1:1`, `9:16`; radio dùng value `fit` và `crop`.
+
+- [ ] **Step 5: Thêm CSS không che native controls**
+
+- `preview-frame` dùng CSS variable `--preview-ratio` và `aspect-ratio`.
+- Background/video cùng `position:absolute; inset:0`.
+- Fit: background `object-fit:cover; filter:blur(18px) brightness(.72); transform:scale(1.08)`; foreground `object-fit:contain`.
+- Crop: ẩn background; foreground `object-fit:cover; object-position:var(--focus-x) var(--focus-y)`.
+- Drag surface dùng `inset:0 0 52px` để chừa native controls, cursor `grab/grabbing`.
+- Mobile xếp controls một cột và giới hạn preview không vượt viewport.
+
+- [ ] **Step 6: Implement pure helpers**
+
+```javascript
+function clamp01(value) { return Math.min(1, Math.max(0, Number(value) || 0)); }
+
+function cropFocusFromDrag(x, y, deltaX, deltaY, overflowX, overflowY) {
+  return {
+    x: overflowX > 0 ? clamp01(x - deltaX / overflowX) : 0.5,
+    y: overflowY > 0 ? clamp01(y - deltaY / overflowY) : 0.5,
+  };
+}
+
+function nudgeCropFocus(x, y, key, step = 0.02) {
+  const moves = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] };
+  if (!moves[key]) return { x, y };
+  return { x: clamp01(x + moves[key][0]), y: clamp01(y + moves[key][1]) };
+}
+```
+
+Export cả ba helper.
+
+- [ ] **Step 7: Chạy UI tests**
+
+Run:
+
+```powershell
+python -m pytest tests/test_ui.py -q
+```
+
+Expected: PASS markup, CSS và Node helper.
+
+- [ ] **Step 8: Commit**
+
+```powershell
+git add app/static/index.html app/static/app.css app/static/ui_helpers.js tests/test_ui.py
+git commit -m "feat: add responsive crop preview controls"
+```
+
+### Task 9: Nối UI vào preview API và duplicate confirmation
+
+**Files:**
+- Modify: `app/static/app.js`
+- Modify: `app/static/ui_helpers.js`
+- Test: `tests/test_ui.py`
+
+- [ ] **Step 1: Viết helper test cho thông báo duplicate mới**
+
+Thay assertion chặn cũ bằng:
+
+```javascript
+assert.strictEqual(
+  h.duplicateConfirmationMessage("used"),
+  "Video này đã có trong lịch sử và hiện nằm trong Used. Bạn có muốn tải thêm một bản mới không?"
+);
+```
+
+Thêm `previewStageLabel` cho `checking`, `downloading`, `preview_ready`, `processing`, `completed`, `failed`, `cancelled`.
+
+- [ ] **Step 2: Chạy UI tests để thấy copy cũ vẫn nói chặn tải**
+
+Run:
+
+```powershell
+python -m pytest tests/test_ui.py -q
+```
+
+Expected: FAIL tại message/helper mới.
+
+- [ ] **Step 3: Thêm state preview**
+
+Trong `app.js`:
+
+```javascript
+previewId: null,
+previewStage: null,
+previewFocus: { x: 0.5, y: 0.5 },
+previewSourceSize: { width: 0, height: 0 },
+previewPoll: null,
+drag: null,
+```
+
+Khi submit, gọi `POST /api/previews` với `{url, allow_duplicate:false}` và poll `GET /api/previews/{id}`.
+
+- [ ] **Step 4: Implement duplicate confirmation**
+
+Khi stage `duplicate`:
+
+```javascript
+const confirmed = window.confirm(helpers.duplicateConfirmationMessage(snapshot.location));
+if (confirmed) {
+  await startPreview(url, true);
+} else {
+  resetDownloadForm();
+}
+```
+
+Không tải media trước lần xác nhận; nút submit bị disable trong lúc request/poll.
+
+- [ ] **Step 5: Hiện và đồng bộ video preview**
+
+Khi `preview_ready`:
+
+```javascript
+const source = `/api/previews/${encodeURIComponent(snapshot.preview_id)}/stream`;
+el["preview-video"].src = source;
+el["preview-background"].src = source;
+```
+
+Đồng bộ background muted theo `play`, `pause`, `seeking`, `ratechange` của foreground. Chỉ gọi `background.play()` sau sự kiện play của người dùng; bỏ qua promise rejection do autoplay policy.
+
+- [ ] **Step 6: Implement ratio/mode/focus preview**
+
+- Original: `is-original`, ratio lấy từ `videoWidth/videoHeight`, ẩn mode và drag.
+- Fit: `is-fit`, hiện background, focus về `0.5/0.5`.
+- Crop: `is-crop`, hiện drag, cập nhật `--focus-x`/`--focus-y` theo phần trăm.
+- Pointer down lưu focus ban đầu và tọa độ; pointer move gọi `cropFocusFromDrag` với overflow pixel tính từ tỷ lệ nguồn/khung.
+- Arrow keys gọi `nudgeCropFocus`; `Shift+Arrow` dùng bước `0.1`.
+
+- [ ] **Step 7: Implement finalize và cancel**
+
+Save gửi:
+
+```javascript
+{
+  ratio: el["preview-ratio"].value,
+  mode: ratio === "original" ? null : selectedMode(),
+  focus_x: state.previewFocus.x,
+  focus_y: state.previewFocus.y,
+}
+```
+
+Sau đó poll cùng preview ID đến `completed`; refresh library và reset UI. Cancel gọi `DELETE /api/previews/{id}`, dừng cả hai video, revoke state và đưa focus về URL input.
+
+- [ ] **Step 8: Map lỗi mới sang tiếng Việt**
+
+Thêm tối thiểu:
+
+```javascript
+preview_not_found: "Phiên xem trước không còn tồn tại.",
+preview_expired: "Phiên xem trước đã hết hạn. Hãy dán lại liên kết.",
+preview_state: "Video đang ở bước khác nên chưa thể thực hiện thao tác này.",
+preview_unavailable: "Không đọc được video xem trước.",
+single_video_required: "Liên kết phải là một bài công khai chứa đúng một video.",
+```
+
+Sửa nhãn input thành “TikTok, Instagram video hoặc YouTube”.
+
+- [ ] **Step 9: Chạy UI/API regression**
+
+Run:
+
+```powershell
+python -m pytest tests/test_ui.py tests/test_api.py -q
+```
+
+Expected: PASS; helper cũ cho Bank/Used, tabs, player và Settings vẫn đạt.
+
+- [ ] **Step 10: Commit**
+
+```powershell
+git add app/static/app.js app/static/ui_helpers.js tests/test_ui.py
+git commit -m "feat: connect preview framing workflow to the UI"
+```
+
+### Task 10: Regression, Docker và live smoke trên thư viện thật
+
+**Files:**
+- Modify: `README.md`
+- Modify: `docs/live-smoke-2026-08-24.md`
+- Modify: `implementation_plan.md`
+
+- [ ] **Step 1: Cập nhật tài liệu hành vi mới**
+
+README phải nói rõ:
+
+- Instagram hỗ trợ Reel và `/p/` một video.
+- Preview tải một nguồn tạm trước khi lưu.
+- Các tỷ lệ và hai chế độ framing.
+- Link trùng hỏi xác nhận và tạo file mới.
+- Preview tạm tự dọn sau một giờ hoặc khi restart.
+
+- [ ] **Step 2: Chạy toàn bộ automated verification**
+
+Run:
+
+```powershell
+python -m pytest
+python -m compileall -q app tests
+python -m pip check
+git diff --check
+```
+
+Expected: tất cả tests PASS; chỉ các skip phụ thuộc FFmpeg/Node/Docker được ghi rõ bởi pytest.
+
+- [ ] **Step 3: Build image và chạy Docker system tests**
+
+Run:
+
+```powershell
+python -m pytest tests/test_docker_system.py tests/test_docker_bind_mount.py -q
+docker compose build
+```
+
+Expected: Docker tests PASS và image build không lỗi.
+
+- [ ] **Step 4: Recreate deployment localhost hiện tại**
+
+Run:
+
+```powershell
+docker compose up -d --build
+docker compose ps
+```
+
+Expected: `local-video-downloader-app-1` healthy, bind `127.0.0.1:34567->8000`, mount `C:\Workspaces\video\_downloaded` và restart policy `unless-stopped`.
+
+- [ ] **Step 5: Live smoke Instagram `/p/`**
+
+Dùng URL:
+
+```text
+https://www.instagram.com/p/DT9-OHYE-In/
+```
+
+Thực hiện:
+
+1. Prepare và chờ video thật phát được trong preview.
+2. Lưu bản `9:16 crop` với focus lệch khỏi giữa.
+3. Dán lại link, xác nhận cảnh báo, lưu thêm bản `1:1 fit`.
+4. Xác nhận `Bank/` có hai file/dòng riêng và database có cùng video ID với `copy_number` 1 và 2.
+5. Chuyển một bản sang `Used/`, xác nhận bản còn lại vẫn ở `Bank/`.
+
+- [ ] **Step 6: Probe hai file đầu ra**
+
+Lấy đúng hai path mới nhất từ SQLite rồi probe từng file, không dùng glob:
+
+```powershell
+$videoPaths = python -c "import sqlite3; p=r'C:\Workspaces\video\_downloaded\.downloader\library.db'; c=sqlite3.connect(p); print('\n'.join(r[0] for r in c.execute('SELECT file_path FROM videos WHERE platform=? AND platform_video_id=? AND status IN (?,?) ORDER BY copy_number DESC LIMIT 2', ('instagram','DT9-OHYE-In','bank','used')) if r[0]))"
+foreach ($videoPath in $videoPaths) {
+  $absoluteVideoPath = Join-Path 'C:\Workspaces\video\_downloaded' $videoPath
+  ffprobe -v error -show_entries format=format_name:stream=codec_type,codec_name,width,height,pix_fmt -of json $absoluteVideoPath
+}
+```
+
+Expected:
+
+- `9:16`: width/height đúng `9/16`, không vượt `1080x1920`.
+- `1:1`: width bằng height, không vượt `1080x1080`.
+- Cả hai: MP4, H.264, `yuv420p`, AAC và có audio stream.
+
+Expected: `$videoPaths.Count` bằng `2`; cả hai path được lấy từ database và nằm dưới
+`Bank/` hoặc `Used/`.
+
+- [ ] **Step 7: Regression ba nền tảng**
+
+Kiểm tra một lượt prepare/preview/cancel hoặc finalize với các URL đã ghi nhận:
+
+```text
+TikTok:   https://www.tiktok.com/@zee_styledit_/video/7675417576897252639
+Instagram Reel: https://www.instagram.com/reel/CDUMkliABpa/
+YouTube:  https://www.youtube.com/shorts/18NGQq7p3LY
+```
+
+Nếu TikTok gặp JS challenge bên ngoài, ghi nguyên error vào live-smoke; không thêm cookie, proxy, login hoặc dịch vụ tải phụ.
+
+- [ ] **Step 8: Kiểm tra UI desktop và mobile**
+
+Tại `http://127.0.0.1:34567`:
+
+- Desktop: preview không tràn panel, native controls dùng được, drag không che 52px controls.
+- Cửa sổ hẹp khoảng `390x844`: ratio/mode xếp một cột, video không tràn ngang.
+- Keyboard: Tab tới drag surface, Arrow/Shift+Arrow đổi focus, Escape vẫn đóng dialogs cũ.
+- Console: không có error/warning do code ứng dụng.
+
+- [ ] **Step 9: Ghi bằng chứng và đánh dấu acceptance**
+
+Cập nhật `docs/live-smoke-2026-08-24.md` với URL, preview state, hai record ID/copy number, file path, ffprobe output tóm tắt, Bank/Used move và container health. Đánh dấu các checkbox Phase 7 trong mục 3 và mục này dựa trên bằng chứng thực tế, không dựa trên cấu hình dự kiến.
+
+- [ ] **Step 10: Final verification commit**
+
+```powershell
+git add README.md docs/live-smoke-2026-08-24.md implementation_plan.md
+git commit -m "docs: record preview framing verification"
+git status --short
+```
+
+Expected: commit tài liệu thành công và working tree sạch.
