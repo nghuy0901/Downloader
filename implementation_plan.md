@@ -673,6 +673,8 @@ git commit -m "feat: support single-video Instagram posts"
 Thêm các test:
 
 ```python
+import app.database as database_module
+
 def test_initialize_migrates_legacy_unique_source_to_copy_numbers(tmp_path: Path) -> None:
     path = tmp_path / "library.db"
     connection = sqlite3.connect(path)
@@ -737,6 +739,7 @@ def test_confirmed_duplicate_allocates_fresh_copy_not_unrelated_failed_row(tmp_p
     repo = repository(tmp_path)
     first, _, _ = repo.reserve_download(video(), allow_duplicate=False)
     repo.transition(first.id, "downloading")
+    repo.transition(first.id, "processing")
     repo.transition(first.id, "bank")
     failed_copy, _, _ = repo.reserve_download(video(), allow_duplicate=True)
     repo.transition(failed_copy.id, "failed")
@@ -752,15 +755,20 @@ def test_retry_record_id_reuses_exact_failed_row(tmp_path: Path) -> None:
     repo = repository(tmp_path)
     first, _, _ = repo.reserve_download(video(), allow_duplicate=False)
     repo.transition(first.id, "downloading")
+    repo.transition(first.id, "processing")
     repo.transition(first.id, "bank")
-    second, _, _ = repo.reserve_download(video(), allow_duplicate=True)
-    repo.transition(second.id, "failed")
+    older, _, _ = repo.reserve_download(video(), allow_duplicate=True)
+    repo.transition(older.id, "failed")
+    newer, _, _ = repo.reserve_download(video(), allow_duplicate=True)
+    repo.transition(newer.id, "failed")
     retried, duplicate, location = repo.reserve_download(
-        video(), allow_duplicate=False, retry_record_id=second.id
+        video(), allow_duplicate=False, retry_record_id=older.id
     )
 
-    assert retried.id == second.id
+    assert retried.id == older.id
     assert retried.id != first.id
+    assert retried.id != newer.id
+    assert repo.get_by_id(newer.id).status == "failed"
     assert duplicate is False
     assert location == "retry"
 ```
@@ -1026,16 +1034,21 @@ def test_retry_one_failed_preview_uses_that_exact_record(tmp_path: Path) -> None
     service = catalog(repo)
     first = service.reserve(metadata("source"), allow_duplicate=False)
     repo.transition(first.record.id, "downloading")
+    repo.transition(first.record.id, "processing")
     repo.transition(first.record.id, "bank")
-    other = service.reserve(metadata("source"), allow_duplicate=True)
-    repo.transition(other.record.id, "failed")
+    older = service.reserve(metadata("source"), allow_duplicate=True)
+    repo.transition(older.record.id, "failed")
+    newer = service.reserve(metadata("source"), allow_duplicate=True)
+    repo.transition(newer.record.id, "failed")
 
     retried = service.reserve(
-        metadata("source"), allow_duplicate=False, retry_record_id=other.record.id
+        metadata("source"), allow_duplicate=False, retry_record_id=older.record.id
     )
 
-    assert retried.record.id == other.record.id
+    assert retried.record.id == older.record.id
     assert retried.record.id != first.record.id
+    assert retried.record.id != newer.record.id
+    assert repo.get_by_id(newer.record.id).status == "failed"
 ```
 
 - [ ] **Step 3: Chạy test để xác nhận API catalog cũ tạo record quá sớm**
