@@ -32,8 +32,8 @@ class VideoCatalog:
     def prepare(self, url: str) -> PreparationResult:
         hint = classify_url(url)
         if hint.video_id is not None:
-            existing = self.repository.get_by_platform_video_id(hint.platform, hint.video_id)
-            if existing is not None and self.repository.blocks_duplicate(existing):
+            existing = self.repository.get_latest_blocking(hint.platform, hint.video_id)
+            if existing is not None:
                 return PreparationResult(
                     record=existing,
                     metadata=_metadata_from_record(existing),
@@ -43,13 +43,19 @@ class VideoCatalog:
         metadata = self.metadata_extractor(hint.normalized_url)
         if metadata.platform != hint.platform:
             raise MetadataExtractionError("The link resolved to a different platform")
-        existing = self.repository.get_by_platform_video_id(metadata.platform, metadata.video_id)
+        existing = self.repository.get_latest_blocking(metadata.platform, metadata.video_id)
+        if existing is None:
+            existing = self.repository.get_by_platform_video_id(metadata.platform, metadata.video_id)
         if existing is not None:
             return self._existing(existing, metadata)
         try:
             record = self.repository.insert(_record(metadata))
         except sqlite3.IntegrityError:
-            winner = self.repository.get_by_platform_video_id(metadata.platform, metadata.video_id)
+            winner = self.repository.get_latest_blocking(metadata.platform, metadata.video_id)
+            if winner is None:
+                winner = self.repository.get_by_platform_video_id(
+                    metadata.platform, metadata.video_id
+                )
             if winner is None:
                 raise
             return self._existing(winner, metadata)

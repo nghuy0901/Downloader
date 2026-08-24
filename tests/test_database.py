@@ -321,7 +321,7 @@ def test_confirmed_duplicate_allocates_after_failed_copy_instead_of_reusing_it(
     assert reserved.copy_number == 3
     assert reserved.status == "checking"
     assert duplicate is False
-    assert location == "new"
+    assert location == "copy"
     assert repo.get_by_id(failed.id) == failed
 
 

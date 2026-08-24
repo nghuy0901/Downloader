@@ -83,6 +83,24 @@ def test_prepare_returns_existing_blocking_status_without_mutating_it(
     assert repo.get_by_id(existing.id) == existing
 
 
+def test_prepare_prefers_older_blocking_copy_over_newer_failed_copy(tmp_path: Path) -> None:
+    repo = repository(tmp_path)
+    bank = repo.insert(replace(stored_record("bank"), copy_number=1))
+    failed = repo.insert(replace(stored_record("failed"), copy_number=2, title="Failed copy"))
+
+    def forbidden(_: str) -> MediaMetadata:
+        raise AssertionError("metadata extraction must not run while a copy blocks duplicates")
+
+    result = VideoCatalog(repo, metadata_extractor=forbidden).prepare(
+        "https://www.youtube.com/watch?v=dQw4w9WgXcQ&utm_source=duplicate"
+    )
+
+    assert result.duplicate is True
+    assert result.location == "bank"
+    assert result.record == bank
+    assert repo.get_by_id(failed.id) == failed
+
+
 def test_prepare_retries_failed_record_with_fresh_metadata_and_cleared_retry_fields(tmp_path: Path) -> None:
     repo = repository(tmp_path)
     extracted: list[str] = []

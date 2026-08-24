@@ -289,7 +289,8 @@ class VideoRepository:
             inserted = connection.execute(
                 "SELECT * FROM videos WHERE id = ?", (record_id,)
             ).fetchone()
-            return _record_from_row(inserted), False, "new"
+            location = "new" if next_copy_number == 1 else "copy"
+            return _record_from_row(inserted), False, location
 
     def update(self, video_id: int | None, **changes: Any) -> VideoRecord:
         if video_id is None:
