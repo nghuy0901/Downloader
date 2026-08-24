@@ -12,11 +12,12 @@
 
 > Trạng thái: Đang triển khai Phase 7. Phase 0-6 đã hoàn tất và được review;
 > deployment thật đang chạy tại `127.0.0.1:34567` với thư mục
-> `C:\Workspaces\video\_downloaded`. Task 0-2 của Phase 7 đã hoàn tất và vượt qua
-> hai cổng review. Task 3 đã hoàn tất và vượt qua cả review đặc tả lẫn review chất
-> lượng mã. Task 4 và Task 5 cũng đã hoàn tất sau các vòng sửa review trên cả
-> FFmpeg host và Docker. Task 6 là công việc tiếp theo; Task 7-10 chưa bắt đầu. Còn kiểm tra hộp
-> chọn thư mục native và một lần đăng nhập Windows thực tế ở bước nghiệm thu cuối.
+> `C:\Workspaces\video\_downloaded`. Task 0-6 của Phase 7 đã hoàn tất và vượt qua
+> cả review đặc tả lẫn review chất lượng mã. Task 6 kết thúc tại `4a69c1f`; toàn bộ
+> test hiện có đạt `409 passed, 12 skipped`. Task 7 sẵn sàng triển khai; Task 8-10
+> chưa bắt đầu.
+> Còn kiểm tra hộp chọn thư mục native và một lần đăng nhập Windows thực tế ở bước
+> nghiệm thu cuối.
 >
 > Cập nhật lần cuối: 2026-08-25
 
@@ -471,8 +472,8 @@ Công việc chỉ được coi là hoàn thành khi:
 | 3 | Tách inspect/reserve trong catalog | Hoàn tất | `546af45`; hai review đạt; reviewer chạy 94 test liên quan và stress concurrency 20 lần đều đạt |
 | 4 | Framing model và phép tính FFmpeg | Hoàn tất | `bb5fda1`, `c5f19a1`, `61f1d02`, `b0c2c03`; hai review đạt; host và Docker FFmpeg 7.1.5 đều pass |
 | 5 | Kiểm chứng framing bằng FFmpeg thật | Hoàn tất | `10bab0b`, `dae38a2`, `ea6c36a`; hai review đạt; ma trận 10/10, pixel focus và foreground geometry pass |
-| 6 | Vòng đời preview hai giai đoạn | Sẵn sàng triển khai | Task 3-5 đã vượt qua đủ hai cổng review |
-| 7 | Preview API và HTTP Range an toàn | Chưa bắt đầu | Phụ thuộc Task 6 |
+| 6 | Vòng đời preview hai giai đoạn | Hoàn tất | `feca32a`, `79e03d9`, `047712f`, `4a69c1f`; review đặc tả và chất lượng đều đạt; jobs `48 passed`; targeted `106 passed, 3 skipped`; full suite `409 passed, 12 skipped` |
+| 7 | Preview API và HTTP Range an toàn | Sẵn sàng triển khai | Task 6 đã vượt qua đủ hai cổng review |
 | 8 | Markup/CSS preview và crop helper | Chưa bắt đầu | Có thể triển khai sau khi contract Task 7 ổn định |
 | 9 | UI orchestration và xác nhận tải lại | Chưa bắt đầu | Phụ thuộc Task 7-8 |
 | 10 | Regression, Docker và live smoke | Chưa bắt đầu | Chạy sau khi Task 0-9 hoàn tất |
@@ -493,8 +494,24 @@ Nếu reviewer phát hiện lỗi Critical/Important, cùng implementer của ta
 chạy lại test và được review lại trước khi tiếp tục. Task kế tiếp không được chạy
 song song với task đang triển khai hoặc đang sửa sau review.
 
-**Bước tiếp theo hiện tại:** giao Task 6 cho implementer mới, sau đó review đặc tả
-và review chất lượng trước khi bắt đầu Task 7.
+**Bước tiếp theo hiện tại:** giao Task 7 cho một implementer mới. Sau khi implementer
+commit Preview API và HTTP Range, thực hiện review đặc tả trước, review chất lượng
+sau; mọi finding Critical/Important phải quay lại đúng implementer Task 7 để sửa.
+
+### Trình tự thực hiện phần còn lại
+
+1. **Task 6 - Hoàn tất:** đã qua review đặc tả và review chất lượng sau ba vòng sửa
+   recovery/backward compatibility; tracker được cập nhật bằng bằng chứng thực tế.
+2. **Task 7 - Backend API:** thêm contract preview/finalize/cancel và stream HTTP
+   Range an toàn; không giữ pipeline `/api/downloads` cũ chạy song song.
+3. **Task 8 - Khung preview:** thêm markup/CSS responsive và helper thuần cho kéo
+   hoặc dùng bàn phím để căn crop.
+4. **Task 9 - Điều phối UI:** nối prepare/poll/preview/finalize/cancel, xác nhận link
+   trùng và đồng bộ hai lớp video ở chế độ nền mờ.
+5. **Task 10 - Nghiệm thu:** chạy full regression, build/recreate Docker, smoke test
+   ba nền tảng, probe file thật và cập nhật bằng chứng.
+6. **Đóng nhánh:** review toàn repository, chạy verification cuối và chọn cách tích
+   hợp nhánh sau khi working tree sạch.
 
 **Residual risk đã ghi nhận:** test catalog tại `tests/test_catalog.py` cho race
 insert hiện không còn ép đúng barrier sau khi flow chuyển sang `reserve_download`.
@@ -1459,13 +1476,14 @@ git commit -m "test: verify real FFmpeg aspect rendering"
 
 ### Task 6: Chuyển DownloadManager thành vòng đời preview hai giai đoạn
 
-**Trạng thái:** Sẵn sàng triển khai. Task 3 và Task 5 đã vượt qua review chất lượng.
+**Trạng thái:** Hoàn tất tại `feca32a`, `79e03d9`, `047712f` và `4a69c1f`. Review
+đặc tả và review chất lượng đều đạt; Task 7 được phép bắt đầu.
 
 **Files:**
 - Modify: `app/jobs.py`
 - Test: `tests/test_jobs.py`
 
-- [ ] **Step 1: Viết test prepare dừng ở `preview_ready`**
+- [x] **Step 1: Viết test prepare dừng ở `preview_ready`**
 
 ```python
 def test_prepare_downloads_browser_compatible_preview_without_creating_record(tmp_path: Path) -> None:
@@ -1483,7 +1501,7 @@ def test_prepare_downloads_browser_compatible_preview_without_creating_record(tm
     assert repo.list_videos()[1] == 0
 ```
 
-- [ ] **Step 2: Viết test duplicate/cancel/finalize/retry**
+- [x] **Step 2: Viết test duplicate/cancel/finalize/retry**
 
 Các assertion bắt buộc:
 
@@ -1499,7 +1517,7 @@ assert repo.get_by_id(completed.record_id).copy_number == 2
 
 Finalize lỗi phải giữ `preview.mp4`, record thành `failed`, và lần finalize kế tiếp truyền đúng `session.record_id` làm `retry_record_id` để tái sử dụng chính record đó, thay vì chọn một failed row khác.
 
-- [ ] **Step 3: Chạy jobs tests để thấy manager cũ finalize ngay**
+- [x] **Step 3: Chạy jobs tests để thấy manager cũ finalize ngay**
 
 Run:
 
@@ -1509,7 +1527,7 @@ python -m pytest tests/test_jobs.py -q
 
 Expected: FAIL vì chưa có `prepare`, `finalize`, `cancel`, `preview_path` và `preview_id`.
 
-- [ ] **Step 4: Mở rộng snapshot và session nội bộ**
+- [x] **Step 4: Mở rộng snapshot và session nội bộ**
 
 ```python
 @dataclass(frozen=True, slots=True)
@@ -1543,7 +1561,7 @@ class PreviewSession:
 
 Manager chỉ giữ một `PreviewSession`; `PREVIEW_TTL_SECONDS = 3600`.
 
-- [ ] **Step 5: Implement prepare worker**
+- [x] **Step 5: Implement prepare worker**
 
 `prepare(url, allow_duplicate=False)` tạo ID UUID, kiểm tra busy/closed, tạo snapshot `checking`, rồi worker:
 
@@ -1559,7 +1577,7 @@ Không gọi `catalog.reserve` trong prepare.
 `_failure` map `SingleVideoNotSupportedError` thành `error_code="single_video_required"`;
 `PlaylistNotSupportedError` không còn rơi vào lỗi `general`.
 
-- [ ] **Step 6: Implement finalize**
+- [x] **Step 6: Implement finalize**
 
 `finalize(preview_id, framing)` phải:
 
@@ -1570,7 +1588,7 @@ Không gọi `catalog.reserve` trong prepare.
 5. Dùng `Library.place_completed`, thumbnail và transition `processing -> bank` giống code an toàn hiện có.
 6. Ghi `result.record.id` vào `session.record_id` sau lần reserve đầu tiên. Sau commit thành công, xóa session temp; khi FFmpeg lỗi, giữ preview và `record_id` để lần retry truyền đúng ID đó.
 
-- [ ] **Step 7: Implement cancel, expiry và close**
+- [x] **Step 7: Implement cancel, expiry và close**
 
 - `cancel(preview_id)` không được chạy khi finalize đang ghi placement.
 - `preview_path(preview_id)` chỉ trả file regular nằm đúng trong session directory.
@@ -1578,7 +1596,7 @@ Không gọi `catalog.reserve` trong prepare.
 - `close()` chờ worker rồi dọn session không có placement journal.
 - Startup cleanup hiện có của `Library.initialize()` tiếp tục xóa preview bị bỏ lại sau container restart; không thêm scheduler.
 
-- [ ] **Step 8: Chạy jobs/startup tests**
+- [x] **Step 8: Chạy jobs/startup tests**
 
 Run:
 
@@ -1588,16 +1606,77 @@ python -m pytest tests/test_jobs.py tests/test_startup.py -q
 
 Expected: PASS; crash recovery và placement journal cũ không bị yếu đi.
 
-- [ ] **Step 9: Commit**
+Kết quả thực tế:
+
+```text
+tests/test_jobs.py: 48 passed
+tests/test_jobs.py + tests/test_startup.py + tests/test_api.py: 106 passed, 3 skipped
+toàn bộ test suite: 409 passed, 12 skipped
+compileall: pass
+git diff --check: pass
+```
+
+- [x] **Step 9: Commit**
 
 ```powershell
 git add app/jobs.py tests/test_jobs.py
 git commit -m "feat: add two-stage video preview jobs"
 ```
 
+Commit thực tế:
+
+```text
+feca32a feat: add two-stage video preview jobs
+79e03d9 fix: harden preview finalization recovery
+047712f fix: preserve legacy downloads and recovery evidence
+4a69c1f fix: reconcile ambiguous preview reservations
+```
+
+- [x] **Step 10: Review đặc tả Task 6**
+
+Phạm vi review:
+
+```text
+Base: 378ad81
+Head: 4a69c1f
+Files: app/jobs.py, tests/test_jobs.py, tests/test_api.py
+```
+
+Reviewer đối chiếu toàn bộ yêu cầu Task 6, đặc biệt:
+
+- `prepare -> preview_ready` không tạo database record.
+- Duplicate dừng trước khi tải media và trả đúng `record_id/location`.
+- Finalize không tải network lần hai và retry đúng `session.record_id`.
+- Confirm duplicate tạo file/bản ghi mới thay vì ghi đè.
+- Preview path chống traversal, symlink và file nằm ngoài session.
+- TTL, cancel, close và placement journal không làm yếu crash recovery.
+- `SingleVideoNotSupportedError` và playlist map thành `single_video_required`.
+
+Expected: không còn finding Critical/Important. Nếu có, cùng implementer Task 6
+sửa, chạy lại test và reviewer kiểm tra lại diff mới.
+
+- [x] **Step 11: Review chất lượng Task 6 và đóng task**
+
+Reviewer chất lượng kiểm tra concurrency, ownership của session/file, khả năng retry,
+cleanup, độ ổn định của public API tạm `start/get_snapshot` và chất lượng test.
+
+Sau khi review đạt, chạy lại:
+
+```powershell
+python -m pytest tests/test_jobs.py tests/test_startup.py tests/test_api.py -q
+python -m pytest
+python -m compileall -q app tests
+git diff --check
+```
+
+Kết quả: tất cả PASS; reviewer xác nhận không còn Critical/Important/Minor. Residual
+duy nhất là TOCTOU do process local cùng quyền filesystem chủ động thay file giữa
+validation và FFmpeg open; không có race nội bộ và vấn đề này nằm ngoài threat model
+localhost/same-user đã chốt.
+
 ### Task 7: Thêm Preview API và stream tạm an toàn
 
-**Trạng thái:** Chưa bắt đầu. Phụ thuộc vòng đời preview ổn định từ Task 6.
+**Trạng thái:** Sẵn sàng triển khai. Task 6 đã vượt qua cả hai cổng review.
 
 **Files:**
 - Modify: `app/api.py`
