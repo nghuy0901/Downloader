@@ -358,7 +358,13 @@ def _move_one(
                     "The move database state requires startup recovery",
                 )
             try:
-                library.restore_move(moved_path, Path(record.file_path), record.status)
+                library.restore_move(
+                    moved_path,
+                    Path(record.file_path),
+                    record.status,
+                    journal=journal,
+                    record_id=record.id,
+                )
             except Exception:
                 return _move_error(
                     video_id,

@@ -237,14 +237,32 @@ class Library:
         destination_relative_path: Path,
         source_relative_path: Path,
         source_status: str,
+        *,
+        journal: Path,
+        record_id: int,
     ) -> Path:
+        if source_status not in {"bank", "used"}:
+            raise LibraryPathError("Move source status must be Bank or Used")
         destination_status = "used" if source_status == "bank" else "bank"
         destination = self.managed_video_path(destination_relative_path, destination_status)
         source = self._managed_move_path(source_relative_path, source_status)
         source_entry = self.root / source_relative_path
         if source.exists() or self._is_link(source_entry):
             raise FileExistsError("Original move source is no longer available")
-        self._move_without_overwrite(destination, source)
+
+        def source_created() -> None:
+            self._write_move_journal(
+                journal,
+                record_id,
+                source_status,
+                destination_status,
+                source,
+                destination,
+                self._path_identity(source),
+                self._path_identity(destination),
+            )
+
+        self._move_without_overwrite(destination, source, destination_created=source_created)
         return source.relative_to(self.root)
 
     def finish_move(self, journal: Path) -> None:

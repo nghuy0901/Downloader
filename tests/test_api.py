@@ -1,4 +1,5 @@
 from dataclasses import asdict
+import errno
 from pathlib import Path
 import threading
 
@@ -296,6 +297,46 @@ def test_collision_rollback_restores_exact_source_when_journal_cleanup_fails(
         assert recovered.file_path == record.file_path
         assert second_app.state.library.resolve_relative_path(Path(record.file_path)).read_bytes() == b"tracked"
         assert unrelated.read_bytes() == b"unrelated"
+        assert list(second_app.state.library.temp_dir.glob("move-*.json")) == []
+
+
+def test_copy_fallback_rollback_updates_journal_identity_before_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = settings_for(tmp_path / "library")
+    first_app = create_app(settings)
+    with TestClient(first_app) as client:
+        record = add_video(first_app, name="copy-rollback", content=b"tracked")
+        original_transition = first_app.state.repository.transition
+
+        def no_hard_links(*_: object, **__: object) -> None:
+            raise OSError(errno.EPERM, "hard links unavailable")
+
+        def fail_database(video_id: int, target_status: str, **changes: object) -> VideoRecord:
+            if target_status == "used":
+                raise RuntimeError("database unavailable")
+            return original_transition(video_id, target_status, **changes)
+
+        def fail_cleanup(_: Path) -> None:
+            raise OSError("journal cleanup unavailable")
+
+        monkeypatch.setattr("app.library.os.link", no_hard_links)
+        monkeypatch.setattr(first_app.state.repository, "transition", fail_database)
+        monkeypatch.setattr(first_app.state.library, "finish_move", fail_cleanup)
+        response = client.post(
+            "/api/videos/move", json={"ids": [record.id], "destination": "used"}
+        )
+        assert response.json()["results"][0]["error"]["code"] == "database_update_failed"
+        assert first_app.state.library.resolve_relative_path(Path(record.file_path)).read_bytes() == b"tracked"
+        assert len(list(first_app.state.library.temp_dir.glob("move-*.json"))) == 1
+
+    second_app = create_app(settings)
+    with TestClient(second_app):
+        recovered = second_app.state.repository.get_by_id(record.id)
+        assert recovered is not None and recovered.status == "bank"
+        assert recovered.file_path == record.file_path
+        assert second_app.state.library.resolve_relative_path(Path(record.file_path)).read_bytes() == b"tracked"
+        assert list(second_app.state.library.used_dir.iterdir()) == []
         assert list(second_app.state.library.temp_dir.glob("move-*.json")) == []
 
 
