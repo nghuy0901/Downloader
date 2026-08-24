@@ -2,6 +2,7 @@ from dataclasses import asdict
 import errno
 import os
 from pathlib import Path
+import subprocess
 import threading
 import time
 
@@ -12,7 +13,14 @@ from app.config import Settings
 from app.catalog import VideoCatalog
 from app.database import VideoRecord
 from app.downloader import MediaMetadata
-from app.jobs import DownloadBusyError, DownloadManager, JobSnapshot
+from app.jobs import (
+    DownloadBusyError,
+    DownloadManager,
+    JobSnapshot,
+    PreviewExpiredError,
+    PreviewInvalidStateError,
+    PreviewNotFoundError,
+)
 from app.main import create_app
 from app.media import Framing, MediaProbe, MediaResult
 
@@ -743,6 +751,265 @@ class StubManager:
 
     def close(self) -> None:
         self.closed = True
+
+
+class PreviewApiManager:
+    def __init__(self, _: object, library: object) -> None:
+        self.library = library
+        self.preview_id = "preview-id"
+        self.snapshot = JobSnapshot(
+            stage="preview_ready", url="https://youtu.be/abc123DEF45", preview_id=self.preview_id
+        )
+        self.preview_file = library.temp_dir / self.preview_id / "preview.mp4"
+        self.preview_file.parent.mkdir()
+        self.preview_file.write_bytes(b"0123456789")
+        self.prepare_calls: list[tuple[str, bool]] = []
+        self.finalize_calls: list[tuple[str, Framing]] = []
+        self.cancel_calls: list[str] = []
+        self.error: Exception | None = None
+
+    def prepare(self, url: str, allow_duplicate: bool = False) -> JobSnapshot:
+        if self.error:
+            raise self.error
+        self.prepare_calls.append((url, allow_duplicate))
+        return self.snapshot
+
+    def status(self, preview_id: str) -> JobSnapshot:
+        if self.error:
+            raise self.error
+        if preview_id != self.preview_id:
+            raise PreviewNotFoundError()
+        return self.snapshot
+
+    def preview_path(self, preview_id: str) -> Path:
+        if self.error:
+            raise self.error
+        if preview_id != self.preview_id:
+            raise PreviewNotFoundError()
+        return self.preview_file
+
+    def finalize(self, preview_id: str, framing: Framing) -> JobSnapshot:
+        if self.error:
+            raise self.error
+        if preview_id != self.preview_id:
+            raise PreviewNotFoundError()
+        self.finalize_calls.append((preview_id, framing))
+        return JobSnapshot(stage="processing", url=self.snapshot.url, preview_id=preview_id)
+
+    def cancel(self, preview_id: str) -> JobSnapshot:
+        if self.error:
+            raise self.error
+        if preview_id != self.preview_id:
+            raise PreviewNotFoundError()
+        self.cancel_calls.append(preview_id)
+        return JobSnapshot(stage="cancelled", url=self.snapshot.url, preview_id=preview_id)
+
+    def close(self) -> None:
+        return
+
+
+def preview_api_app(tmp_path: Path) -> object:
+    return create_app(settings_for(tmp_path / "library"), manager_factory=PreviewApiManager)
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"ratio": "3:2"},
+        {"ratio": "16:9", "mode": None},
+        {"ratio": "original", "mode": "fit"},
+        {"focus_x": -0.1},
+        {"focus_y": 1.1},
+        '{"focus_x": NaN}',
+        '{"focus_y": Infinity}',
+    ],
+)
+def test_preview_finalize_rejects_invalid_framing_before_manager_lookup(
+    tmp_path: Path, payload: dict[str, object] | str
+) -> None:
+    app = preview_api_app(tmp_path)
+    with TestClient(app) as client:
+        response = (
+            client.post("/api/previews/missing/finalize", json=payload)
+            if isinstance(payload, dict)
+            else client.post(
+                "/api/previews/missing/finalize",
+                content=payload,
+                headers={"Content-Type": "application/json"},
+            )
+        )
+
+        assert response.status_code == 422
+        assert app.state.manager.finalize_calls == []
+
+
+def test_preview_api_prepares_reads_finalizes_and_cancels(tmp_path: Path) -> None:
+    app = preview_api_app(tmp_path)
+    with TestClient(app) as client:
+        created = client.post(
+            "/api/previews",
+            json={"url": " https://youtu.be/abc123DEF45 ", "allow_duplicate": True},
+        )
+        read = client.get("/api/previews/preview-id")
+        finalized = client.post(
+            "/api/previews/preview-id/finalize",
+            json={"ratio": "9:16", "mode": "crop", "focus_x": 0.25, "focus_y": 0.75},
+        )
+        cancelled = client.delete("/api/previews/preview-id")
+
+        assert created.status_code == 202
+        assert created.json() == asdict(app.state.manager.snapshot)
+        assert app.state.manager.prepare_calls == [("https://youtu.be/abc123DEF45", True)]
+        assert read.status_code == 200 and read.json() == created.json()
+        assert finalized.status_code == 202
+        assert app.state.manager.finalize_calls == [
+            ("preview-id", Framing("9:16", "crop", 0.25, 0.75))
+        ]
+        assert cancelled.status_code == 200
+        assert app.state.manager.cancel_calls == ["preview-id"]
+
+
+def test_preview_api_rejects_unsupported_or_extra_prepare_request_fields(tmp_path: Path) -> None:
+    app = preview_api_app(tmp_path)
+    with TestClient(app) as client:
+        unsupported = client.post("/api/previews", json={"url": "https://example.com/video"})
+        extra = client.post(
+            "/api/previews", json={"url": "https://youtu.be/abc123DEF45", "other": True}
+        )
+
+        assert unsupported.status_code == 422
+        assert unsupported.json()["detail"]["code"] == "unsupported_url"
+        assert extra.status_code == 422
+        assert app.state.manager.prepare_calls == []
+
+
+@pytest.mark.parametrize(
+    ("error", "status", "code"),
+    [
+        (DownloadBusyError("busy"), 409, "download_busy"),
+        (PreviewNotFoundError("missing"), 404, "preview_not_found"),
+        (PreviewExpiredError("expired"), 410, "preview_expired"),
+        (PreviewInvalidStateError("invalid"), 409, "preview_state"),
+    ],
+)
+def test_preview_api_maps_manager_errors(tmp_path: Path, error: Exception, status: int, code: str) -> None:
+    app = preview_api_app(tmp_path)
+    with TestClient(app) as client:
+        app.state.manager.error = error
+        response = client.get("/api/previews/preview-id")
+
+        assert response.status_code == status
+        assert response.json()["detail"]["code"] == code
+        assert str(app.state.manager.preview_file) not in response.text
+
+
+@pytest.mark.parametrize(
+    ("method", "range_header", "status", "body", "content_range"),
+    [
+        ("get", None, 200, b"0123456789", None),
+        ("head", None, 200, b"", None),
+        ("get", "bytes=2-5", 206, b"2345", "bytes 2-5/10"),
+        ("get", "bytes=3-", 206, b"3456789", "bytes 3-9/10"),
+        ("get", "bytes=-4", 206, b"6789", "bytes 6-9/10"),
+    ],
+)
+def test_preview_stream_uses_shared_range_contract(
+    tmp_path: Path,
+    method: str,
+    range_header: str | None,
+    status: int,
+    body: bytes,
+    content_range: str | None,
+) -> None:
+    app = preview_api_app(tmp_path)
+    with TestClient(app) as client:
+        response = getattr(client, method)(
+            "/api/previews/preview-id/stream",
+            headers={"Range": range_header} if range_header else {},
+        )
+
+        assert response.status_code == status
+        assert response.content == body
+        assert response.headers["accept-ranges"] == "bytes"
+        assert response.headers["content-length"] == str(len(body) if method == "get" else 10)
+        assert response.headers.get("content-range") == content_range
+        assert response.headers["content-type"].startswith("video/mp4")
+
+
+@pytest.mark.parametrize("range_header", ["bytes=10-", "bytes=5-4", "bytes=-0", "bytes=0-1,3-4", "items=0-1"])
+def test_preview_stream_rejects_invalid_ranges(tmp_path: Path, range_header: str) -> None:
+    app = preview_api_app(tmp_path)
+    with TestClient(app) as client:
+        response = client.get("/api/previews/preview-id/stream", headers={"Range": range_header})
+
+        assert response.status_code == 416
+        assert response.headers["content-range"] == "bytes */10"
+        assert response.headers["accept-ranges"] == "bytes"
+
+
+def test_preview_stream_zero_byte_and_unavailable_paths_are_safe(tmp_path: Path) -> None:
+    app = preview_api_app(tmp_path)
+    with TestClient(app) as client:
+        app.state.manager.preview_file.write_bytes(b"")
+        head = client.head("/api/previews/preview-id/stream")
+        ranged = client.get("/api/previews/preview-id/stream", headers={"Range": "bytes=0-"})
+        app.state.manager.preview_file.unlink()
+        missing = client.get("/api/previews/preview-id/stream")
+
+        assert head.status_code == 200 and head.headers["content-length"] == "0"
+        assert ranged.status_code == 416 and ranged.headers["content-range"] == "bytes */0"
+        assert missing.status_code in {404, 503}
+        assert missing.json()["detail"]["code"] == "preview_unavailable"
+        assert str(app.state.manager.preview_file) not in missing.text
+
+
+def test_preview_stream_rejects_unmanaged_and_symlink_paths(tmp_path: Path) -> None:
+    app = preview_api_app(tmp_path)
+    outside = tmp_path / "outside.mp4"
+    outside.write_bytes(b"secret")
+    with TestClient(app) as client:
+        app.state.manager.preview_file = outside
+        unmanaged = client.get("/api/previews/preview-id/stream")
+
+        managed = app.state.library.temp_dir / "preview-id" / "preview.mp4"
+        app.state.manager.preview_file = managed
+        managed.unlink()
+        try:
+            managed.symlink_to(outside)
+        except OSError as error:
+            pytest.skip(f"symlinks are unavailable: {error}")
+        linked = client.get("/api/previews/preview-id/stream")
+
+        assert unmanaged.status_code in {404, 503}
+        assert unmanaged.json()["detail"]["code"] == "preview_unavailable"
+        assert linked.status_code in {404, 503}
+        assert linked.json()["detail"]["code"] == "preview_unavailable"
+        assert outside.read_bytes() == b"secret"
+
+
+def test_preview_stream_rejects_junction_paths(tmp_path: Path) -> None:
+    app = preview_api_app(tmp_path)
+    outside = tmp_path / "outside-preview"
+    outside.mkdir()
+    (outside / "preview.mp4").write_bytes(b"secret")
+    with TestClient(app) as client:
+        managed = app.state.library.temp_dir / "preview-id"
+        managed.joinpath("preview.mp4").unlink()
+        managed.rmdir()
+        result = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(managed), str(outside)],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        if result.returncode:
+            pytest.skip(f"junctions are unavailable: {result.stderr}")
+        assert managed.is_junction()
+        linked = client.get("/api/previews/preview-id/stream")
+
+        assert linked.status_code in {404, 503}
+        assert linked.json()["detail"]["code"] == "preview_unavailable"
+        assert outside.joinpath("preview.mp4").read_bytes() == b"secret"
 
 
 def test_download_start_and_current_status_validate_one_supported_link(tmp_path: Path) -> None:

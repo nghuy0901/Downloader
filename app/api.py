@@ -1,6 +1,7 @@
 """JSON and managed-media endpoints for the local UI."""
 
 import mimetypes
+import math
 import os
 import re
 import shutil
@@ -8,16 +9,22 @@ import subprocess
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import BinaryIO, Literal
+from typing import Any, BinaryIO, Literal
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response
-from fastapi.responses import FileResponse, StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field, PositiveInt
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from pydantic import BaseModel, ConfigDict, Field, PositiveInt, field_validator, model_validator
 from yt_dlp.version import __version__ as yt_dlp_version
 
 from app.config import Settings
 from app.database import VideoRecord, VideoRepository
-from app.jobs import DownloadBusyError
+from app.jobs import (
+    DownloadBusyError,
+    PreviewExpiredError,
+    PreviewInvalidStateError,
+    PreviewNotFoundError,
+)
 from app.library import (
     Library,
     LibraryMoveRollbackError,
@@ -25,6 +32,7 @@ from app.library import (
     ManagedFileMissingError,
 )
 from app.platforms import UnsupportedUrlError, classify_url
+from app.media import Framing
 
 
 class MoveRequest(BaseModel):
@@ -40,9 +48,47 @@ class DownloadRequest(BaseModel):
     url: str = Field(min_length=1, max_length=4096)
 
 
+class PreviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    url: str = Field(min_length=1, max_length=4096)
+    allow_duplicate: bool = False
+
+
+class FinalizeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    ratio: Literal["original", "16:9", "4:5", "2:3", "1:1", "9:16"] = "original"
+    mode: Literal["fit", "crop"] | None = None
+    focus_x: float = 0.5
+    focus_y: float = 0.5
+
+    @field_validator("focus_x", "focus_y")
+    @classmethod
+    def focus_must_be_finite_and_normalized(cls, value: float) -> float:
+        if not math.isfinite(value) or not 0.0 <= value <= 1.0:
+            raise ValueError("Focus must be finite and between zero and one")
+        return value
+
+    @model_validator(mode="after")
+    def mode_must_match_ratio(self) -> "FinalizeRequest":
+        if self.ratio == "original" and self.mode is not None:
+            raise ValueError("Original framing does not accept a mode")
+        if self.ratio != "original" and self.mode is None:
+            raise ValueError("Framed video requires fit or crop mode")
+        return self
+
+    def framing(self) -> Framing:
+        return Framing(self.ratio, self.mode, self.focus_x, self.focus_y)
+
+
 def install_routes(
     app: FastAPI, settings: Settings, library: Library, repository: VideoRepository
 ) -> None:
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(_: Request, error: RequestValidationError) -> JSONResponse:
+        return JSONResponse(status_code=422, content={"detail": _json_safe(error.errors())})
+
     @app.get("/api/videos")
     def list_videos(
         status: Literal["bank", "used"] = "bank",
@@ -126,7 +172,6 @@ def install_routes(
                 raise HTTPException(status_code=409, detail={"code": "not_streamable"})
             try:
                 path = library.managed_video_path(Path(record.file_path), record.status)
-                size = path.stat().st_size
             except ManagedFileMissingError:
                 _mark_missing(repository, record)
                 raise HTTPException(status_code=404, detail={"code": "file_missing"}) from None
@@ -134,35 +179,13 @@ def install_routes(
                 raise HTTPException(status_code=404, detail={"code": "unsafe_file_path"}) from None
             except OSError:
                 raise HTTPException(status_code=503, detail={"code": "file_unavailable"}) from None
-
-            byte_range = _parse_range(request.headers.get("range"), size)
-            headers = {"Accept-Ranges": "bytes"}
-            if byte_range is None:
-                start, end, status_code = 0, size - 1, 200
-            elif byte_range is False:
-                headers["Content-Range"] = f"bytes */{size}"
-                return Response(status_code=416, headers=headers)
-            else:
-                start, end = byte_range
-                status_code = 206
-                headers["Content-Range"] = f"bytes {start}-{end}/{size}"
-            length = max(0, end - start + 1)
-            headers["Content-Length"] = str(length)
-            if request.method == "HEAD":
-                return Response(status_code=status_code, headers=headers, media_type="video/mp4")
             try:
-                handle = path.open("rb")
+                return _stream_path(path, request)
             except FileNotFoundError:
                 _mark_missing(repository, record)
                 raise HTTPException(status_code=404, detail={"code": "file_missing"}) from None
             except OSError:
                 raise HTTPException(status_code=503, detail={"code": "file_unavailable"}) from None
-        return StreamingResponse(
-            _file_chunks(handle, start, length),
-            status_code=status_code,
-            headers=headers,
-            media_type="video/mp4",
-        )
 
     @app.get("/api/settings")
     def read_settings() -> dict[str, object]:
@@ -199,6 +222,63 @@ def install_routes(
         if snapshot is None:
             raise HTTPException(status_code=404, detail={"code": "no_download"})
         return asdict(snapshot)
+
+    @app.post("/api/previews", status_code=202)
+    def create_preview(payload: PreviewRequest) -> dict[str, object]:
+        url = payload.url.strip()
+        try:
+            classify_url(url)
+            return asdict(app.state.manager.prepare(url, payload.allow_duplicate))
+        except (UnsupportedUrlError, DownloadBusyError) as error:
+            raise _preview_http_error(error) from None
+
+    @app.get("/api/previews/{preview_id}")
+    def read_preview(preview_id: str) -> dict[str, object]:
+        try:
+            return asdict(app.state.manager.status(preview_id))
+        except (
+            DownloadBusyError,
+            PreviewExpiredError,
+            PreviewNotFoundError,
+            PreviewInvalidStateError,
+        ) as error:
+            raise _preview_http_error(error) from None
+
+    @app.api_route("/api/previews/{preview_id}/stream", methods=["GET", "HEAD"])
+    def stream_preview(preview_id: str, request: Request) -> Response:
+        try:
+            path = _preview_stream_path(
+                library, preview_id, app.state.manager.preview_path(preview_id)
+            )
+            return _stream_path(path, request)
+        except (PreviewExpiredError, PreviewNotFoundError) as error:
+            raise _preview_http_error(error) from None
+        except (PreviewInvalidStateError, FileNotFoundError, OSError, TypeError, ValueError):
+            raise HTTPException(status_code=404, detail={"code": "preview_unavailable"}) from None
+
+    @app.post("/api/previews/{preview_id}/finalize", status_code=202)
+    def finalize_preview(preview_id: str, payload: FinalizeRequest) -> dict[str, object]:
+        try:
+            return asdict(app.state.manager.finalize(preview_id, payload.framing()))
+        except (
+            DownloadBusyError,
+            PreviewExpiredError,
+            PreviewNotFoundError,
+            PreviewInvalidStateError,
+        ) as error:
+            raise _preview_http_error(error) from None
+
+    @app.delete("/api/previews/{preview_id}")
+    def cancel_preview(preview_id: str) -> dict[str, object]:
+        try:
+            return asdict(app.state.manager.cancel(preview_id))
+        except (
+            DownloadBusyError,
+            PreviewExpiredError,
+            PreviewNotFoundError,
+            PreviewInvalidStateError,
+        ) as error:
+            raise _preview_http_error(error) from None
 
 
 def _video_item(record: VideoRecord) -> dict[str, object]:
@@ -388,6 +468,71 @@ def _finish_move_journal(library: Library, journal: Path) -> None:
         library.finish_move(journal)
     except OSError:
         pass
+
+
+def _json_safe(value: Any) -> Any:
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if isinstance(value, BaseException):
+        return str(value)
+    if isinstance(value, dict):
+        return {key: _json_safe(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_json_safe(item) for item in value]
+    if isinstance(value, tuple):
+        return [_json_safe(item) for item in value]
+    return value
+
+
+def _preview_http_error(error: Exception) -> HTTPException:
+    if isinstance(error, UnsupportedUrlError):
+        return HTTPException(status_code=422, detail={"code": "unsupported_url"})
+    if isinstance(error, DownloadBusyError):
+        return HTTPException(status_code=409, detail={"code": "download_busy"})
+    if isinstance(error, PreviewExpiredError):
+        return HTTPException(status_code=410, detail={"code": "preview_expired"})
+    if isinstance(error, PreviewNotFoundError):
+        return HTTPException(status_code=404, detail={"code": "preview_not_found"})
+    return HTTPException(status_code=409, detail={"code": "preview_state"})
+
+
+def _preview_stream_path(library: Library, preview_id: str, path: Path) -> Path:
+    temp_dir = library.temp_dir.resolve(strict=True)
+    expected = temp_dir / preview_id / "preview.mp4"
+    if (
+        library.temp_dir.is_symlink()
+        or path.is_symlink()
+        or path.parent.is_symlink()
+        or path.resolve(strict=True) != expected
+    ):
+        raise ValueError("Preview path is unavailable")
+    return expected
+
+
+def _stream_path(path: Path, request: Request) -> Response:
+    size = path.stat().st_size
+    byte_range = _parse_range(request.headers.get("range"), size)
+    headers = {"Accept-Ranges": "bytes"}
+    if byte_range is None:
+        start, end, status_code = 0, size - 1, 200
+    elif byte_range is False:
+        headers["Content-Range"] = f"bytes */{size}"
+        return Response(status_code=416, headers=headers)
+    else:
+        start, end = byte_range
+        status_code = 206
+        headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+    length = max(0, end - start + 1)
+    headers["Content-Length"] = str(length)
+    if request.method == "HEAD":
+        return Response(status_code=status_code, headers=headers, media_type="video/mp4")
+    handle = path.open("rb")
+    return StreamingResponse(
+        _file_chunks(handle, start, length),
+        status_code=status_code,
+        headers=headers,
+        media_type="video/mp4",
+    )
 
 
 def _parse_range(header: str | None, size: int) -> tuple[int, int] | None | Literal[False]:
