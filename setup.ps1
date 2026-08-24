@@ -128,16 +128,16 @@ if (-not $SkipDocker) {
         $null,
         "Process"
     )
-    $composeUpSucceeded = $false
+    $composeUpAttempted = $false
     try {
         if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
             throw "Bạn cần cài Docker Desktop và bảo đảm lệnh docker dùng được."
         }
+        $composeUpAttempted = $true
         docker compose -f (Join-Path $PSScriptRoot "compose.yaml") --project-directory $PSScriptRoot up -d --build
         if ($LASTEXITCODE -ne 0) {
             throw "Docker Compose thất bại với mã lỗi $LASTEXITCODE."
         }
-        $composeUpSucceeded = $true
         $deadline = (Get-Date).AddMinutes(2)
         $healthy = $false
         do {
@@ -160,7 +160,7 @@ if (-not $SkipDocker) {
     }
     catch {
         $setupError = $_
-        if ($composeUpSucceeded) {
+        if ($composeUpAttempted) {
             docker compose -f (Join-Path $PSScriptRoot "compose.yaml") --project-directory $PSScriptRoot down --remove-orphans
             if ($LASTEXITCODE -ne 0) {
                 throw "$($setupError.Exception.Message) Dọn container thất bại với mã lỗi $LASTEXITCODE; file .env mới được giữ lại."

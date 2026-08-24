@@ -487,7 +487,13 @@ def test_setup_rolls_back_env_after_docker_compose_failure(
     library_root = tmp_path / "Video Library"
     fake_bin = tmp_path / "fake-bin"
     fake_bin.mkdir()
-    (fake_bin / "docker.cmd").write_text("@echo off\r\nexit /b 37\r\n", encoding="ascii")
+    (fake_bin / "docker.cmd").write_text(
+        "@echo off\r\n"
+        "echo %*|findstr /c:\"down --remove-orphans\" >nul\r\n"
+        "if not errorlevel 1 exit /b 0\r\n"
+        "exit /b 37\r\n",
+        encoding="ascii",
+    )
     env = os.environ.copy()
     env["PATH"] = f"{fake_bin};{env['PATH']}"
 
@@ -504,3 +510,59 @@ def test_setup_rolls_back_env_after_docker_compose_failure(
         assert not env_path.exists()
     else:
         assert env_path.read_text(encoding="utf-8") == previous_env
+
+
+@pytest.mark.parametrize(("cleanup_exit", "expect_rollback"), [(0, True), (41, False)])
+def test_setup_cleans_up_partial_deployment_after_compose_up_failure(
+    tmp_path: Path, cleanup_exit: int, expect_rollback: bool
+) -> None:
+    script = copy_setup_project(tmp_path)
+    env_path = script.parent / ".env"
+    previous_env = "LIBRARY_ROOT='C:/old-library'\nAPP_PORT=22222\n"
+    env_path.write_text(previous_env, encoding="utf-8")
+    library_root = tmp_path / "Selected Library"
+    fake_bin = tmp_path / "fake-bin"
+    fake_bin.mkdir()
+    docker_log = tmp_path / "docker.log"
+    partial_resource = tmp_path / "partial-resource"
+    cleanup_env = tmp_path / "cleanup.env"
+    (fake_bin / "docker.cmd").write_text(
+        "@echo off\r\n"
+        f'echo %*>>"{docker_log}"\r\n'
+        "echo %*|findstr /c:\" up -d --build\" >nul\r\n"
+        "if not errorlevel 1 (\r\n"
+        f'  echo partial>"{partial_resource}"\r\n'
+        "  exit /b 37\r\n"
+        ")\r\n"
+        "echo %*|findstr /c:\" down --remove-orphans\" >nul\r\n"
+        "if not errorlevel 1 (\r\n"
+        f'  copy /y "{env_path}" "{cleanup_env}" >nul\r\n'
+        f"  if {cleanup_exit} equ 0 del \"{partial_resource}\"\r\n"
+        f"  exit /b {cleanup_exit}\r\n"
+        ")\r\n"
+        "exit /b 99\r\n",
+        encoding="ascii",
+    )
+    env = os.environ.copy()
+    env["PATH"] = f"{fake_bin};{env['PATH']}"
+
+    result = run_setup(script, library_root, "-SkipBrowser", env=env, timeout=8)
+
+    assert result.returncode != 0
+    commands = docker_log.read_text(encoding="utf-8").splitlines()
+    assert len(commands) == 2
+    assert commands[0].endswith(" up -d --build")
+    assert commands[1].endswith(" down --remove-orphans")
+    selected_env = (
+        f"LIBRARY_ROOT='{str(library_root).replace('\\', '/')}'\nAPP_PORT=23456\n"
+    )
+    assert cleanup_env.read_text(encoding="utf-8") == selected_env
+    if expect_rollback:
+        assert not partial_resource.exists()
+        assert "Docker Compose thất bại với mã lỗi 37" in result.stderr
+        assert env_path.read_text(encoding="utf-8") == previous_env
+    else:
+        assert partial_resource.exists()
+        assert "Docker Compose thất bại với mã lỗi 37" in result.stderr
+        assert "Dọn container thất bại với mã lỗi 41" in result.stderr
+        assert env_path.read_text(encoding="utf-8") == selected_env
