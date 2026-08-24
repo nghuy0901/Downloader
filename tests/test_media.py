@@ -44,6 +44,36 @@ def probe_json(
     return json.dumps({"format": {"format_name": container}, "streams": streams})
 
 
+def rotated_source(
+    tmp_path: Path,
+    *,
+    width: int,
+    height: int,
+    rotation: int,
+) -> Path:
+    base = tmp_path / f"base-{rotation}.mp4"
+    source = tmp_path / f"rotated-{rotation}.mp4"
+    subprocess.run(
+        [
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", f"testsrc=size={width}x{height}:rate=1:duration=0.1",
+            "-f", "lavfi", "-i", "sine=frequency=1000:duration=0.1",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", str(base),
+        ],
+        check=True,
+        timeout=30,
+    )
+    subprocess.run(
+        [
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(base),
+            "-c", "copy", "-metadata:s:v:0", f"rotate={rotation}", str(source),
+        ],
+        check=True,
+        timeout=30,
+    )
+    return source
+
+
 @pytest.mark.parametrize(
     ("ratio", "expected"),
     [
@@ -364,7 +394,10 @@ def test_render_media_builds_fit_filter_graph_and_maps_filtered_video(tmp_path: 
     assert "split=2" in graph
     assert "scale=1080:1080:force_original_aspect_ratio=increase" in graph
     assert "crop=1080:1080" in graph
-    assert "boxblur=20:10" in graph
+    assert (
+        "boxblur=luma_radius=min(20\\,min(w\\,h)/2):luma_power=10:"
+        "chroma_radius=min(20\\,min(cw\\,ch)/2):chroma_power=10"
+    ) in graph
     assert "eq=brightness=-0.08" in graph
     assert "scale=1080:1080:force_original_aspect_ratio=decrease" in graph
     assert "overlay=(W-w)/2:(H-h)/2" in graph
@@ -477,6 +510,73 @@ def test_render_media_rejects_framed_output_with_wrong_dimensions_or_ratio(
 
     with pytest.raises(MediaProcessingError, match="compatibility rules"):
         render_media(source, output, Framing(ratio="1:1", mode="fit"), runner=runner)
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="FFmpeg tools are absent")
+@pytest.mark.parametrize(
+    ("rotation", "coded_size", "framing", "expected_size"),
+    [
+        (90, (96, 64), Framing(ratio="16:9", mode="crop"), (64, 36)),
+        (270, (192, 128), Framing(ratio="4:5", mode="fit"), (152, 190)),
+    ],
+)
+def test_real_ffmpeg_frames_rotated_video_in_display_orientation(
+    tmp_path: Path,
+    rotation: int,
+    coded_size: tuple[int, int],
+    framing: Framing,
+    expected_size: tuple[int, int],
+) -> None:
+    source = rotated_source(
+        tmp_path,
+        width=coded_size[0],
+        height=coded_size[1],
+        rotation=rotation,
+    )
+
+    source_probe = probe_media(source)
+    result = render_media(source, tmp_path / f"framed-{rotation}.mp4", framing)
+
+    assert (source_probe.width, source_probe.height) == (coded_size[1], coded_size[0])
+    assert source_probe.rotation == rotation
+    assert (result.probe.width, result.probe.height) == expected_size
+    assert result.probe.rotation == 0
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="FFmpeg tools are absent")
+@pytest.mark.parametrize(
+    ("source_size", "expected_size"),
+    [((8, 10), (8, 10)), ((66, 98), (72, 90))],
+)
+def test_real_ffmpeg_fit_blur_is_safe_for_small_canvas(
+    tmp_path: Path,
+    source_size: tuple[int, int],
+    expected_size: tuple[int, int],
+) -> None:
+    source = tmp_path / f"small-fit-{source_size[0]}x{source_size[1]}.mkv"
+    subprocess.run(
+        [
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", (
+                f"color=size={source_size[0]}x{source_size[1]}:rate=1:duration=0.1"
+            ),
+            "-f", "lavfi", "-i", "sine=frequency=1000:duration=0.1",
+            "-c:v", "ffv1", "-c:a", "pcm_s16le", str(source),
+        ],
+        check=True,
+        timeout=30,
+    )
+
+    result = render_media(
+        source,
+        tmp_path / f"small-fit-{source_size[0]}x{source_size[1]}.mp4",
+        Framing(ratio="4:5", mode="fit"),
+    )
+
+    assert (result.probe.width, result.probe.height) == expected_size
+    assert result.probe.video_codec == "h264"
+    assert result.probe.pixel_format == "yuv420p"
+    assert result.probe.audio_codec == "aac"
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="FFmpeg tools are absent")

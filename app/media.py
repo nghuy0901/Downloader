@@ -27,6 +27,7 @@ class MediaProbe:
     audio_codec: str | None
     pixel_format: str | None = None
     bit_depth: int | None = None
+    rotation: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,7 +131,10 @@ def probe_media(
         "-v",
         "error",
         "-show_entries",
-        "format=format_name:stream=codec_type,codec_name,width,height,pix_fmt,bits_per_raw_sample",
+        (
+            "format=format_name:stream=codec_type,codec_name,width,height,pix_fmt,"
+            "bits_per_raw_sample:stream_tags=rotate:stream_side_data_list"
+        ),
         "-of",
         "json",
         str(path),
@@ -143,6 +147,9 @@ def probe_media(
         audio = next((stream for stream in streams if stream.get("codec_type") == "audio"), None)
         width = int(video["width"])
         height = int(video["height"])
+        rotation = _rotation(video)
+        if rotation % 180 == 90:
+            width, height = height, width
         codec = str(video["codec_name"])
         container = str(payload["format"]["format_name"])
         pixel_format = str(video["pix_fmt"]) if video.get("pix_fmt") else None
@@ -157,6 +164,7 @@ def probe_media(
             audio_codec=str(audio["codec_name"]) if audio else None,
             pixel_format=pixel_format,
             bit_depth=_bit_depth(video.get("bits_per_raw_sample"), pixel_format),
+            rotation=rotation,
         )
     except Exception as error:
         raise MediaProcessingError("FFprobe could not inspect the downloaded media", cause=error) from error
@@ -205,7 +213,9 @@ def render_media(
         graph = (
             "[0:v:0]split=2[bg][fg];"
             f"[bg]scale={width}:{height}:force_original_aspect_ratio=increase:"
-            f"force_divisible_by=2,crop={width}:{height},boxblur=20:10,"
+            f"force_divisible_by=2,crop={width}:{height},"
+            "boxblur=luma_radius=min(20\\,min(w\\,h)/2):luma_power=10:"
+            "chroma_radius=min(20\\,min(cw\\,ch)/2):chroma_power=10,"
             "eq=brightness=-0.08[blurred];"
             f"[fg]scale={width}:{height}:force_original_aspect_ratio=decrease:"
             "force_divisible_by=2[foreground];"
@@ -260,7 +270,10 @@ def render_media(
     result_probe = probe_media(output, ffprobe=ffprobe, runner=runner)
     if not _valid_result(result_probe) or (
         expected_dimensions is not None
-        and (result_probe.width, result_probe.height) != expected_dimensions
+        and (
+            (result_probe.width, result_probe.height) != expected_dimensions
+            or result_probe.rotation != 0
+        )
     ):
         raise MediaProcessingError("FFmpeg produced media that does not meet the MP4 compatibility rules")
     return MediaResult(path=output, probe=result_probe)
@@ -352,6 +365,25 @@ def _target_dimensions(probe: MediaProbe) -> tuple[int, int]:
     width = max(2, int(probe.width * scale))
     height = max(2, int(probe.height * scale))
     return width - width % 2, height - height % 2
+
+
+def _rotation(video: dict[str, object]) -> int:
+    side_data = video.get("side_data_list") or []
+    raw_value = next(
+        (
+            item.get("rotation")
+            for item in side_data
+            if isinstance(item, dict) and item.get("rotation") is not None
+        ),
+        None,
+    )
+    if raw_value is None:
+        tags = video.get("tags") or {}
+        raw_value = tags.get("rotate") if isinstance(tags, dict) else None
+    try:
+        return int(round(float(raw_value))) % 360
+    except (TypeError, ValueError):
+        return 0
 
 
 def _bit_depth(raw_value: object, pixel_format: str | None) -> int | None:
