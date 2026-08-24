@@ -331,6 +331,46 @@ def test_collision_survives_journal_cleanup_failure(
     assert not journal.exists()
 
 
+def test_hardlinked_collision_survives_journal_cleanup_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library = Library(tmp_path / "library")
+    library.ensure_structure()
+    source = library.bank_dir / "source.mp4"
+    destination = library.used_dir / "source.mp4"
+    source.write_bytes(b"shared")
+    try:
+        os.link(source, destination)
+    except OSError as error:
+        pytest.skip(f"hard links are unavailable: {error}")
+    journal = library.new_move_journal(1)
+    original_unlink = Path.unlink
+
+    def fail_journal_cleanup(path: Path, *args: object, **kwargs: object) -> None:
+        if path == journal:
+            raise OSError("cleanup unavailable")
+        original_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", fail_journal_cleanup)
+    with pytest.raises(OSError, match="cleanup unavailable"):
+        library.move_between(
+            Path("Bank/source.mp4"),
+            "used",
+            "youtube",
+            "source",
+            journal=journal,
+            record_id=1,
+        )
+
+    monkeypatch.undo()
+    _recover_as(library, 1, "bank", "Bank/source.mp4")
+
+    assert source.read_bytes() == b"shared"
+    assert destination.read_bytes() == b"shared"
+    assert source.samefile(destination)
+    assert not journal.exists()
+
+
 @pytest.mark.parametrize("committed", [False, True], ids=["uncommitted", "committed"])
 def test_recovery_uses_source_identity_after_atomic_video_replace(
     tmp_path: Path, committed: bool

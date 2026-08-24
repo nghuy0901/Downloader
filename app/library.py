@@ -404,9 +404,7 @@ class Library:
                     ):
                         raise ValueError("committed move files do not match move journal")
                 elif source.exists():
-                    if destination_identity in owned_reservation_identities or (
-                        destination_identity == source_identity
-                    ):
+                    if destination_identity in owned_reservation_identities:
                         destination.unlink()
                     elif destination.exists() and not (
                         destination_state == "collision"
