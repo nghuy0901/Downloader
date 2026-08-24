@@ -53,6 +53,35 @@
             </div>
             <div class="job-meta" id="job-meta"></div>
           </div>
+          <section id="preview-panel" class="preview-panel" hidden aria-labelledby="preview-title">
+            <div class="preview-head">
+              <div><p class="kicker">Xem trước</p><h3 id="preview-title">Căn khung video</h3></div>
+              <button id="preview-cancel" class="icon-button" type="button" aria-label="Hủy video tạm">×</button>
+            </div>
+            <div id="preview-frame" class="preview-frame is-original">
+              <video id="preview-background" muted playsinline aria-hidden="true"></video>
+              <video id="preview-video" controls playsinline preload="metadata"></video>
+              <div id="preview-drag-surface" tabindex="0" role="application"
+                   aria-label="Kéo hoặc dùng phím mũi tên để căn vùng cắt" hidden></div>
+            </div>
+            <div class="preview-controls">
+              <label for="preview-ratio">Tỷ lệ</label>
+              <select id="preview-ratio">
+                <option value="original">Nguyên bản</option>
+                <option value="16:9">16:9</option>
+                <option value="4:5">4:5</option>
+                <option value="2:3">2:3</option>
+                <option value="1:1">1:1</option>
+                <option value="9:16">9:16</option>
+              </select>
+              <fieldset id="preview-mode">
+                <legend>Cách đặt video</legend>
+                <label><input id="preview-mode-fit" type="radio" name="preview-mode" value="fit" checked> Giữ toàn bộ</label>
+                <label><input id="preview-mode-crop" type="radio" name="preview-mode" value="crop"> Cắt đầy khung</label>
+              </fieldset>
+              <button id="preview-save" class="primary-button" type="button">Lưu vào Bank</button>
+            </div>
+          </section>
           <p class="notice" id="download-notice" role="status" aria-live="polite"></p>
         </div>
       </section>

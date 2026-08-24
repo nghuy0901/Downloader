@@ -81,6 +81,31 @@
     return { preserveNotice: Boolean(preserveNotice) };
   }
 
+  function clamp01(value) {
+    const number = Number(value);
+    if (!Number.isFinite(number)) return 0;
+    return Math.min(1, Math.max(0, number));
+  }
+
+  function cropFocusFromDrag(x, y, deltaX, deltaY, overflowX, overflowY) {
+    return {
+      x: overflowX > 0 ? clamp01(x - deltaX / overflowX) : 0.5,
+      y: overflowY > 0 ? clamp01(y - deltaY / overflowY) : 0.5,
+    };
+  }
+
+  function nudgeCropFocus(x, y, key, step = 0.02) {
+    const moves = {
+      ArrowLeft: [-step, 0], ArrowRight: [step, 0],
+      ArrowUp: [0, -step], ArrowDown: [0, step],
+    };
+    if (!moves[key]) return { x, y };
+    return {
+      x: clamp01(x + moves[key][0]),
+      y: clamp01(y + moves[key][1]),
+    };
+  }
+
   return {
     classifyPlatform,
     monotonicProgress,
@@ -91,5 +116,8 @@
     duplicateMessage,
     nextTabIndex,
     beginListLoad,
+    clamp01,
+    cropFocusFromDrag,
+    nudgeCropFocus,
   };
 });

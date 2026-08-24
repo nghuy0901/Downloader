@@ -116,6 +116,47 @@ def test_download_button_meets_wcag_aa() -> None:
     assert contrast >= 4.5
 
 
+def test_preview_markup_and_responsive_crop_styles_are_declared() -> None:
+    static_dir = Path(__file__).parents[1] / "app" / "static"
+    html = (static_dir / "index.html").read_text(encoding="utf-8")
+    css = (static_dir / "app.css").read_text(encoding="utf-8")
+
+    for identifier in (
+        "preview-panel",
+        "preview-frame",
+        "preview-background",
+        "preview-video",
+        "preview-drag-surface",
+        "preview-ratio",
+        "preview-mode",
+        "preview-mode-fit",
+        "preview-mode-crop",
+        "preview-save",
+        "preview-cancel",
+    ):
+        assert f'id="{identifier}"' in html
+
+    assert re.search(r'<section id="preview-panel"[^>]*\bhidden\b', html)
+    assert 'value="original"' in html
+    for ratio in ("16:9", "4:5", "2:3", "1:1", "9:16"):
+        assert f'value="{ratio}"' in html
+    assert 'value="fit" checked' in html
+    assert 'value="crop"' in html
+    assert 'aria-label="Kéo hoặc dùng phím mũi tên để căn vùng cắt"' in html
+
+    assert "--preview-ratio" in css
+    assert "--focus-x" in css and "--focus-y" in css
+    assert re.search(r"\.preview-frame\s*\{[^}]*aspect-ratio", css, re.DOTALL)
+    assert ".preview-frame.is-original" in css
+    assert ".preview-frame.is-fit" in css
+    assert ".preview-frame.is-crop" in css
+    assert re.search(r"\.preview-frame\.is-crop\s+#preview-video\s*\{[^}]*object-fit:\s*cover", css, re.DOTALL)
+    assert "object-position: var(--focus-x) var(--focus-y)" in css
+    assert re.search(r"#preview-drag-surface\s*\{[^}]*inset:\s*0\s+0\s+52px", css, re.DOTALL)
+    assert "@media (max-width: 520px)" in css
+    assert "@media (prefers-reduced-motion: reduce)" in css
+
+
 @pytest.mark.skipif(shutil.which("node") is None, reason="Node is unavailable")
 def test_ui_helpers_cover_platform_progress_and_unique_ids() -> None:
     helper = Path(__file__).parents[1] / "app" / "static" / "ui_helpers.js"
@@ -197,4 +238,55 @@ process.stdout.write(JSON.stringify(result));
             "renderedSelectionCount": 0,
             "context": {"preserveNotice": True},
         },
+    }
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node is unavailable")
+def test_ui_helpers_calculate_crop_focus_without_mutating_inputs() -> None:
+    helper = Path(__file__).parents[1] / "app" / "static" / "ui_helpers.js"
+    script = f"""
+const helpers = require({json.dumps(str(helper))});
+const original = {{ x: 0.5, y: 0.5 }};
+const result = {{
+  clamp: [
+    helpers.clamp01(-1), helpers.clamp01(2), helpers.clamp01('0.4'),
+    helpers.clamp01(NaN), helpers.clamp01(Infinity),
+  ],
+  dragged: helpers.cropFocusFromDrag(0.5, 0.5, 25, -10, 100, 50),
+  clampedDrag: helpers.cropFocusFromDrag(0.1, 0.9, 999, -999, 100, 100),
+  noOverflow: helpers.cropFocusFromDrag(0.1, 0.9, 10, 10, 0, -1),
+  arrows: {{
+    left: helpers.nudgeCropFocus(0.5, 0.5, 'ArrowLeft'),
+    right: helpers.nudgeCropFocus(0.5, 0.5, 'ArrowRight'),
+    up: helpers.nudgeCropFocus(0.5, 0.5, 'ArrowUp'),
+    down: helpers.nudgeCropFocus(0.5, 0.5, 'ArrowDown'),
+    edge: helpers.nudgeCropFocus(0, 1, 'ArrowLeft'),
+    ignored: helpers.nudgeCropFocus(original.x, original.y, 'Enter'),
+    custom: helpers.nudgeCropFocus(0.5, 0.5, 'ArrowDown', 0.1),
+  }},
+  returnsNewObject: helpers.nudgeCropFocus(original.x, original.y, 'Enter') !== original,
+  original,
+}};
+process.stdout.write(JSON.stringify(result));
+"""
+    result = subprocess.run(
+        ["node", "-e", script], capture_output=True, text=True, encoding="utf-8", check=True
+    )
+
+    assert json.loads(result.stdout) == {
+        "clamp": [0, 1, 0.4, 0, 0],
+        "dragged": {"x": 0.25, "y": 0.7},
+        "clampedDrag": {"x": 0, "y": 1},
+        "noOverflow": {"x": 0.5, "y": 0.5},
+        "arrows": {
+            "left": {"x": 0.48, "y": 0.5},
+            "right": {"x": 0.52, "y": 0.5},
+            "up": {"x": 0.5, "y": 0.48},
+            "down": {"x": 0.5, "y": 0.52},
+            "edge": {"x": 0, "y": 1},
+            "ignored": {"x": 0.5, "y": 0.5},
+            "custom": {"x": 0.5, "y": 0.6},
+        },
+        "returnsNewObject": True,
+        "original": {"x": 0.5, "y": 0.5},
     }
