@@ -153,6 +153,63 @@ def test_setup_rejects_a_file_as_library_root_in_vietnamese(tmp_path: Path) -> N
     assert "Thư mục thư viện phải là một thư mục" in result.stderr
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows ACL test")
+def test_setup_reports_a_vietnamese_error_for_a_non_writable_library(
+    tmp_path: Path,
+) -> None:
+    script = copy_setup_project(tmp_path)
+    library_root = tmp_path / "read-only-library"
+    library_root.mkdir()
+    sid = subprocess.run(
+        [
+            "powershell",
+            "-NoProfile",
+            "-Command",
+            "[Security.Principal.WindowsIdentity]::GetCurrent().User.Value",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    deny = subprocess.run(
+        ["icacls", str(library_root), "/deny", f"*{sid}:(W)"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if deny.returncode != 0:
+        pytest.skip(f"Không thể tạo ACL chỉ đọc: {deny.stderr.strip()}")
+
+    try:
+        permission_probe = library_root / "permission-check"
+        try:
+            permission_probe.write_text("probe", encoding="utf-8")
+        except OSError:
+            pass
+        else:
+            permission_probe.unlink()
+            pytest.skip("ACL của môi trường không chặn quyền ghi")
+
+        result = run_setup(script, library_root, "-SkipDocker", "-SkipBrowser")
+
+        assert result.returncode != 0
+        assert "Không thể ghi vào thư mục thư viện" in result.stderr
+    finally:
+        restore = subprocess.run(
+            ["icacls", str(library_root), "/remove:d", f"*{sid}"],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        if restore.returncode != 0:
+            subprocess.run(
+                ["icacls", str(library_root), "/reset"],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+
+
 def test_setup_serializes_compose_special_characters(tmp_path: Path) -> None:
     script = copy_setup_project(tmp_path)
     library_root = tmp_path / "Video $Archive" / "A # B" / "O'Brien"

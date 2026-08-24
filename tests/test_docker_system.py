@@ -71,12 +71,74 @@ def test_compose_health_structure_and_persistence_across_restart_and_recreate(
         sentinel = library_root / "Bank" / "persistent.mp4"
         sentinel.write_bytes(b"persistent")
         database = library_root / ".downloader" / "library.db"
+        insert_script = """
+from pathlib import Path
+from app.database import Database, VideoRecord, VideoRepository
+
+database = Database(Path('/library/.downloader/library.db'))
+database.initialize()
+VideoRepository(database).insert(VideoRecord(
+    platform='youtube',
+    platform_video_id='phase6-persist',
+    source_url='https://example.test/source',
+    canonical_url='https://youtube.com/watch?v=phase6-persist',
+    title='Phase 6 Persistence',
+    status='bank',
+    file_path='Bank/persistent.mp4',
+))
+"""
+        subprocess.run(
+            [*compose, "exec", "-T", "app", "python", "-c", insert_script],
+            env=env,
+            check=True,
+        )
         database_before = database.read_bytes()
+        query_script = """
+import json
+from pathlib import Path
+from app.database import Database, VideoRepository
+
+repository = VideoRepository(Database(Path('/library/.downloader/library.db')))
+record = repository.get_by_platform_video_id('youtube', 'phase6-persist')
+assert record is not None
+print(json.dumps({
+    'platform': record.platform,
+    'platform_video_id': record.platform_video_id,
+    'title': record.title,
+    'status': record.status,
+}))
+"""
 
         subprocess.run([*compose, "restart", "app"], env=env, check=True)
         assert _wait_for_health(port) == {"status": "ok"}
+        after_restart = subprocess.run(
+            [*compose, "exec", "-T", "app", "python", "-c", query_script],
+            env=env,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        assert json.loads(after_restart.stdout) == {
+            "platform": "youtube",
+            "platform_video_id": "phase6-persist",
+            "title": "Phase 6 Persistence",
+            "status": "bank",
+        }
         subprocess.run([*compose, "up", "-d", "--force-recreate"], env=env, check=True)
         assert _wait_for_health(port) == {"status": "ok"}
+        after_recreate = subprocess.run(
+            [*compose, "exec", "-T", "app", "python", "-c", query_script],
+            env=env,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        assert json.loads(after_recreate.stdout) == {
+            "platform": "youtube",
+            "platform_video_id": "phase6-persist",
+            "title": "Phase 6 Persistence",
+            "status": "bank",
+        }
 
         assert sentinel.read_bytes() == b"persistent"
         assert database.read_bytes() == database_before
