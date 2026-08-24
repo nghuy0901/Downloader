@@ -1,5 +1,6 @@
 from dataclasses import asdict
 import errno
+import os
 from pathlib import Path
 import threading
 
@@ -9,7 +10,6 @@ from fastapi.testclient import TestClient
 from app.config import Settings
 from app.database import VideoRecord
 from app.jobs import DownloadBusyError, JobSnapshot
-from app.library import LibraryMoveRollbackError
 from app.main import create_app
 
 
@@ -155,7 +155,7 @@ def test_batch_move_rejects_invalid_payload_and_reports_invalid_state(tmp_path: 
         assert response.json()["results"][0]["error"]["code"] == "invalid_state"
 
 
-def test_batch_continues_after_library_move_rollback_error(
+def test_batch_continues_after_interrupted_library_move(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     settings = settings_for(tmp_path / "library")
@@ -163,14 +163,17 @@ def test_batch_continues_after_library_move_rollback_error(
     with TestClient(app, raise_server_exceptions=False) as client:
         broken = add_video(app, name="broken")
         healthy = add_video(app, name="healthy")
-        original_remove = app.state.library._remove_source_or_rollback
+        original_replace = os.replace
 
         def fail_one(source: Path, destination: Path) -> None:
-            if source.name == "broken.mp4":
-                raise LibraryMoveRollbackError("source and rollback both failed")
-            original_remove(source, destination)
+            if (
+                Path(source).name == "broken.mp4"
+                and Path(destination).parent == app.state.library.used_dir
+            ):
+                raise OSError("video replace interrupted")
+            original_replace(source, destination)
 
-        monkeypatch.setattr(app.state.library, "_remove_source_or_rollback", fail_one)
+        monkeypatch.setattr("app.library.os.replace", fail_one)
         response = client.post(
             "/api/videos/move",
             json={"ids": [broken.id, healthy.id], "destination": "used"},
@@ -435,14 +438,13 @@ def test_move_journal_write_failure_does_not_move_source(
         assert list(app.state.library.used_dir.iterdir()) == []
 
 
-def test_incomplete_move_journal_is_preserved_when_destination_cleanup_fails(
+def test_incomplete_move_journal_preserves_owned_reservation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     app = create_app(settings_for(tmp_path / "library"))
     with TestClient(app) as client:
         record = add_video(app, name="journal-incomplete", content=b"source")
         original_write = app.state.library._write_move_journal
-        original_unlink = Path.unlink
         writes = 0
 
         def fail_identity_write(*args: object, **kwargs: object) -> None:
@@ -452,13 +454,7 @@ def test_incomplete_move_journal_is_preserved_when_destination_cleanup_fails(
                 raise OSError("identity journal unavailable")
             original_write(*args, **kwargs)
 
-        def fail_destination_cleanup(path: Path, *args: object, **kwargs: object) -> None:
-            if path.parent == app.state.library.used_dir:
-                raise OSError("destination cleanup unavailable")
-            original_unlink(path, *args, **kwargs)
-
         monkeypatch.setattr(app.state.library, "_write_move_journal", fail_identity_write)
-        monkeypatch.setattr(Path, "unlink", fail_destination_cleanup)
         response = client.post(
             "/api/videos/move", json={"ids": [record.id], "destination": "used"}
         )
@@ -467,7 +463,8 @@ def test_incomplete_move_journal_is_preserved_when_destination_cleanup_fails(
         assert app.state.repository.get_by_id(record.id).status == "bank"
         assert len(list(app.state.library.temp_dir.glob("move-*.json"))) == 1
         assert (app.state.library.bank_dir / "journal-incomplete.mp4").is_file()
-        assert (app.state.library.used_dir / "journal-incomplete.mp4").is_file()
+        assert not (app.state.library.used_dir / "journal-incomplete.mp4").exists()
+        assert len(list(app.state.library.temp_dir.glob("move-*-*.reserve"))) == 1
 
 
 def test_transient_file_errors_do_not_mark_existing_video_missing(

@@ -1,5 +1,6 @@
 """Filesystem boundaries for the managed video library."""
 
+import ctypes
 import errno
 import json
 import os
@@ -178,20 +179,57 @@ class Library:
             candidate = self._collision_candidate(
                 source, destination_dir, platform, platform_video_id, collision_number
             )
-            if journal is not None:
-                self._write_move_journal(
-                    journal,
-                    record_id,
-                    source_status,
-                    destination_status,
-                    source,
-                    candidate,
-                    source_identity,
-                    None,
-                )
-            destination_created: Callable[[], None] | None = None
-            if journal is not None:
-                def record_destination() -> None:
+            if journal is None:
+                try:
+                    self._move_without_overwrite(source, candidate)
+                except FileExistsError:
+                    collision_number += 1
+                    continue
+                return candidate.relative_to(self.root)
+
+            token = uuid4().hex
+            reservation = self.temp_dir / f"move-{record_id}-{token}.reserve"
+            prepared = self.temp_dir / f"move-{record_id}-{token}.prepared"
+            self._write_move_journal(
+                journal,
+                record_id,
+                source_status,
+                destination_status,
+                source,
+                candidate,
+                token,
+                reservation,
+                prepared,
+                source_identity,
+                None,
+                None,
+                "pending",
+            )
+            reservation_identity = self._create_move_reservation(reservation, token)
+            self._write_move_journal(
+                journal,
+                record_id,
+                source_status,
+                destination_status,
+                source,
+                candidate,
+                token,
+                reservation,
+                prepared,
+                source_identity,
+                reservation_identity,
+                None,
+                "pending",
+            )
+            prepared_identity: tuple[int, int] | None = None
+            try:
+                try:
+                    os.link(reservation, candidate)
+                    owned_identity = reservation_identity
+                except OSError as error:
+                    if error.errno not in _HARD_LINK_UNSUPPORTED_ERRORS:
+                        raise
+                    prepared_identity = self._copy_move_reservation(reservation, prepared)
                     self._write_move_journal(
                         journal,
                         record_id,
@@ -199,22 +237,38 @@ class Library:
                         destination_status,
                         source,
                         candidate,
+                        token,
+                        reservation,
+                        prepared,
                         source_identity,
-                        self._path_identity(candidate),
+                        reservation_identity,
+                        prepared_identity,
+                        "pending",
                     )
-
-                destination_created = record_destination
-            try:
-                self._move_without_overwrite(
+                    self._rename_without_overwrite(prepared, candidate)
+                    owned_identity = prepared_identity
+            except FileExistsError:
+                self._write_move_journal(
+                    journal,
+                    record_id,
+                    source_status,
+                    destination_status,
                     source,
                     candidate,
-                    destination_created=destination_created,
+                    token,
+                    reservation,
+                    prepared,
+                    source_identity,
+                    reservation_identity,
+                    prepared_identity,
+                    "collision",
                 )
-            except FileExistsError:
-                if journal is not None:
-                    self.finish_move(journal)
+                self.finish_move(journal)
                 collision_number += 1
                 continue
+            if self._path_identity(candidate) != owned_identity:
+                raise OSError("Move reservation changed before video replace")
+            os.replace(source, candidate)
             return candidate.relative_to(self.root)
 
     def new_move_journal(self, record_id: int) -> Path:
@@ -250,23 +304,51 @@ class Library:
         if source.exists() or self._is_link(source_entry):
             raise FileExistsError("Original move source is no longer available")
 
-        def source_created() -> None:
-            self._write_move_journal(
-                journal,
-                record_id,
-                source_status,
-                destination_status,
-                source,
-                destination,
-                self._path_identity(source),
-                self._path_identity(destination),
-            )
-
-        self._move_without_overwrite(destination, source, destination_created=source_created)
+        (
+            journal_record_id,
+            journal_source_status,
+            _,
+            journal_source,
+            journal_destination,
+            _,
+            _,
+            _,
+            source_identity,
+            _,
+            _,
+            _,
+        ) = self._read_move_journal(journal)
+        if (
+            journal_record_id != record_id
+            or journal_source_status != source_status
+            or journal_source != source
+            or journal_destination != destination
+            or self._path_identity(destination) != source_identity
+        ):
+            raise LibraryPathError("Move rollback does not match its journal")
+        os.replace(destination, source)
         return source.relative_to(self.root)
 
     def finish_move(self, journal: Path) -> None:
         self._validate_move_journal_path(journal)
+        if not journal.exists():
+            return
+        (
+            _,
+            _,
+            _,
+            _,
+            _,
+            token,
+            reservation,
+            prepared,
+            _,
+            reservation_identity,
+            prepared_identity,
+            _,
+        ) = self._read_move_journal(journal)
+        self._remove_move_marker(prepared, token, prepared_identity)
+        self._remove_move_marker(reservation, token, reservation_identity)
         journal.unlink(missing_ok=True)
 
     def recover_move_journals(
@@ -283,8 +365,13 @@ class Library:
                     destination_status,
                     source,
                     destination,
+                    token,
+                    reservation,
+                    prepared,
                     source_identity,
-                    destination_identity,
+                    reservation_identity,
+                    prepared_identity,
+                    destination_state,
                 ) = self._read_move_journal(journal)
                 status, tracked_value = state_for(record_id)
                 if status not in {source_status, destination_status} or not tracked_value:
@@ -302,23 +389,39 @@ class Library:
                             )
                 if source.exists() and self._path_identity(source) != source_identity:
                     raise ValueError("source identity does not match move journal")
-                if destination.exists():
-                    if destination_identity is None:
-                        raise ValueError("destination identity was not committed to move journal")
-                    if self._path_identity(destination) != destination_identity:
-                        raise ValueError("destination identity does not match move journal")
-
+                destination_identity = (
+                    self._path_identity(destination) if destination.exists() else None
+                )
+                owned_reservation_identities = {
+                    identity
+                    for identity in (reservation_identity, prepared_identity)
+                    if identity is not None
+                }
                 if status == destination_status:
-                    if not destination.exists() or source.exists():
+                    if (
+                        destination_identity != source_identity
+                        or source.exists()
+                    ):
                         raise ValueError("committed move files do not match move journal")
                 elif source.exists():
-                    if destination.exists():
+                    if destination_identity in owned_reservation_identities or (
+                        destination_identity == source_identity
+                    ):
                         destination.unlink()
-                elif destination.exists():
-                    self._move_without_overwrite(destination, source)
+                    elif destination.exists() and not (
+                        destination_state == "collision"
+                        or reservation.exists()
+                        or prepared.exists()
+                        or (reservation_identity is None and prepared_identity is None)
+                    ):
+                        raise ValueError("destination identity does not match move journal")
+                elif destination_identity == source_identity:
+                    os.replace(destination, source)
                 else:
-                    raise ValueError("both move paths are missing")
-                journal.unlink()
+                    raise ValueError("move files do not match move journal")
+                self._remove_move_marker(prepared, token, prepared_identity)
+                self._remove_move_marker(reservation, token, reservation_identity)
+                journal.unlink(missing_ok=True)
             except Exception as error:
                 raise LibraryInitializationError(
                     f"Move journal '{journal}' could not be recovered: {error}"
@@ -556,8 +659,13 @@ class Library:
         destination_status: str,
         source: Path,
         destination: Path,
+        token: str,
+        reservation: Path,
+        prepared: Path,
         source_identity: tuple[int, int],
-        destination_identity: tuple[int, int] | None,
+        reservation_identity: tuple[int, int] | None,
+        prepared_identity: tuple[int, int] | None,
+        destination_state: str,
     ) -> None:
         self._validate_move_journal_path(journal)
         if record_id is None:
@@ -577,10 +685,19 @@ class Library:
                         "destination_status": destination_status,
                         "source_path": str(source.relative_to(self.root)),
                         "destination_path": str(destination.relative_to(self.root)),
+                        "move_token": token,
+                        "reservation_path": str(reservation.relative_to(self.root)),
+                        "prepared_path": str(prepared.relative_to(self.root)),
                         "source_identity": list(source_identity),
-                        "destination_identity": (
-                            list(destination_identity) if destination_identity is not None else None
+                        "reservation_identity": (
+                            list(reservation_identity)
+                            if reservation_identity is not None
+                            else None
                         ),
+                        "prepared_identity": (
+                            list(prepared_identity) if prepared_identity is not None else None
+                        ),
+                        "destination_state": destination_state,
                     },
                     file,
                 )
@@ -594,7 +711,20 @@ class Library:
 
     def _read_move_journal(
         self, journal: Path
-    ) -> tuple[int, str, str, Path, Path, tuple[int, int], tuple[int, int] | None]:
+    ) -> tuple[
+        int,
+        str,
+        str,
+        Path,
+        Path,
+        str,
+        Path,
+        Path,
+        tuple[int, int],
+        tuple[int, int] | None,
+        tuple[int, int] | None,
+        str,
+    ]:
         data = json.loads(journal.read_text(encoding="utf-8"))
         if set(data) != {
             "record_id",
@@ -602,8 +732,13 @@ class Library:
             "destination_status",
             "source_path",
             "destination_path",
+            "move_token",
+            "reservation_path",
+            "prepared_path",
             "source_identity",
-            "destination_identity",
+            "reservation_identity",
+            "prepared_identity",
+            "destination_state",
         }:
             raise ValueError("move journal schema is not supported")
         source_status = str(data["source_status"])
@@ -614,21 +749,42 @@ class Library:
         destination = self._managed_move_path(
             Path(data["destination_path"]), destination_status
         )
-        destination_value = data["destination_identity"]
-        destination_identity = (
-            None if destination_value is None else self._read_identity(destination_value)
-        )
         record_id = data["record_id"]
         if not isinstance(record_id, int) or isinstance(record_id, bool) or record_id < 1:
             raise ValueError("move journal record id is invalid")
+        token = str(data["move_token"])
+        if re.fullmatch(r"[0-9a-f]{32}", token) is None:
+            raise ValueError("move journal token is invalid")
+        reservation = self._move_marker_path(
+            Path(data["reservation_path"]), record_id, token, "reserve"
+        )
+        prepared = self._move_marker_path(
+            Path(data["prepared_path"]), record_id, token, "prepared"
+        )
+        reservation_value = data["reservation_identity"]
+        reservation_identity = (
+            None if reservation_value is None else self._read_identity(reservation_value)
+        )
+        prepared_value = data["prepared_identity"]
+        prepared_identity = (
+            None if prepared_value is None else self._read_identity(prepared_value)
+        )
+        destination_state = str(data["destination_state"])
+        if destination_state not in {"pending", "collision"}:
+            raise ValueError("move journal destination state is invalid")
         return (
             record_id,
             source_status,
             destination_status,
             source,
             destination,
+            token,
+            reservation,
+            prepared,
             self._read_identity(data["source_identity"]),
-            destination_identity,
+            reservation_identity,
+            prepared_identity,
+            destination_state,
         )
 
     def _validate_move_journal_path(self, journal: Path) -> None:
@@ -651,6 +807,20 @@ class Library:
         if resolved.parent != expected_dir:
             raise LibraryPathError("Move journal path is outside its status directory")
         return resolved
+
+    def _move_marker_path(
+        self, relative_path: Path, record_id: int, token: str, suffix: str
+    ) -> Path:
+        if relative_path.is_absolute():
+            raise LibraryPathError("Move marker paths must be relative")
+        entry = self.root / relative_path
+        if self._is_link(entry):
+            raise LibraryPathError("Move markers cannot be symlinks or junctions")
+        marker = self.resolve_relative_path(relative_path)
+        temp_dir = self._managed_directory(self.temp_dir, require_real=True)
+        if marker.parent != temp_dir or marker.name != f"move-{record_id}-{token}.{suffix}":
+            raise LibraryPathError("Move marker is outside managed temp")
+        return marker
 
     def _read_attempt_placement(
         self, journal: Path, temp_dir: Path, bank_dir: Path
@@ -696,6 +866,73 @@ class Library:
     def _path_identity(path: Path) -> tuple[int, int]:
         stat = path.stat(follow_symlinks=False)
         return stat.st_dev, stat.st_ino
+
+    @staticmethod
+    def _create_move_reservation(path: Path, token: str) -> tuple[int, int]:
+        with path.open("xb") as marker:
+            marker.write(token.encode("ascii"))
+            marker.flush()
+            os.fsync(marker.fileno())
+            marker_stat = os.fstat(marker.fileno())
+        return marker_stat.st_dev, marker_stat.st_ino
+
+    @staticmethod
+    def _copy_move_reservation(source: Path, destination: Path) -> tuple[int, int]:
+        with source.open("rb") as source_file, destination.open("xb") as destination_file:
+            shutil.copyfileobj(source_file, destination_file)
+            destination_file.flush()
+            os.fsync(destination_file.fileno())
+            destination_stat = os.fstat(destination_file.fileno())
+        return destination_stat.st_dev, destination_stat.st_ino
+
+    def _remove_move_marker(
+        self,
+        marker: Path,
+        token: str,
+        expected_identity: tuple[int, int] | None,
+    ) -> None:
+        try:
+            marker_identity = self._path_identity(marker)
+        except FileNotFoundError:
+            return
+        if self._is_link(marker):
+            raise OSError("Move marker cannot be a symlink or junction")
+        if expected_identity is not None:
+            if marker_identity != expected_identity:
+                raise OSError("Move marker identity does not match its journal")
+        elif marker.read_bytes() != token.encode("ascii"):
+            raise OSError("Move marker token does not match its journal")
+        marker.unlink()
+
+    @staticmethod
+    def _rename_without_overwrite(source: Path, destination: Path) -> None:
+        if os.name == "nt":
+            os.rename(source, destination)
+            return
+        if hasattr(os, "uname") and os.uname().sysname == "Linux":
+            renameat2 = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
+            if renameat2 is None:
+                raise OSError(errno.ENOTSUP, "Atomic no-overwrite rename is unavailable")
+            renameat2.argtypes = [
+                ctypes.c_int,
+                ctypes.c_char_p,
+                ctypes.c_int,
+                ctypes.c_char_p,
+                ctypes.c_uint,
+            ]
+            renameat2.restype = ctypes.c_int
+            result = renameat2(
+                -100,
+                os.fsencode(source),
+                -100,
+                os.fsencode(destination),
+                1,
+            )
+            if result != 0:
+                error_number = ctypes.get_errno()
+                raise OSError(error_number, os.strerror(error_number), destination)
+            return
+        raise OSError(errno.ENOTSUP, "Atomic no-overwrite rename is unavailable")
 
     def _replace_reserved_source(
         self, source: Path, final: Path, reservation_identity: tuple[int, int]

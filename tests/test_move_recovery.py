@@ -1,4 +1,6 @@
+import errno
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -6,7 +8,7 @@ from fastapi.testclient import TestClient
 
 from app.config import Settings
 from app.database import VideoRecord
-from app.library import LibraryInitializationError
+from app.library import Library, LibraryInitializationError
 from app.main import create_app
 
 
@@ -36,16 +38,28 @@ def record(name: str, status: str, file_path: str) -> VideoRecord:
 
 
 def write_journal(path: Path, **changes: object) -> None:
+    token = "a" * 32
     values: dict[str, object] = {
         "record_id": 1,
         "source_status": "bank",
         "destination_status": "used",
         "source_path": "Bank/source.mp4",
         "destination_path": "Used/source.mp4",
+        "move_token": token,
+        "reservation_path": f".downloader/tmp/move-1-{token}.reserve",
+        "prepared_path": f".downloader/tmp/move-1-{token}.prepared",
         "source_identity": [1, 1],
-        "destination_identity": [1, 2],
+        "reservation_identity": [1, 2],
+        "prepared_identity": None,
+        "destination_state": "pending",
     }
+    destination_identity = changes.pop("destination_identity", None)
+    if destination_identity is not None:
+        changes["reservation_identity"] = destination_identity
     values.update(changes)
+    record_id = values["record_id"]
+    values["reservation_path"] = f".downloader/tmp/move-{record_id}-{token}.reserve"
+    values["prepared_path"] = f".downloader/tmp/move-{record_id}-{token}.prepared"
     path.write_text(json.dumps(values), encoding="utf-8")
 
 
@@ -86,7 +100,7 @@ def test_startup_discards_unstarted_move_intent(tmp_path: Path) -> None:
             library.temp_dir / "move-intent.json",
             record_id=stored.id,
             source_identity=list(library._path_identity(source)),
-            destination_identity=None,
+            reservation_identity=None,
         )
 
     second_app = create_app(settings)
@@ -121,3 +135,231 @@ def test_startup_fails_closed_when_move_destination_is_tracked_by_another_record
             pass
 
     assert destination.read_bytes() == b"owner"
+
+
+class SimulatedCrash(BaseException):
+    pass
+
+
+def _recover_as(
+    library: Library,
+    record_id: int,
+    status: str,
+    tracked_path: str,
+) -> None:
+    library.recover_move_journals(
+        lambda candidate_id: (status, tracked_path) if candidate_id == record_id else (None, None),
+        lambda _: set(),
+    )
+
+
+@pytest.mark.parametrize("force_copy", [False, True], ids=["hardlink", "copy"])
+def test_recovery_owns_destination_before_video_replace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, force_copy: bool
+) -> None:
+    library = Library(tmp_path / "library")
+    library.ensure_structure()
+    source = library.bank_dir / "source.mp4"
+    destination = library.used_dir / "source.mp4"
+    source.write_bytes(b"source")
+    journal = library.new_move_journal(1)
+    original_replace = os.replace
+
+    if force_copy:
+        monkeypatch.setattr(
+            "app.library.os.link",
+            lambda *_: (_ for _ in ()).throw(OSError(errno.EPERM, "unsupported")),
+        )
+
+    def crash_before_video_replace(first: Path, second: Path) -> None:
+        if Path(first) == source and Path(second) == destination:
+            raise SimulatedCrash
+        original_replace(first, second)
+
+    monkeypatch.setattr("app.library.os.replace", crash_before_video_replace)
+
+    with pytest.raises(SimulatedCrash):
+        library.move_between(
+            Path("Bank/source.mp4"),
+            "used",
+            "youtube",
+            "source",
+            journal=journal,
+            record_id=1,
+        )
+
+    data = json.loads(journal.read_text(encoding="utf-8"))
+    reservation_identity = tuple(data["reservation_identity"])
+    prepared_value = data["prepared_identity"]
+    destination_identity = library._path_identity(destination)
+    assert source.read_bytes() == b"source"
+    if force_copy:
+        assert prepared_value is not None
+        assert destination_identity == tuple(prepared_value)
+        assert destination_identity != reservation_identity
+    else:
+        assert prepared_value is None
+        assert destination_identity == reservation_identity
+
+    monkeypatch.setattr("app.library.os.replace", original_replace)
+    _recover_as(library, 1, "bank", "Bank/source.mp4")
+    _recover_as(library, 1, "bank", "Bank/source.mp4")
+
+    assert source.read_bytes() == b"source"
+    assert not destination.exists()
+    assert not journal.exists()
+
+
+def test_recovery_discards_journal_after_crash_before_reservation_creation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library = Library(tmp_path / "library")
+    library.ensure_structure()
+    source = library.bank_dir / "source.mp4"
+    source.write_bytes(b"source")
+    journal = library.new_move_journal(1)
+
+    monkeypatch.setattr(
+        library,
+        "_create_move_reservation",
+        lambda *_: (_ for _ in ()).throw(SimulatedCrash()),
+        raising=False,
+    )
+    with pytest.raises(SimulatedCrash):
+        library.move_between(
+            Path("Bank/source.mp4"),
+            "used",
+            "youtube",
+            "source",
+            journal=journal,
+            record_id=1,
+        )
+
+    _recover_as(library, 1, "bank", "Bank/source.mp4")
+
+    assert source.read_bytes() == b"source"
+    assert list(library.used_dir.iterdir()) == []
+    assert not journal.exists()
+
+
+def test_recovery_discards_owned_marker_after_crash_before_identity_journal_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library = Library(tmp_path / "library")
+    library.ensure_structure()
+    source = library.bank_dir / "source.mp4"
+    source.write_bytes(b"source")
+    journal = library.new_move_journal(1)
+    original_write = library._write_move_journal
+    writes = 0
+
+    def crash_on_identity_write(*args: object, **kwargs: object) -> None:
+        nonlocal writes
+        writes += 1
+        if writes == 2:
+            raise SimulatedCrash
+        original_write(*args, **kwargs)
+
+    monkeypatch.setattr(library, "_write_move_journal", crash_on_identity_write)
+    with pytest.raises(SimulatedCrash):
+        library.move_between(
+            Path("Bank/source.mp4"),
+            "used",
+            "youtube",
+            "source",
+            journal=journal,
+            record_id=1,
+        )
+
+    markers = list(library.temp_dir.glob("move-1-*.reserve"))
+    assert len(markers) == 1
+
+    monkeypatch.setattr(library, "_write_move_journal", original_write)
+    _recover_as(library, 1, "bank", "Bank/source.mp4")
+
+    assert source.read_bytes() == b"source"
+    assert not markers[0].exists()
+    assert not journal.exists()
+
+
+@pytest.mark.parametrize("collision", [b"", b"unrelated"], ids=["empty", "nonempty"])
+@pytest.mark.parametrize("force_copy", [False, True], ids=["hardlink", "copy"])
+def test_collision_survives_journal_cleanup_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    collision: bytes,
+    force_copy: bool,
+) -> None:
+    library = Library(tmp_path / "library")
+    library.ensure_structure()
+    source = library.bank_dir / "source.mp4"
+    destination = library.used_dir / "source.mp4"
+    source.write_bytes(b"source")
+    destination.write_bytes(collision)
+    journal = library.new_move_journal(1)
+    original_unlink = Path.unlink
+
+    if force_copy:
+        monkeypatch.setattr(
+            "app.library.os.link",
+            lambda *_: (_ for _ in ()).throw(OSError(errno.EPERM, "unsupported")),
+        )
+
+    def fail_journal_cleanup(path: Path, *args: object, **kwargs: object) -> None:
+        if path == journal:
+            raise OSError("cleanup unavailable")
+        original_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", fail_journal_cleanup)
+    with pytest.raises(OSError, match="cleanup unavailable"):
+        library.move_between(
+            Path("Bank/source.mp4"),
+            "used",
+            "youtube",
+            "source",
+            journal=journal,
+            record_id=1,
+        )
+
+    monkeypatch.undo()
+    assert list(library.temp_dir.glob("move-1-*.reserve")) == []
+    assert list(library.temp_dir.glob("move-1-*.prepared")) == []
+    _recover_as(library, 1, "bank", "Bank/source.mp4")
+
+    assert source.read_bytes() == b"source"
+    assert destination.read_bytes() == collision
+    assert not journal.exists()
+
+
+@pytest.mark.parametrize("committed", [False, True], ids=["uncommitted", "committed"])
+def test_recovery_uses_source_identity_after_atomic_video_replace(
+    tmp_path: Path, committed: bool
+) -> None:
+    library = Library(tmp_path / "library")
+    library.ensure_structure()
+    source = library.bank_dir / "source.mp4"
+    source.write_bytes(b"source")
+    source_identity = library._path_identity(source)
+    journal = library.new_move_journal(1)
+
+    moved = library.move_between(
+        Path("Bank/source.mp4"),
+        "used",
+        "youtube",
+        "source",
+        journal=journal,
+        record_id=1,
+    )
+    destination = library.resolve_relative_path(moved)
+    assert not source.exists()
+    assert library._path_identity(destination) == source_identity
+
+    if committed:
+        _recover_as(library, 1, "used", str(moved))
+        assert destination.read_bytes() == b"source"
+        assert not source.exists()
+    else:
+        _recover_as(library, 1, "bank", "Bank/source.mp4")
+        assert source.read_bytes() == b"source"
+        assert not destination.exists()
+    assert not journal.exists()
