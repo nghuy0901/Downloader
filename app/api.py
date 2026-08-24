@@ -58,7 +58,7 @@ class PreviewRequest(BaseModel):
 class FinalizeRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    ratio: Literal["original", "16:9", "4:5", "2:3", "1:1", "9:16"] = "original"
+    ratio: Literal["original", "16:9", "4:5", "2:3", "1:1", "9:16"]
     mode: Literal["fit", "crop"] | None = None
     focus_x: float = 0.5
     focus_y: float = 0.5
@@ -497,12 +497,20 @@ def _preview_http_error(error: Exception) -> HTTPException:
 
 
 def _preview_stream_path(library: Library, preview_id: str, path: Path) -> Path:
-    temp_dir = library.temp_dir.resolve(strict=True)
+    root = library.root.resolve(strict=True)
+    metadata_dir = library.metadata_dir
+    temp_dir = library.temp_dir
+    expected_metadata = root / ".downloader"
+    expected_temp = expected_metadata / "tmp"
     expected = temp_dir / preview_id / "preview.mp4"
     if (
-        library.temp_dir.is_symlink()
-        or path.is_symlink()
-        or path.parent.is_symlink()
+        metadata_dir != expected_metadata
+        or temp_dir != expected_temp
+        or any(entry.is_symlink() or entry.is_junction() for entry in (metadata_dir, temp_dir))
+        or path != expected
+        or any(entry.is_symlink() or entry.is_junction() for entry in (path.parent, path))
+        or metadata_dir.resolve(strict=True) != expected_metadata
+        or temp_dir.resolve(strict=True) != expected_temp
         or path.resolve(strict=True) != expected
     ):
         raise ValueError("Preview path is unavailable")

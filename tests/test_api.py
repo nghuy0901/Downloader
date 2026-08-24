@@ -815,6 +815,7 @@ def preview_api_app(tmp_path: Path) -> object:
 @pytest.mark.parametrize(
     "payload",
     [
+        {},
         {"ratio": "3:2"},
         {"ratio": "16:9", "mode": None},
         {"ratio": "original", "mode": "fit"},
@@ -1010,6 +1011,64 @@ def test_preview_stream_rejects_junction_paths(tmp_path: Path) -> None:
         assert linked.status_code in {404, 503}
         assert linked.json()["detail"]["code"] == "preview_unavailable"
         assert outside.joinpath("preview.mp4").read_bytes() == b"secret"
+
+
+def test_preview_stream_rejects_temp_root_junction(tmp_path: Path) -> None:
+    app = preview_api_app(tmp_path)
+    outside = tmp_path / "outside-temp"
+    preview = outside / "preview-id" / "preview.mp4"
+    preview.parent.mkdir(parents=True)
+    preview.write_bytes(b"secret")
+    with TestClient(app) as client:
+        temp_dir = app.state.library.temp_dir
+        app.state.manager.preview_file.unlink()
+        app.state.manager.preview_file.parent.rmdir()
+        temp_dir.rmdir()
+        result = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(temp_dir), str(outside)],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        if result.returncode:
+            pytest.skip(f"junctions are unavailable: {result.stderr}")
+        assert temp_dir.is_junction()
+        streamed = client.get("/api/previews/preview-id/stream")
+
+        assert streamed.status_code in {404, 503}
+        assert streamed.json()["detail"]["code"] == "preview_unavailable"
+        assert preview.read_bytes() == b"secret"
+
+
+def test_preview_stream_rejects_metadata_ancestor_junction(tmp_path: Path) -> None:
+    app = preview_api_app(tmp_path)
+    managed_root = tmp_path / "managed-root"
+    managed_root.mkdir()
+    outside = tmp_path / "outside-metadata"
+    preview = outside / "tmp" / "preview-id" / "preview.mp4"
+    preview.parent.mkdir(parents=True)
+    preview.write_bytes(b"secret")
+    metadata_dir = managed_root / ".downloader"
+    with TestClient(app) as client:
+        result = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(metadata_dir), str(outside)],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        if result.returncode:
+            pytest.skip(f"junctions are unavailable: {result.stderr}")
+        library = app.state.library
+        library.root = managed_root
+        library.metadata_dir = metadata_dir
+        library.temp_dir = metadata_dir / "tmp"
+        app.state.manager.preview_file = library.temp_dir / "preview-id" / "preview.mp4"
+        assert metadata_dir.is_junction()
+        streamed = client.get("/api/previews/preview-id/stream")
+
+        assert streamed.status_code in {404, 503}
+        assert streamed.json()["detail"]["code"] == "preview_unavailable"
+        assert preview.read_bytes() == b"secret"
 
 
 def test_download_start_and_current_status_validate_one_supported_link(tmp_path: Path) -> None:
