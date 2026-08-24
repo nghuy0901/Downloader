@@ -353,11 +353,20 @@ nền tảng. Trước khi nghiệm thu sẽ chạy thủ công:
 - [x] Ghi hướng dẫn cài đặt, cập nhật `yt-dlp`, backup và xử lý lỗi.
 - [ ] Đánh dấu tất cả tiêu chí nghiệm thu đã đạt.
 
-Phase 6 tổng hợp vẫn chưa hoàn tất: final image tại commit `36b0f28` đã pass
-Docker system test và live regression TikTok, Instagram Reel, YouTube Short.
-Kiểm tra thủ công `FolderBrowserDialog` và xác nhận `restart: unless-stopped`
-sau khi Docker Desktop tự khởi động cùng Windows chưa được thực hiện. Không đánh
-dấu hai mục này chỉ từ automated test hoặc container restart/recreate.
+Phase 6 tổng hợp vẫn chưa hoàn tất. HEAD `38d2d24` đã pass `294` automated tests,
+`12` test được skip theo điều kiện, hai Docker tests cho build/bind mount/health/
+restart/recreate/persistence, cùng compile, dependency và diff checks. Live
+regression trên HEAD pass Instagram Reel và YouTube Short với MP4 H.264/AAC,
+thumbnail, HTTP Range, batch move, duplicate sau restart và UI player. Hai TikTok
+public từng pass trên image `36b0f28`, nhưng lượt xác minh HEAD ngày 2026-08-24 bị
+JS challenge `Unable to extract universal data for rehydration` ở metadata cho cả
+hai candidate; đây là giới hạn response/extractor bên ngoài và không tạo record.
+
+Kiểm tra thủ công `FolderBrowserDialog` và xác nhận `restart: unless-stopped` sau
+khi Docker Desktop tự khởi động cùng Windows chưa được thực hiện. Không đánh dấu
+hai mục này chỉ từ automated test hoặc container restart/recreate. Do TikTok chưa
+pass lại trên HEAD tại thời điểm nghiệm thu cuối, mục định nghĩa hoàn thành vẫn để
+mở dù acceptance live trước đó đã chứng minh luồng TikTok end-to-end.
 
 ## 11. Định nghĩa hoàn thành
 

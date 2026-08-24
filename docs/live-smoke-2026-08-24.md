@@ -222,3 +222,53 @@ follow-up single-extraction, follow-up duplicate pre-network và final cookie/se
 regression đều được xóa sau khi lưu báo cáo. Thư viện follow-up cuối được dọn sau
 khi xác nhận không còn container/image liên quan. Không có video, thumbnail,
 database hoặc log lớn nào được thêm vào Git.
+
+## Xác minh HEAD sau hardening audio và setup
+
+HEAD `38d2d24` được xác minh lại sau các thay đổi bắt buộc audio và rollback an toàn
+cho `setup.ps1`.
+
+### Automated và Docker
+
+- Full suite: `294 passed, 12 skipped`, còn một cảnh báo deprecation từ
+  `Starlette TestClient` trong dependency.
+- Docker tests: `2 passed`, gồm build, bind mount, health, localhost binding,
+  restart, recreate và persistence.
+- `compileall`, `pip check`, `git diff --check` và `git status --short`: pass/sạch.
+- Setup rollback đã qua spec review và quality review với project Compose cố định,
+  preflight stopped/orphan/config-hash, khôi phục exact image/`.env`, `--wait`,
+  post-restore service/state/health validation và second cleanup.
+
+### Live regression trên HEAD
+
+Project cô lập `lvdlverifyeb9eb16cc5` chạy tại `127.0.0.1:50488`, dùng thư viện
+tạm `%TEMP%\lvdl-final-eb9eb16cc5`. Instagram và YouTube hoàn tất ngay lượt đầu:
+
+| Nền tảng | Record | Kết quả ffprobe |
+| --- | ---: | --- |
+| Instagram `CDUMkliABpa` | 1 | MP4, H.264/AAC, 720x1280, 13.504 giây, 3,257,605 byte |
+| YouTube `18NGQq7p3LY` | 2 | MP4, H.264/AAC, 1080x1482, 3.366893 giây, 1,946,972 byte |
+
+- Thumbnail của cả hai trả HTTP 200; `Range: bytes=0-31` trả 206 với đúng
+  `Content-Range` và `Content-Length: 32`.
+- Batch move cả hai sang Used thành công; YouTube được chuyển ngược về Bank.
+- Sau restart, Instagram tracking variant trả duplicate ở `used` trong 131 ms;
+  YouTube tracking variant trả duplicate ở `bank` trong 123 ms. Tổng record vẫn 2.
+- UI hiển thị `Bank 1`/`Used 1`; player YouTube có `readyState=4`, kích thước
+  `1080x1482`, duration `3.366893`, `error=null`. Batch action Used hiển thị
+  `Chuyển về Bank`; viewport 390 px không tràn ngang; console không có warning/error.
+
+TikTok acceptance URL `7675417576897252639` fail hai lượt metadata probe có giới
+hạn; candidate thay thế `7674666675052104982` cũng fail cùng lỗi yt-dlp:
+
+```text
+Unable to extract universal data for rehydration
+```
+
+Container vẫn healthy và không có record TikTok nào được tạo. Không thêm cookie,
+login, proxy, production retry hoặc downloader website bên thứ ba. Kết quả này
+không phủ nhận live pass TikTok trước đó trên cùng downloader pipeline, nhưng ngăn
+việc tuyên bố cả ba nền tảng pass lại trên HEAD tại thời điểm xác minh cuối.
+
+Project, container, network, image và thư viện tạm của lượt HEAD đều đã được xóa;
+không còn resource `lvdlverifyeb9eb16cc5` trên Docker.
