@@ -368,6 +368,15 @@ hai mục này chỉ từ automated test hoặc container restart/recreate. Do T
 pass lại trên HEAD tại thời điểm nghiệm thu cuối, mục định nghĩa hoàn thành vẫn để
 mở dù acceptance live trước đó đã chứng minh luồng TikTok end-to-end.
 
+Lần thử manual ngày 2026-08-24 đã chạy bản sao tạm của `setup.ps1` với
+`-SkipDocker -SkipBrowser`; process chờ tại bước chọn folder nhưng
+`FolderBrowserDialog` không xuất hiện trong desktop session mà Computer Use có thể
+điều khiển. Process và thư mục tạm đã được dọn, không thay đổi `.env` hoặc
+deployment thật. Docker Desktop hiện có `AutoStart=false` và sáu container ngoài
+dự án đang chạy, nên không tự ý đổi setting hoặc restart engine nếu chưa có xác
+nhận của người dùng. Hai kiểm tra này vẫn cần thực hiện trong phiên desktop của
+người dùng.
+
 ## 11. Định nghĩa hoàn thành
 
 Công việc chỉ được coi là hoàn thành khi:

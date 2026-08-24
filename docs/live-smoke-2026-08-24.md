@@ -272,3 +272,17 @@ việc tuyên bố cả ba nền tảng pass lại trên HEAD tại thời đi�
 
 Project, container, network, image và thư viện tạm của lượt HEAD đều đã được xóa;
 không còn resource `lvdlverifyeb9eb16cc5` trên Docker.
+
+## Kiểm tra thủ công Windows còn mở
+
+- Đã chạy một bản sao tạm của `setup.ps1 -SkipDocker -SkipBrowser`. Process hoạt
+  động và chờ chọn folder, nhưng common dialog không được expose sang desktop
+  session của Computer Use, nên không thể click/chọn folder để tạo bằng chứng
+  manual đáng tin cậy. Process và toàn bộ thư mục tạm đã được xóa sau lần thử.
+- `%APPDATA%\Docker\settings-store.json` hiện báo `AutoStart=false`; registry vẫn
+  có entry Docker Desktop. Máy có sáu container ngoài phạm vi dự án đang chạy.
+  Restart Docker Desktop sẽ làm gián đoạn các container này, nên chưa thực hiện khi
+  chưa có xác nhận rõ ràng của người dùng.
+- Automated Docker tests đã chứng minh `restart: unless-stopped`, restart/recreate
+  container và persistence trong phạm vi Compose, nhưng không thay thế được kiểm
+  tra Docker Desktop restart hoặc một lần đăng nhập Windows mới.
