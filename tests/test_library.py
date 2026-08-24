@@ -4,6 +4,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -340,6 +341,39 @@ def test_place_completed_uses_unique_attempt_owned_filenames_and_journal(tmp_pat
     assert second_journal["placement_token"] == second_match.group(1)
     assert first_journal["final_path"] == str(first_path)
     assert second_journal["final_path"] == str(second_path)
+
+
+def test_attempt_token_collision_is_skipped_before_journaling_or_recovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library = Library(tmp_path / "library")
+    library.ensure_structure()
+    job_dir = library.temp_dir / "collision-attempt"
+    job_dir.mkdir()
+    source = job_dir / "normalized.mp4"
+    source.write_bytes(b"attempt")
+    filename = "youtube_abc_Title.mp4"
+    collision_token = "a" * 32
+    selected_token = "b" * 32
+    unrelated = library.bank_dir / library._attempt_filename(filename, collision_token)
+    unrelated.write_bytes(b"unrelated")
+    tokens = iter((collision_token, selected_token))
+    monkeypatch.setattr("app.library.uuid4", lambda: SimpleNamespace(hex=next(tokens)))
+
+    def crash_before_move(_: Path, __: Path) -> None:
+        raise OSError("simulated crash before move")
+
+    monkeypatch.setattr(library, "_move_without_overwrite", crash_before_move)
+    with pytest.raises(OSError, match="before move"):
+        library.place_completed(source, filename, "youtube", "abc", record_id=1)
+
+    journal = json.loads((job_dir / "placement.json").read_text(encoding="utf-8"))
+    assert journal["placement_token"] == selected_token
+    assert collision_token not in journal["final_path"]
+    monkeypatch.undo()
+    library.recover_attempt_placements(lambda _: ("processing", None))
+    assert unrelated.read_bytes() == b"unrelated"
+    assert list(library.bank_dir.iterdir()) == [unrelated]
 
 
 def test_place_completed_and_recovery_use_copy_fallback_with_same_ownership(

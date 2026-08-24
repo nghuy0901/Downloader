@@ -1,3 +1,4 @@
+import errno
 import json
 from pathlib import Path
 import sqlite3
@@ -430,6 +431,48 @@ def test_startup_cleans_attempt_hardlinks_left_by_failed_move_rollback(
         final = next(library.bank_dir.iterdir())
         assert source.samefile(final)
         assert (job_dir / "placement.json").is_file()
+
+    second_app = create_app(settings)
+    with TestClient(second_app):
+        recovered = second_app.state.repository.get_by_id(record.id)
+        assert recovered is not None and recovered.status == "failed"
+        assert list(second_app.state.library.bank_dir.iterdir()) == []
+        assert list(second_app.state.library.temp_dir.iterdir()) == []
+
+
+def test_startup_recovers_an_interrupted_copy_fallback_attempt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = settings_for(tmp_path / "library")
+    first_app = create_app(settings)
+    with TestClient(first_app):
+        repository = first_app.state.repository
+        library = first_app.state.library
+        record = repository.insert(
+            VideoRecord(
+                platform="youtube", platform_video_id="copy", source_url="https://example.test",
+                canonical_url="https://example.test", title="Copy",
+            )
+        )
+        record = repository.transition(record.id, "downloading")
+        record = repository.transition(record.id, "processing")
+        job_dir = library.temp_dir / "copy-job"
+        job_dir.mkdir()
+        source = job_dir / "normalized.mp4"
+        source.write_bytes(b"copied video")
+
+        def unsupported_hardlink(*_: object) -> None:
+            raise OSError(errno.EPERM, "hard links unavailable")
+
+        monkeypatch.setattr("app.library.os.link", unsupported_hardlink)
+        relative = library.place_completed(
+            source,
+            library.safe_filename(record.platform, record.platform_video_id, record.title),
+            record.platform,
+            record.platform_video_id,
+            record_id=record.id,
+        )
+        assert library.resolve_relative_path(relative).read_bytes() == b"copied video"
 
     second_app = create_app(settings)
     with TestClient(second_app):
