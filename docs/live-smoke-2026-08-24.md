@@ -1,0 +1,145 @@
+# Live smoke Local Video Downloader - 2026-08-24
+
+## Kết luận
+
+Trạng thái: **DONE_WITH_CONCERNS**.
+
+- Instagram Reel: PASS với một video có H.264 và AAC.
+- YouTube Short: PASS với một video có H.264 và AAC, được hạ kích thước đúng giới hạn.
+- TikTok: FAIL do extractor `yt-dlp` không lấy được dữ liệu rehydration từ trang công khai. Không dùng cookie, đăng nhập, proxy hay dịch vụ tải bên thứ ba; không sửa production code.
+- Vì chưa pass đủ ba nền tảng, checkbox TikTok, smoke tổng hợp và Phase 6 tổng hợp vẫn để trống.
+
+## Môi trường
+
+- Thời điểm: 2026-08-24, múi giờ Asia/Bangkok.
+- Host: Windows 11 build 26200; Docker Engine 29.1.3; Docker Compose 2.40.3-desktop.1.
+- Stack cô lập: project `lvdl_smoke_2a257f0bc3`, bind `127.0.0.1:53872`, thư viện tạm `%TEMP%\lvdl-smoke-2a257f0bc3`.
+- Container: Python 3.13.15 trên Linux/WSL2; `yt-dlp` stable 2026.08.19 (`594bd50c2`); FFmpeg/ffprobe 7.1.5.
+- Health: container ở trạng thái `healthy`; `GET /health` trả `{"status":"ok"}`; thư viện writable.
+
+## URL công khai đã thử
+
+Không vượt quá giới hạn candidate đã được duyệt: ba URL `_TESTS` ban đầu cho TikTok, sau đó thêm đúng hai URL mới từ một tìm kiếm web tập trung; Instagram dùng ba candidate `_TESTS`; YouTube dùng hai candidate `_TESTS`.
+
+### TikTok
+
+1. `https://www.tiktok.com/@leenabhushan/video/6748451240264420610`
+2. `https://www.tiktok.com/@pokemonlife22/video/7059698374567611694`
+3. `https://www.tiktok.com/@_le_cannibale_/video/7139980461132074283`
+4. `https://www.tiktok.com/@zee_styledit_/video/7675417576897252639`
+5. `https://www.tiktok.com/@tntsportsfootball/video/7674666675052104982`
+
+Ba URL `_TESTS` đều fail metadata probe với:
+
+```text
+Unable to extract universal data for rehydration
+```
+
+Hai URL mới ban đầu probe metadata thành công trên host:
+
+| URL | ID | Metadata probe |
+| --- | --- | --- |
+| `@zee_styledit_` | `7675417576897252639` | 22 giây, 1080x1920 |
+| `@tntsportsfootball` | `7674666675052104982` | 25 giây, 1080x1920 |
+
+Tuy nhiên cả hai lượt `POST /api/downloads` đều dừng ở `checking`, không tạo record, và snapshot cuối là:
+
+```json
+{"stage":"failed","record_id":null,"error_code":"general","error_message":"The download failed. Retry the video or update yt-dlp."}
+```
+
+Verbose differential sau đó trên cùng URL `7675417576897252639` cho kết quả giống nhau ở host và container:
+
+```text
+yt-dlp stable@2026.08.19 [594bd50c2], 1744 extractors
+Request Handlers: urllib; Proxy map: {}; JS runtimes: none
+Webpage size: 1462 bytes
+Solving JS challenge using native Python implementation
+Webpage with challenge cookie: 44063 bytes
+ERROR: Unable to extract universal data for rehydration
+exit code: 1
+```
+
+Host từng probe thành công rồi cũng fail ở lần verbose sau, nên đây là giới hạn response/extractor bên ngoài không ổn định, không phải lỗi production được tái hiện riêng trong app.
+
+### Instagram
+
+Candidate probe:
+
+1. `https://www.instagram.com/reel/Chunk8-jurw/`
+2. `https://www.instagram.com/reel/CDUMkliABpa/`
+3. `https://www.instagram.com/reels/Cop84x6u7CP/`
+
+`Chunk8-jurw` tải thành công nhưng nguồn được extractor báo `acodec=none`; ffprobe xác nhận file 4.967 giây chỉ có H.264 720x1280. Video này không được dùng để kết luận acceptance có audio. Sau đó record này được dùng cho bài kiểm tra reconcile/missing.
+
+Video đạt acceptance:
+
+| Trường | Giá trị |
+| --- | --- |
+| URL | `https://www.instagram.com/reel/CDUMkliABpa/` |
+| canonical URL | `https://www.instagram.com/reel/CDUMkliABpa` |
+| platform video ID | `CDUMkliABpa` |
+| title | `Video by clippedinandfree` |
+| uploader | `Alina Jäger` |
+| duration | DB `null`; ffprobe `13.504` giây |
+| file | `Bank/instagram_CDUMkliABpa_Video by clippedinandfree__lvdl_e59643264f56428a8b9307ef71a8d2d7.mp4` |
+| thumbnail | `.downloader/thumbnails/instagram_CDUMkliABpa.jpg` |
+| kích thước file | 3,257,605 byte |
+| ffprobe | MP4 (`isom`), H.264 Main 720x1280, AAC-LC stereo 48 kHz |
+
+File và thumbnail đều tồn tại. Metadata nguồn là 720x1280 nên đầu ra giữ nguyên, không upscale; `min(width,height)=720 <= 1080` và `max(width,height)=1280 <= 1920`.
+
+### YouTube Short
+
+Candidate probe:
+
+1. `https://www.youtube.com/shorts/BGQWPY4IigY` - 14 giây, 720x1280.
+2. `https://www.youtube.com/shorts/18NGQq7p3LY` - 3 giây, metadata nguồn 2160x2964.
+
+Video đạt acceptance:
+
+| Trường | Giá trị |
+| --- | --- |
+| URL | `https://www.youtube.com/shorts/18NGQq7p3LY` |
+| canonical URL | `https://www.youtube.com/watch?v=18NGQq7p3LY` |
+| platform video ID | `18NGQq7p3LY` |
+| title | `아이브 이서 장원영 리즈 삐끼삐끼 챌린지` |
+| uploader | `이랑이` |
+| duration | DB `3.0`; ffprobe `3.367` giây |
+| file | `Used/youtube_18NGQq7p3LY_아이브 이서 장원영 리즈 삐끼삐끼 챌린지__lvdl_5ff04369f8be479085eeb2a18e8144ec.mp4` |
+| thumbnail | `.downloader/thumbnails/youtube_18NGQq7p3LY.jpg` |
+| kích thước file | 1,946,972 byte |
+| ffprobe | MP4 (`isom`), H.264 High 1080x1482, AAC-LC stereo 44.1 kHz |
+
+File và thumbnail đều tồn tại. Đầu ra được hạ từ metadata nguồn 2160x2964 xuống 1080x1482; `min(width,height)=1080` và `max(width,height)=1482`, đúng giới hạn portrait-aware và không upscale.
+
+## Kiểm tra API và persistence
+
+### Duplicate và restart
+
+- Trước restart, Instagram tracking query và YouTube `/watch?v=...&utm_source=smoke` đều trả `stage=duplicate`, đúng `record_id`, `location=bank`; tổng record vẫn là 3 và không tạo file thứ hai.
+- Sau `docker compose restart app`, health pass; hai biến thể tracking mới vẫn trả `duplicate`, `location=bank`; DB và file còn nguyên.
+- Sau batch move, YouTube variant trả `duplicate`, `location=used`.
+- Sau khi xóa thủ công file của record 1 và trigger reconcile, variant Instagram trả `duplicate`, `location=missing`.
+
+### Batch move
+
+- `POST /api/videos/move` với `ids=[1,2,3]`, destination `used`: cả ba result `success=true`, `status=used`; DB và file đều nằm trong `Used/`.
+- `POST /api/videos/move` với `ids=[3]`, destination `bank`: result `success=true`, `status=bank`; DB và file quay lại `Bank/`.
+
+### Missing/reconcile
+
+- Xóa thủ công file record 1 trong thư viện tạm: 1,949,830 byte.
+- `GET /api/videos?status=used` trigger reconcile; DB đổi sang `status=missing`, `error_code=file_missing`, message `The managed video file is missing.`
+- Duplicate history tiếp tục chặn với `record_id=1`, `location=missing`.
+
+### Range và player
+
+- `GET /api/videos/2/stream` với `Range: bytes=0-31` trả `206 Partial Content`.
+- Header: `Content-Range: bytes 0-31/1946972`, `Content-Length: 32`, `Accept-Ranges: bytes`.
+- 32 byte đầu: `000000206674797069736F6D0000020069736F6D69736F32617663316D703431`, chứa chữ ký `ftypisom` hợp lệ.
+- UI localhost hiển thị đúng Bank/Used. Mở player cho Instagram record 3: `readyState=4`, duration `13.504`, `videoWidth=720`, `videoHeight=1280`, `error=null`; browser đã nạp stream thành công.
+
+## Cleanup
+
+Container, network, image build riêng và thư viện tạm của smoke test được xóa sau khi lưu báo cáo. Không có video, thumbnail, database hoặc log lớn nào được thêm vào Git.
