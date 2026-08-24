@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Kho video nội bộ</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/ui_helpers.js" defer></script>
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#library">Bỏ qua đến kho video</a>
+  <div class="page-shell">
+    <header class="masthead reveal" aria-labelledby="page-title">
+      <div>
+        <p class="eyebrow">Localhost · sổ lưu trữ riêng</p>
+        <h1 id="page-title">Kho video</h1>
+        <p class="dek">Tải một liên kết. Cất gọn. Đánh dấu khi đã dùng.</p>
+      </div>
+      <button class="settings-button" id="settings-open" type="button" aria-haspopup="dialog">
+        <span aria-hidden="true">⚙</span> Thiết lập
+      </button>
+    </header>
+
+    <main>
+      <section class="download-panel reveal delay-1" aria-labelledby="download-title">
+        <div class="section-number" aria-hidden="true">01</div>
+        <div class="download-content">
+          <div class="section-heading">
+            <div>
+              <p class="kicker">Nhập kho</p>
+              <h2 id="download-title">Thêm một video</h2>
+            </div>
+            <span class="platform-badge is-neutral" id="predicted-platform">Chưa nhận diện</span>
+          </div>
+          <form id="download-form" novalidate>
+            <label for="download-url">Liên kết TikTok, Instagram Reel hoặc YouTube</label>
+            <div class="download-row">
+              <input id="download-url" name="url" type="url" inputmode="url" autocomplete="url"
+                     placeholder="Dán một liên kết video…" maxlength="4096" required>
+              <button class="primary-button" id="download-button" type="submit">Tải xuống</button>
+            </div>
+          </form>
+          <div class="job-card" id="job-card" hidden aria-live="polite">
+            <div class="job-line">
+              <strong id="job-stage">Đang kiểm tra</strong>
+              <span id="job-percent">0%</span>
+            </div>
+            <div class="progress-track" role="progressbar" aria-label="Tiến độ tải" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+              <span id="progress-fill"></span>
+            </div>
+            <div class="job-meta" id="job-meta"></div>
+          </div>
+          <p class="notice" id="download-notice" role="status" aria-live="polite"></p>
+        </div>
+      </section>
+
+      <section class="library-panel reveal delay-2" id="library" aria-labelledby="library-title">
+        <div class="library-topline">
+          <div>
+            <p class="kicker">Mục lục</p>
+            <h2 id="library-title">Thư viện</h2>
+          </div>
+          <div class="tabs" role="tablist" aria-label="Trạng thái video">
+            <button id="tab-bank" type="button" role="tab" aria-selected="true" data-status="bank">
+              Bank <span id="bank-count">0</span>
+            </button>
+            <button id="tab-used" type="button" role="tab" aria-selected="false" data-status="used">
+              Used <span id="used-count">0</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="filters">
+          <label class="search-field" for="search-input">
+            <span>Tìm tiêu đề hoặc người đăng</span>
+            <input id="search-input" type="search" placeholder="Tìm trong mục này…" maxlength="200">
+          </label>
+          <label for="platform-filter">
+            <span>Nền tảng</span>
+            <select id="platform-filter">
+              <option value="">Tất cả</option>
+              <option value="youtube">YouTube</option>
+              <option value="instagram">Instagram</option>
+              <option value="tiktok">TikTok</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="selection-head">
+          <label class="check-label">
+            <input id="select-all" type="checkbox">
+            <span>Chọn tất cả video đang thấy</span>
+          </label>
+          <span id="range-label">0 video</span>
+        </div>
+
+        <div class="batch-bar" id="batch-bar" hidden>
+          <strong id="selected-count">0 video đã chọn</strong>
+          <button id="move-button" class="secondary-button" type="button">Chuyển sang Used</button>
+        </div>
+
+        <div class="video-list" id="video-list" aria-live="polite" aria-busy="true"></div>
+        <p class="notice" id="library-notice" role="status" aria-live="polite"></p>
+
+        <nav class="pagination" aria-label="Phân trang thư viện">
+          <button id="previous-page" type="button">← Trang trước</button>
+          <span id="page-label">Trang 1 / 1</span>
+          <button id="next-page" type="button">Trang sau →</button>
+        </nav>
+      </section>
+    </main>
+
+    <footer class="footer-mark reveal delay-3">
+      <span>Chỉ chạy trên máy này</span><span aria-hidden="true">LVDL / 2026</span>
+    </footer>
+  </div>
+
+  <dialog id="player-dialog" class="player-dialog" aria-labelledby="player-title">
+    <div class="dialog-head">
+      <div>
+        <p class="kicker">Phát tại chỗ</p>
+        <h2 id="player-title">Video</h2>
+      </div>
+      <button class="icon-button" id="player-close" type="button" aria-label="Đóng trình phát">×</button>
+    </div>
+    <video id="video-player" controls preload="metadata"></video>
+    <p class="notice" id="player-notice" role="status" aria-live="polite"></p>
+  </dialog>
+
+  <dialog id="settings-dialog" class="settings-dialog" aria-labelledby="settings-title">
+    <div class="dialog-head">
+      <div>
+        <p class="kicker">Chỉ đọc</p>
+        <h2 id="settings-title">Thiết lập hệ thống</h2>
+      </div>
+      <button class="icon-button" id="settings-close" type="button" aria-label="Đóng thiết lập">×</button>
+    </div>
+    <dl id="settings-list" class="settings-list" aria-busy="true"></dl>
+    <p class="settings-note">Muốn đổi thư mục lưu hoặc cổng truy cập, hãy chạy lại trình thiết lập.</p>
+    <p class="notice" id="settings-notice" role="status" aria-live="polite"></p>
+  </dialog>
+</body>
+</html>
