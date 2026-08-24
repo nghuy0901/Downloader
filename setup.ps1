@@ -145,7 +145,7 @@ if (-not $SkipDocker) {
                 [System.Environment]::SetEnvironmentVariable("LIBRARY_ROOT", $composeRoot, "Process")
                 [System.Environment]::SetEnvironmentVariable("APP_PORT", [string]$AppPort, "Process")
             }
-            $activeAppContainers = @(docker compose -f (Join-Path $PSScriptRoot "compose.yaml") --project-directory $PSScriptRoot ps -q app)
+            $projectContainers = @(docker compose -f (Join-Path $PSScriptRoot "compose.yaml") --project-directory $PSScriptRoot ps -a -q --orphans)
             $detectionExitCode = $LASTEXITCODE
         }
         finally {
@@ -157,20 +157,53 @@ if (-not $SkipDocker) {
         if ($detectionExitCode -ne 0) {
             throw "Không thể kiểm tra ứng dụng Docker hiện có với mã lỗi $detectionExitCode."
         }
-        if ($activeAppContainers.Count -gt 1) {
-            throw "Không thể cập nhật vì có nhiều hơn một container app đang chạy."
+        if ($projectContainers.Count -gt 1) {
+            throw "Không thể cập nhật vì có nhiều hơn một container app đang chạy hoặc project có container khác."
         }
-        $hadActiveDeployment = $activeAppContainers.Count -eq 1
+        $hadActiveDeployment = $projectContainers.Count -eq 1
         if ($hadActiveDeployment -and -not $envExisted) {
             throw "Không thể cập nhật ứng dụng đang chạy vì thiếu file .env trước đó để khôi phục."
         }
         if ($hadActiveDeployment) {
+            $previousContainerId = $projectContainers[0]
+            $previousService = [string](docker inspect --format '{{index .Config.Labels "com.docker.compose.service"}}' $previousContainerId)
+            if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($previousService)) {
+                throw "Không thể xác minh service của container hiện có với mã lỗi $LASTEXITCODE."
+            }
+            if ($previousService.Trim() -ne "app") {
+                throw "Không thể cập nhật vì container hiện có không thuộc service app."
+            }
+            $previousContainerState = [string](docker inspect --format '{{.State.Status}}' $previousContainerId)
+            if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($previousContainerState)) {
+                throw "Không thể xác minh trạng thái container app với mã lỗi $LASTEXITCODE."
+            }
+            if ($previousContainerState.Trim() -ne "running") {
+                throw "Không thể cập nhật vì container app hiện có không ở trạng thái running."
+            }
+            $previousConfigHash = [string](docker inspect --format '{{index .Config.Labels "com.docker.compose.config-hash"}}' $previousContainerId)
+            if ($LASTEXITCODE -ne 0) {
+                throw "Không thể đọc config-hash của container app với mã lỗi $LASTEXITCODE."
+            }
+            if ([string]::IsNullOrWhiteSpace($previousConfigHash)) {
+                throw "Container app hiện có thiếu label config-hash."
+            }
+            $expectedConfigHashLine = [string](docker compose -f (Join-Path $PSScriptRoot "compose.yaml") --project-directory $PSScriptRoot config --hash app)
+            if ($LASTEXITCODE -ne 0) {
+                throw "Không thể tính config-hash của service app với mã lỗi $LASTEXITCODE."
+            }
+            $expectedConfigHashParts = $expectedConfigHashLine.Trim() -split '\s+'
+            if ($expectedConfigHashParts.Count -ne 2 -or $expectedConfigHashParts[0] -ne "app") {
+                throw "Không thể xác minh config-hash của service app."
+            }
+            if ($previousConfigHash.Trim() -ne $expectedConfigHashParts[1]) {
+                throw "Không thể cập nhật vì config-hash không khớp với deployment hiện có."
+            }
             # --build có thể thay tag trước khi up thất bại; giữ ID để khôi phục đúng image cũ.
-            $previousImageId = [string](docker inspect --format '{{.Image}}' $activeAppContainers[0])
+            $previousImageId = [string](docker inspect --format '{{.Image}}' $previousContainerId)
             if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($previousImageId)) {
                 throw "Không thể ghi nhận image của ứng dụng hiện có với mã lỗi $LASTEXITCODE."
             }
-            $previousImageReference = [string](docker inspect --format '{{.Config.Image}}' $activeAppContainers[0])
+            $previousImageReference = [string](docker inspect --format '{{.Config.Image}}' $previousContainerId)
             if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($previousImageReference)) {
                 throw "Không thể ghi nhận tên image của ứng dụng hiện có với mã lỗi $LASTEXITCODE."
             }
@@ -227,7 +260,15 @@ if (-not $SkipDocker) {
             }
             docker compose -f (Join-Path $PSScriptRoot "compose.yaml") --project-directory $PSScriptRoot up -d
             if ($LASTEXITCODE -ne 0) {
-                throw "$($setupError.Exception.Message) Khôi phục ứng dụng trước đó thất bại với mã lỗi $LASTEXITCODE; file .env trước đó đã được khôi phục."
+                $restoreExitCode = $LASTEXITCODE
+                $restoreErrorMessage = "$($setupError.Exception.Message) Khôi phục ứng dụng trước đó thất bại với mã lỗi $restoreExitCode."
+                docker compose -f (Join-Path $PSScriptRoot "compose.yaml") --project-directory $PSScriptRoot down --remove-orphans
+                if ($LASTEXITCODE -ne 0) {
+                    $restoreCleanupErrorMessage = "$restoreErrorMessage Dọn deployment khôi phục thất bại với mã lỗi $LASTEXITCODE; file .env trước đó đã được khôi phục."
+                    throw $restoreCleanupErrorMessage
+                }
+                $restoreFailureMessage = "$restoreErrorMessage Deployment khôi phục một phần đã được dọn và file .env trước đó đã được khôi phục."
+                throw $restoreFailureMessage
             }
         }
         throw
