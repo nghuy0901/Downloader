@@ -30,6 +30,14 @@ class MediaDownloadError(RuntimeError):
         self.cause = cause
 
 
+class _DownloadInfo(dict[str, Any]):
+    __slots__ = ("_cookies",)
+
+    def __init__(self, info: Any = (), *, cookies: tuple[Cookie, ...] = ()) -> None:
+        super().__init__(info)
+        self._cookies = cookies
+
+
 @dataclass(frozen=True, slots=True)
 class MediaMetadata:
     platform: str
@@ -43,7 +51,6 @@ class MediaMetadata:
     height: int | None
     thumbnail_url: str | None
     download_info: dict[str, Any] | None = field(default=None, repr=False, compare=False)
-    download_cookies: tuple[Cookie, ...] = field(default=(), repr=False, compare=False)
 
 
 def extract_metadata(url: str) -> MediaMetadata:
@@ -56,7 +63,9 @@ def extract_metadata(url: str) -> MediaMetadata:
             if info.get("_type") == "playlist" or info.get("entries") is not None:
                 raise PlaylistNotSupportedError("Playlists are not supported")
             cookies = tuple(copy(cookie) for cookie in client.cookiejar)
-        return replace(metadata_from_info(url, info), download_cookies=cookies)
+        return replace(
+            metadata_from_info(url, info), download_info=_DownloadInfo(info, cookies=cookies)
+        )
     except MetadataExtractionError:
         raise
     except Exception as error:
@@ -104,7 +113,6 @@ def download_media(
     job_dir: Path,
     *,
     info: dict[str, Any] | None = None,
-    cookies: tuple[Cookie, ...] = (),
     progress_hook: Callable[[dict[str, Any]], None] | None = None,
     postprocessor_hook: Callable[[dict[str, Any]], None] | None = None,
     client_factory: Callable[[dict[str, Any]], Any] | None = None,
@@ -122,6 +130,7 @@ def download_media(
     }
     try:
         with (client_factory or yt_dlp.YoutubeDL)(options) as client:
+            cookies = info._cookies if isinstance(info, _DownloadInfo) else ()
             for cookie in cookies:
                 client.cookiejar.set_cookie(copy(cookie))
             if info is None:

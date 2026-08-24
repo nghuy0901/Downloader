@@ -1,3 +1,6 @@
+from dataclasses import asdict, fields
+from inspect import signature
+from json import dumps
 from pathlib import Path
 
 import pytest
@@ -5,12 +8,41 @@ import pytest
 import app.downloader as downloader_module
 from app.downloader import (
     MediaDownloadError,
+    MediaMetadata,
     PlaylistNotSupportedError,
     download_media,
     extract_metadata,
     metadata_from_info,
     select_download_formats,
 )
+
+
+def test_cookie_transfer_does_not_expand_the_public_api() -> None:
+    metadata_parameters = (
+        "platform",
+        "video_id",
+        "source_url",
+        "canonical_url",
+        "title",
+        "uploader",
+        "duration_seconds",
+        "width",
+        "height",
+        "thumbnail_url",
+        "download_info",
+    )
+
+    assert tuple(field.name for field in fields(MediaMetadata)) == metadata_parameters
+    assert MediaMetadata.__match_args__ == metadata_parameters
+    assert tuple(signature(MediaMetadata).parameters) == metadata_parameters
+    assert tuple(signature(download_media).parameters) == (
+        "url",
+        "job_dir",
+        "info",
+        "progress_hook",
+        "postprocessor_hook",
+        "client_factory",
+    )
 
 
 @pytest.mark.parametrize(
@@ -117,7 +149,7 @@ def test_extract_metadata_uses_metadata_only_client_options(monkeypatch: pytest.
     assert captured["url"] == "https://youtu.be/abc"
     assert captured["download"] is False
     assert captured["options"] == {"noplaylist": True, "quiet": True, "no_warnings": True}
-    assert metadata.download_info is raw_info
+    assert metadata.download_info == raw_info
 
 
 def test_extracted_cookie_state_is_copied_into_the_reused_info_download(
@@ -139,7 +171,7 @@ def test_extracted_cookie_state_is_copied_into_the_reused_info_download(
     def process_ie_result(
         client: object, info: dict[str, object], *, download: bool
     ) -> dict[str, object]:
-        assert info is raw_info
+        assert info == raw_info
         assert download is True
         clients["download"] = client
         cookie = next(iter(client.cookiejar))  # type: ignore[attr-defined]
@@ -159,11 +191,15 @@ def test_extracted_cookie_state_is_copied_into_the_reused_info_download(
     monkeypatch.setattr(downloader_module.yt_dlp.YoutubeDL, "close", close)
 
     metadata = extract_metadata("https://www.tiktok.com/@creator/video/123")
+    serialized = asdict(metadata)
+
+    assert "fresh-session" not in dumps(serialized, default=str)
+    assert "fresh-session" not in dumps(dict(metadata.download_info or {}), default=str)
+
     output = download_media(
         metadata.canonical_url,
         tmp_path / "job",
         info=metadata.download_info,
-        cookies=metadata.download_cookies,
     )
 
     assert output.name == "123.mp4"

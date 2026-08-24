@@ -108,12 +108,11 @@ def test_successful_new_download_reaches_bank_and_persists_relative_paths(tmp_pa
     assert list(library.temp_dir.iterdir()) == []
 
 
-def test_manager_passes_extracted_download_state_to_the_media_downloader(tmp_path: Path) -> None:
+def test_manager_passes_extracted_info_to_the_media_downloader(tmp_path: Path) -> None:
     raw_info = {"extractor": "youtube", "id": "abc123DEF45", "title": "A title"}
-    raw_cookies = (object(),)
 
     def metadata_with_info(url: str) -> MediaMetadata:
-        return replace(metadata(url), download_info=raw_info, download_cookies=raw_cookies)
+        return replace(metadata(url), download_info=raw_info)
 
     def download(
         _: str,
@@ -122,10 +121,8 @@ def test_manager_passes_extracted_download_state_to_the_media_downloader(tmp_pat
         progress_hook: object,
         postprocessor_hook: object,
         info: dict[str, object],
-        cookies: tuple[object, ...],
     ) -> Path:
         assert info is raw_info
-        assert cookies is raw_cookies
         source = job_dir / "source.mkv"
         source.write_bytes(b"source")
         return source
