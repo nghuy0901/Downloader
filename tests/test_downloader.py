@@ -2,6 +2,7 @@ from pathlib import Path
 
 import pytest
 
+import app.downloader as downloader_module
 from app.downloader import (
     MediaDownloadError,
     PlaylistNotSupportedError,
@@ -95,6 +96,7 @@ def test_extract_metadata_uses_metadata_only_client_options(monkeypatch: pytest.
     class Client:
         def __init__(self, options: dict[str, object]) -> None:
             captured["options"] = options
+            self.cookiejar: list[object] = []
 
         def __enter__(self) -> "Client":
             return self
@@ -118,7 +120,59 @@ def test_extract_metadata_uses_metadata_only_client_options(monkeypatch: pytest.
     assert metadata.download_info is raw_info
 
 
+def test_extracted_cookie_state_is_copied_into_the_reused_info_download(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    raw_info = {"extractor": "tiktok", "id": "123", "title": "Clip"}
+    clients: dict[str, object] = {}
+    closed: list[object] = []
+    original_close = downloader_module.yt_dlp.YoutubeDL.close
+
+    def extract_info(client: object, _: str, *, download: bool) -> dict[str, object]:
+        assert download is False
+        clients["extract"] = client
+        client._load_cookies(  # type: ignore[attr-defined]
+            "sessionid=fresh-session; Domain=.tiktok.com; Path=/; Secure", autoscope=False
+        )
+        return raw_info
+
+    def process_ie_result(
+        client: object, info: dict[str, object], *, download: bool
+    ) -> dict[str, object]:
+        assert info is raw_info
+        assert download is True
+        clients["download"] = client
+        cookie = next(iter(client.cookiejar))  # type: ignore[attr-defined]
+        assert (cookie.name, cookie.value) == ("sessionid", "fresh-session")
+        extract_cookie = next(iter(clients["extract"].cookiejar))  # type: ignore[attr-defined]
+        assert cookie is not extract_cookie
+        output = tmp_path / "job" / "123.mp4"
+        output.write_bytes(b"media")
+        return info
+
+    def close(client: object) -> None:
+        closed.append(client)
+        original_close(client)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(downloader_module.yt_dlp.YoutubeDL, "extract_info", extract_info)
+    monkeypatch.setattr(downloader_module.yt_dlp.YoutubeDL, "process_ie_result", process_ie_result)
+    monkeypatch.setattr(downloader_module.yt_dlp.YoutubeDL, "close", close)
+
+    metadata = extract_metadata("https://www.tiktok.com/@creator/video/123")
+    output = download_media(
+        metadata.canonical_url,
+        tmp_path / "job",
+        info=metadata.download_info,
+        cookies=metadata.download_cookies,
+    )
+
+    assert output.name == "123.mp4"
+    assert closed == [clients["extract"], clients["download"]]
+
+
 def test_extract_metadata_rejects_playlist_results(monkeypatch: pytest.MonkeyPatch) -> None:
+    closed = False
+
     class Client:
         def __init__(self, _: dict[str, object]) -> None:
             pass
@@ -127,7 +181,8 @@ def test_extract_metadata_rejects_playlist_results(monkeypatch: pytest.MonkeyPat
             return self
 
         def __exit__(self, *_: object) -> None:
-            return None
+            nonlocal closed
+            closed = True
 
         def extract_info(self, _: str, *, download: bool) -> dict[str, object]:
             assert download is False
@@ -137,6 +192,8 @@ def test_extract_metadata_rejects_playlist_results(monkeypatch: pytest.MonkeyPat
 
     with pytest.raises(PlaylistNotSupportedError):
         extract_metadata("https://www.youtube.com/watch?v=abc")
+
+    assert closed is True
 
 
 def test_format_selector_prefers_compatible_video_and_audio_with_orientation_caps() -> None:
@@ -325,6 +382,7 @@ def test_download_media_processes_reused_info_without_extracting_again(tmp_path:
 
 def test_download_media_wraps_reused_info_processing_errors(tmp_path: Path) -> None:
     raw_info = {"extractor": "tiktok", "id": "123", "title": "Clip"}
+    closed = False
 
     class BrokenYoutubeDL:
         def __init__(self, _: dict[str, object]) -> None:
@@ -334,7 +392,8 @@ def test_download_media_wraps_reused_info_processing_errors(tmp_path: Path) -> N
             return self
 
         def __exit__(self, *_: object) -> None:
-            pass
+            nonlocal closed
+            closed = True
 
         def extract_info(self, *_: object, **__: object) -> dict[str, object]:
             raise AssertionError("download must not extract the URL a second time")
@@ -351,6 +410,7 @@ def test_download_media_wraps_reused_info_processing_errors(tmp_path: Path) -> N
         )
 
     assert isinstance(caught.value.cause, TimeoutError)
+    assert closed is True
 
 
 def test_download_media_validates_reused_info_output_count(tmp_path: Path) -> None:

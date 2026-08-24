@@ -132,6 +132,8 @@ class DownloadManager:
             }
             if prepared.metadata.download_info is not None:
                 download_options["info"] = prepared.metadata.download_info
+            if prepared.metadata.download_cookies:
+                download_options["cookies"] = prepared.metadata.download_cookies
             source = self.media_downloader(
                 prepared.metadata.canonical_url, job_dir, **download_options
             )

@@ -1,7 +1,9 @@
 """Small Python API boundary around yt-dlp metadata and media downloads."""
 
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass, field
+from copy import copy
+from dataclasses import dataclass, field, replace
+from http.cookiejar import Cookie
 from pathlib import Path
 from typing import Any
 
@@ -41,6 +43,7 @@ class MediaMetadata:
     height: int | None
     thumbnail_url: str | None
     download_info: dict[str, Any] | None = field(default=None, repr=False, compare=False)
+    download_cookies: tuple[Cookie, ...] = field(default=(), repr=False, compare=False)
 
 
 def extract_metadata(url: str) -> MediaMetadata:
@@ -48,11 +51,12 @@ def extract_metadata(url: str) -> MediaMetadata:
     try:
         with yt_dlp.YoutubeDL({"noplaylist": True, "quiet": True, "no_warnings": True}) as client:
             info = client.extract_info(url, download=False)
-        if not isinstance(info, dict):
-            raise MetadataExtractionError("The link did not resolve to a video")
-        if info.get("_type") == "playlist" or info.get("entries") is not None:
-            raise PlaylistNotSupportedError("Playlists are not supported")
-        return metadata_from_info(url, info)
+            if not isinstance(info, dict):
+                raise MetadataExtractionError("The link did not resolve to a video")
+            if info.get("_type") == "playlist" or info.get("entries") is not None:
+                raise PlaylistNotSupportedError("Playlists are not supported")
+            cookies = tuple(copy(cookie) for cookie in client.cookiejar)
+        return replace(metadata_from_info(url, info), download_cookies=cookies)
     except MetadataExtractionError:
         raise
     except Exception as error:
@@ -100,6 +104,7 @@ def download_media(
     job_dir: Path,
     *,
     info: dict[str, Any] | None = None,
+    cookies: tuple[Cookie, ...] = (),
     progress_hook: Callable[[dict[str, Any]], None] | None = None,
     postprocessor_hook: Callable[[dict[str, Any]], None] | None = None,
     client_factory: Callable[[dict[str, Any]], Any] | None = None,
@@ -117,6 +122,8 @@ def download_media(
     }
     try:
         with (client_factory or yt_dlp.YoutubeDL)(options) as client:
+            for cookie in cookies:
+                client.cookiejar.set_cookie(copy(cookie))
             if info is None:
                 client.extract_info(url, download=True)
             else:
