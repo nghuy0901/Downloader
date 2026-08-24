@@ -74,6 +74,46 @@ def rotated_source(
     return source
 
 
+def make_test_video(path: Path, *, size: tuple[int, int] = (600, 400)) -> Path:
+    width, height = size
+    subprocess.run(
+        [
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", (
+                f"color=c=red:size={width // 2}x{height}:rate=5:duration=0.3[left];"
+                f"color=c=blue:size={width - width // 2}x{height}:rate=5:duration=0.3[right];"
+                "[left][right]hstack=inputs=2"
+            ),
+            "-f", "lavfi", "-i", "sine=frequency=1000:duration=0.3",
+            "-map", "0:v:0", "-map", "1:a:0", "-c:v", "ffv1",
+            "-c:a", "pcm_s16le", "-shortest", str(path),
+        ],
+        check=True,
+        timeout=30,
+    )
+    return path
+
+
+def first_rgb_frame(path: Path, *, width: int, height: int) -> bytes:
+    completed = subprocess.run(
+        [
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-i", str(path),
+            "-map", "0:v:0", "-frames:v", "1", "-f", "rawvideo",
+            "-pix_fmt", "rgb24", "pipe:1",
+        ],
+        capture_output=True,
+        check=True,
+        timeout=30,
+    )
+    assert len(completed.stdout) == width * height * 3
+    return completed.stdout
+
+
+@pytest.fixture(scope="module")
+def real_ffmpeg_source(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    return make_test_video(tmp_path_factory.mktemp("real-ffmpeg") / "source.mkv")
+
+
 @pytest.mark.parametrize(
     ("ratio", "expected"),
     [
@@ -223,6 +263,26 @@ def test_probe_media_uses_argument_list_and_parses_video_and_audio(tmp_path: Pat
     )
     assert calls[0][0] == "custom-ffprobe"
     assert calls[0][-1] == str(source)
+
+
+def test_probe_media_falls_back_to_tag_only_rotation(tmp_path: Path) -> None:
+    source = tmp_path / "tag-rotated.mp4"
+    source.write_bytes(b"media")
+    payload = json.loads(
+        probe_json(
+            codec="h264", width=96, height=64, audio="aac",
+            container="mov,mp4,m4a,3gp,3g2,mj2",
+        )
+    )
+    payload["streams"][0]["tags"] = {"rotate": "-90"}
+
+    def runner(args: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(args, 0, json.dumps(payload), "")
+
+    result = probe_media(source, runner=runner)
+
+    assert (result.width, result.height) == (64, 96)
+    assert result.rotation == 270
 
 
 def test_normalize_media_transcodes_to_bounded_h264_aac_mp4(tmp_path: Path) -> None:
@@ -541,6 +601,84 @@ def test_real_ffmpeg_frames_rotated_video_in_display_orientation(
     assert source_probe.rotation == rotation
     assert (result.probe.width, result.probe.height) == expected_size
     assert result.probe.rotation == 0
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="FFmpeg tools are absent")
+@pytest.mark.parametrize(
+    ("ratio", "mode", "expected_size"),
+    [
+        ("16:9", "fit", (704, 396)),
+        ("16:9", "crop", (576, 324)),
+        ("4:5", "fit", (600, 750)),
+        ("4:5", "crop", (320, 400)),
+        ("2:3", "fit", (600, 900)),
+        ("2:3", "crop", (264, 396)),
+        ("1:1", "fit", (600, 600)),
+        ("1:1", "crop", (400, 400)),
+        ("9:16", "fit", (594, 1056)),
+        ("9:16", "crop", (216, 384)),
+    ],
+)
+def test_real_ffmpeg_renders_bounded_ratio_with_audio(
+    tmp_path: Path,
+    real_ffmpeg_source: Path,
+    ratio: str,
+    mode: str,
+    expected_size: tuple[int, int],
+) -> None:
+    output = tmp_path / f"{ratio.replace(':', '-')}-{mode}.mp4"
+    result = render_media(real_ffmpeg_source, output, Framing(ratio, mode))
+    width, height = result.probe.width, result.probe.height
+    ratio_width, ratio_height = map(int, ratio.split(":"))
+    cap_width, cap_height = frame_cap(ratio)
+
+    assert (width, height) == expected_size
+    assert width * ratio_height == height * ratio_width
+    assert width > 0 and height > 0
+    assert width % 2 == height % 2 == 0
+    assert width <= cap_width and height <= cap_height
+    if mode == "fit":
+        assert expected_size == fit_canvas(600, 400, ratio)
+        main_content_scale = min(width / 600, height / 400)
+    else:
+        _, _, crop_width, crop_height = crop_box(600, 400, ratio, 0.5, 0.5)
+        assert expected_size == (crop_width, crop_height)
+        main_content_scale = min(width / crop_width, height / crop_height)
+    assert main_content_scale <= 1.0
+    assert "mp4" in result.probe.container.split(",")
+    assert result.probe.video_codec == "h264"
+    assert result.probe.pixel_format == "yuv420p"
+    assert result.probe.bit_depth == 8
+    assert result.probe.has_audio
+    assert result.probe.audio_codec == "aac"
+    assert result.probe.rotation == 0
+    assert result.path == output
+    assert output.is_file() and output.stat().st_size > 0
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="FFmpeg tools are absent")
+def test_real_ffmpeg_crop_focus_selects_the_expected_colored_side(
+    tmp_path: Path,
+    real_ffmpeg_source: Path,
+) -> None:
+    left = render_media(
+        real_ffmpeg_source,
+        tmp_path / "focus-left.mp4",
+        Framing(ratio="1:1", mode="crop", focus_x=0.0),
+    )
+    right = render_media(
+        real_ffmpeg_source,
+        tmp_path / "focus-right.mp4",
+        Framing(ratio="1:1", mode="crop", focus_x=1.0),
+    )
+
+    left_frame = first_rgb_frame(left.path, width=400, height=400)
+    right_frame = first_rgb_frame(right.path, width=400, height=400)
+    left_red, left_blue = sum(left_frame[0::3]), sum(left_frame[2::3])
+    right_red, right_blue = sum(right_frame[0::3]), sum(right_frame[2::3])
+
+    assert left_red > left_blue * 2
+    assert right_blue > right_red * 2
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="FFmpeg tools are absent")
