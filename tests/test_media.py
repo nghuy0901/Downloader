@@ -99,15 +99,15 @@ def make_pattern_video(path: Path) -> Path:
         [
             "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
             "-f", "lavfi", "-i", (
-                "color=c=red:size=400x300:rate=1:duration=0.3[top_left];"
-                "color=c=green:size=800x300:rate=1:duration=0.3[top_right];"
-                "color=c=blue:size=700x500:rate=1:duration=0.3[bottom_left];"
-                "color=c=yellow:size=500x500:rate=1:duration=0.3[bottom_right];"
+                "color=c=red:size=400x300:rate=5:duration=0.4[top_left];"
+                "color=c=green:size=800x300:rate=5:duration=0.4[top_right];"
+                "color=c=blue:size=700x500:rate=5:duration=0.4[bottom_left];"
+                "color=c=yellow:size=500x500:rate=5:duration=0.4[bottom_right];"
                 "[top_left][top_right]hstack=inputs=2[top];"
                 "[bottom_left][bottom_right]hstack=inputs=2[bottom];"
                 "[top][bottom]vstack=inputs=2"
             ),
-            "-f", "lavfi", "-i", "sine=frequency=1000:duration=0.3",
+            "-f", "lavfi", "-i", "sine=frequency=1000:duration=0.4",
             "-map", "0:v:0", "-map", "1:a:0", "-c:v", "ffv1",
             "-c:a", "pcm_s16le", "-shortest", str(path),
         ],
@@ -176,7 +176,9 @@ def real_ffmpeg_source(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 @pytest.fixture(scope="module")
 def patterned_ffmpeg_source(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    return make_pattern_video(tmp_path_factory.mktemp("patterned-ffmpeg") / "source.mkv")
+    source = make_pattern_video(tmp_path_factory.mktemp("patterned-ffmpeg") / "source.mkv")
+    first_rgb_frame(source, width=1200, height=800)
+    return source
 
 
 @pytest.mark.parametrize(
