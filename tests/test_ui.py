@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 
@@ -41,6 +42,11 @@ def test_root_serves_vietnamese_ui_and_static_assets(tmp_path: Path) -> None:
     assert 'href="/static/app.css"' in index.text
     assert 'href="/static/favicon.svg"' in index.text
     assert "Kho video" in index.text
+    assert 'aria-controls="library-content"' in index.text
+    assert 'role="tabpanel"' in index.text
+    assert 'id="library-content"' in index.text
+    assert 'id="tab-bank" type="button" role="tab" aria-selected="true" tabindex="0"' in index.text
+    assert 'id="tab-used" type="button" role="tab" aria-selected="false" tabindex="-1"' in index.text
     assert css.status_code == 200
     assert css.headers["content-type"].startswith("text/css")
     assert "--cobalt" in css.text
@@ -74,6 +80,22 @@ def test_static_assets_are_declared_as_package_data() -> None:
     assert 'app = ["static/*"]' in content
 
 
+def test_muted_text_meets_wcag_aa_on_paper() -> None:
+    css = (Path(__file__).parents[1] / "app" / "static" / "app.css").read_text(encoding="utf-8")
+    colors = dict(re.findall(r"--([\w-]+):\s*(#[0-9a-fA-F]{6})", css))
+
+    def luminance(color: str) -> float:
+        channels = [int(color[index : index + 2], 16) / 255 for index in (1, 3, 5)]
+        linear = [value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4 for value in channels]
+        return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+    foreground = luminance(colors["muted"])
+    background = luminance(colors["paper"])
+    contrast = (max(foreground, background) + 0.05) / (min(foreground, background) + 0.05)
+
+    assert contrast >= 4.5
+
+
 @pytest.mark.skipif(shutil.which("node") is None, reason="Node is unavailable")
 def test_ui_helpers_cover_platform_progress_and_unique_ids() -> None:
     helper = Path(__file__).parents[1] / "app" / "static" / "ui_helpers.js"
@@ -93,6 +115,18 @@ const result = {{
   ], {{ file_missing: 'Tệp video không còn trên ổ đĩa.' }}),
   escape: helpers.shouldCloseDialog('Escape', true),
   otherKey: helpers.shouldCloseDialog('Enter', true),
+  duplicateMissing: helpers.duplicateMessage('missing'),
+  duplicateUsed: helpers.duplicateMessage('used'),
+  arrowNext: helpers.nextTabIndex(0, 'ArrowRight', 2),
+  arrowWrap: helpers.nextTabIndex(0, 'ArrowLeft', 2),
+  home: helpers.nextTabIndex(1, 'Home', 2),
+  end: helpers.nextTabIndex(0, 'End', 2),
+  ignoredKey: helpers.nextTabIndex(0, 'Enter', 2),
+  downloadErrors: Object.fromEntries(
+    ['disk_full', 'ffmpeg', 'login_required', 'geo_restricted', 'age_restricted', 'unavailable', 'network', 'general']
+      .map(code => [code, helpers.downloadFailureMessage(code)])
+  ),
+  unknownDownloadError: helpers.downloadFailureMessage('unexpected', 'Raw English backend error'),
 }};
 process.stdout.write(JSON.stringify(result));
 """
@@ -114,4 +148,22 @@ process.stdout.write(JSON.stringify(result));
         },
         "escape": True,
         "otherKey": False,
+        "duplicateMissing": "Video này từng được tải nhưng tệp không còn tồn tại; lịch sử vẫn chặn tải trùng.",
+        "duplicateUsed": "Video này đã có trong Used.",
+        "arrowNext": 1,
+        "arrowWrap": 1,
+        "home": 0,
+        "end": 1,
+        "ignoredKey": None,
+        "downloadErrors": {
+            "disk_full": "Ổ đĩa thư viện đã đầy. Hãy giải phóng dung lượng rồi thử lại.",
+            "ffmpeg": "Không thể chuyển video thành MP4 tương thích. Hãy thử lại hoặc cập nhật FFmpeg.",
+            "login_required": "Video riêng tư hoặc yêu cầu đăng nhập nên ứng dụng không thể tải.",
+            "geo_restricted": "Video không khả dụng tại khu vực hiện tại.",
+            "age_restricted": "Video giới hạn độ tuổi cần đăng nhập nên ứng dụng không thể tải.",
+            "unavailable": "Video không còn khả dụng hoặc đã bị gỡ.",
+            "network": "Kết nối mạng thất bại. Hãy kiểm tra kết nối rồi thử lại.",
+            "general": "Tải video thất bại. Hãy thử lại hoặc cập nhật yt-dlp.",
+        },
+        "unknownDownloadError": "Tải video thất bại. Hãy thử lại.",
     }

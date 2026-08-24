@@ -64,15 +64,16 @@
             <h2 id="library-title">Thư viện</h2>
           </div>
           <div class="tabs" role="tablist" aria-label="Trạng thái video">
-            <button id="tab-bank" type="button" role="tab" aria-selected="true" data-status="bank">
+            <button id="tab-bank" type="button" role="tab" aria-selected="true" tabindex="0" aria-controls="library-content" data-status="bank">
               Bank <span id="bank-count">0</span>
             </button>
-            <button id="tab-used" type="button" role="tab" aria-selected="false" data-status="used">
+            <button id="tab-used" type="button" role="tab" aria-selected="false" tabindex="-1" aria-controls="library-content" data-status="used">
               Used <span id="used-count">0</span>
             </button>
           </div>
         </div>
 
+        <div id="library-content" role="tabpanel" aria-labelledby="tab-bank" tabindex="0">
         <div class="filters">
           <label class="search-field" for="search-input">
             <span>Tìm tiêu đề hoặc người đăng</span>
@@ -110,6 +111,7 @@
           <span id="page-label">Trang 1 / 1</span>
           <button id="next-page" type="button">Trang sau →</button>
         </nav>
+        </div>
       </section>
     </main>
 

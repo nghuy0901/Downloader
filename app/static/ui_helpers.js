@@ -5,6 +5,18 @@
 })(typeof globalThis === "object" ? globalThis : this, function () {
   "use strict";
 
+  const downloadErrorMessages = Object.freeze({
+    disk_full: "Ổ đĩa thư viện đã đầy. Hãy giải phóng dung lượng rồi thử lại.",
+    ffmpeg: "Không thể chuyển video thành MP4 tương thích. Hãy thử lại hoặc cập nhật FFmpeg.",
+    login_required: "Video riêng tư hoặc yêu cầu đăng nhập nên ứng dụng không thể tải.",
+    geo_restricted: "Video không khả dụng tại khu vực hiện tại.",
+    age_restricted: "Video giới hạn độ tuổi cần đăng nhập nên ứng dụng không thể tải.",
+    unavailable: "Video không còn khả dụng hoặc đã bị gỡ.",
+    network: "Kết nối mạng thất bại. Hãy kiểm tra kết nối rồi thử lại.",
+    general: "Tải video thất bại. Hãy thử lại hoặc cập nhật yt-dlp.",
+    unsupported: "Liên kết này không thuộc TikTok, Instagram Reel hoặc YouTube.",
+  });
+
   function classifyPlatform(value) {
     let url;
     try {
@@ -44,5 +56,33 @@
     return key === "Escape" && Boolean(isOpen);
   }
 
-  return { classifyPlatform, monotonicProgress, uniqueIds, summarizeMoveResults, shouldCloseDialog };
+  function downloadFailureMessage(code) {
+    return downloadErrorMessages[code] || "Tải video thất bại. Hãy thử lại.";
+  }
+
+  function duplicateMessage(location) {
+    if (location === "missing") {
+      return "Video này từng được tải nhưng tệp không còn tồn tại; lịch sử vẫn chặn tải trùng.";
+    }
+    return `Video này đã có trong ${location === "used" ? "Used" : "Bank"}.`;
+  }
+
+  function nextTabIndex(current, key, count) {
+    if (key === "Home") return 0;
+    if (key === "End") return count - 1;
+    if (key === "ArrowRight") return (current + 1) % count;
+    if (key === "ArrowLeft") return (current - 1 + count) % count;
+    return null;
+  }
+
+  return {
+    classifyPlatform,
+    monotonicProgress,
+    uniqueIds,
+    summarizeMoveResults,
+    shouldCloseDialog,
+    downloadFailureMessage,
+    duplicateMessage,
+    nextTabIndex,
+  };
 });

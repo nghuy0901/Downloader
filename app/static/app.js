@@ -22,9 +22,6 @@
     move_recovery_required: "Thao tác trước cần khởi động lại ứng dụng để phục hồi.",
     file_unavailable: "Thư viện video hiện không truy cập được.",
     database_update_failed: "Không thể cập nhật mục lục video.",
-    metadata_failed: "Không đọc được thông tin video.",
-    download_failed: "Nền tảng không cung cấp được tệp video.",
-    processing_failed: "Không thể xử lý video thành MP4.",
   };
 
   const state = {
@@ -64,7 +61,10 @@
 
     el["download-url"].addEventListener("input", updatePredictedPlatform);
     el["download-form"].addEventListener("submit", submitDownload);
-    document.querySelectorAll("[role=tab]").forEach((tab) => tab.addEventListener("click", switchTab));
+    document.querySelectorAll("[role=tab]").forEach((tab) => {
+      tab.addEventListener("click", switchTab);
+      tab.addEventListener("keydown", navigateTabs);
+    });
     el["search-input"].addEventListener("input", debounceSearch);
     el["platform-filter"].addEventListener("change", changePlatform);
     el["select-all"].addEventListener("change", toggleAllVisible);
@@ -174,8 +174,8 @@
     if (snapshot.total_bytes) meta.push(`Tổng ${formatBytes(snapshot.total_bytes)}`);
     el["job-meta"].textContent = meta.join(" · ");
 
-    if (snapshot.stage === "failed") setNotice(el["download-notice"], errorNames[snapshot.error_code] || snapshot.error_message || "Tải video thất bại.", "error");
-    if (snapshot.stage === "duplicate") setNotice(el["download-notice"], `Video này đã có trong ${snapshot.location === "used" ? "Used" : "Bank"}.`, "error");
+    if (snapshot.stage === "failed") setNotice(el["download-notice"], helpers.downloadFailureMessage(snapshot.error_code), "error");
+    if (snapshot.stage === "duplicate") setNotice(el["download-notice"], helpers.duplicateMessage(snapshot.location), "error");
     if (snapshot.stage === "completed") setNotice(el["download-notice"], "Đã tải xong và đưa video vào Bank.", "success");
   }
 
@@ -384,8 +384,22 @@
     if (status === state.status) return;
     state.status = status;
     state.page = 1;
-    document.querySelectorAll("[role=tab]").forEach((tab) => tab.setAttribute("aria-selected", String(tab.dataset.status === status)));
+    document.querySelectorAll("[role=tab]").forEach((tab) => {
+      const selected = tab.dataset.status === status;
+      tab.setAttribute("aria-selected", String(selected));
+      tab.tabIndex = selected ? 0 : -1;
+    });
+    document.getElementById("library-content").setAttribute("aria-labelledby", event.currentTarget.id);
     loadVideos();
+  }
+
+  function navigateTabs(event) {
+    const tabs = [...document.querySelectorAll("[role=tab]")];
+    const next = helpers.nextTabIndex(tabs.indexOf(event.currentTarget), event.key, tabs.length);
+    if (next === null) return;
+    event.preventDefault();
+    tabs[next].focus();
+    tabs[next].click();
   }
 
   let searchTimer = null;
