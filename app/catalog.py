@@ -1,6 +1,4 @@
-"""Prepare supported links for the local video catalog."""
-
-import sqlite3
+"""Inspect supported links and reserve local video catalog records."""
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -17,6 +15,20 @@ class PreparationResult:
     location: str
 
 
+@dataclass(frozen=True, slots=True)
+class InspectionResult:
+    metadata: MediaMetadata
+    duplicate: VideoRecord | None
+    location: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class ReservationResult:
+    record: VideoRecord
+    duplicate: bool
+    location: str
+
+
 class VideoCatalog:
     """Registers metadata while respecting the repository's status lifecycle."""
 
@@ -29,49 +41,56 @@ class VideoCatalog:
         self.repository = repository
         self.metadata_extractor = metadata_extractor
 
-    def prepare(self, url: str) -> PreparationResult:
+    def inspect(self, url: str, *, allow_duplicate: bool = False) -> InspectionResult:
         hint = classify_url(url)
-        if hint.video_id is not None:
+        if hint.video_id is not None and not allow_duplicate:
             existing = self.repository.get_latest_blocking(hint.platform, hint.video_id)
             if existing is not None:
-                return PreparationResult(
-                    record=existing,
-                    metadata=_metadata_from_record(existing),
-                    duplicate=True,
-                    location=existing.status,
-                )
+                return InspectionResult(_metadata_from_record(existing), existing, existing.status)
         metadata = self.metadata_extractor(hint.normalized_url)
         if metadata.platform != hint.platform:
             raise MetadataExtractionError("The link resolved to a different platform")
         existing = self.repository.get_latest_blocking(metadata.platform, metadata.video_id)
-        if existing is None:
-            existing = self.repository.get_by_platform_video_id(metadata.platform, metadata.video_id)
-        if existing is not None:
-            return self._existing(existing, metadata)
-        try:
-            record = self.repository.insert(_record(metadata))
-        except sqlite3.IntegrityError:
-            winner = self.repository.get_latest_blocking(metadata.platform, metadata.video_id)
-            if winner is None:
-                winner = self.repository.get_by_platform_video_id(
-                    metadata.platform, metadata.video_id
-                )
-            if winner is None:
-                raise
-            return self._existing(winner, metadata)
-        return PreparationResult(record=record, metadata=metadata, duplicate=False, location="new")
+        return InspectionResult(metadata, existing, existing.status if existing else None)
 
-    def _existing(self, record: VideoRecord, metadata: MediaMetadata) -> PreparationResult:
-        if self.repository.blocks_duplicate(record):
-            return PreparationResult(record=record, metadata=metadata, duplicate=True, location=record.status)
-        try:
-            retried = self.repository.transition(record.id, "checking", **_metadata_changes(metadata))
-        except ValueError:
-            winner = self.repository.get_by_id(record.id)
-            if winner is None or winner.status == "failed":
-                raise
-            return PreparationResult(record=winner, metadata=metadata, duplicate=True, location=winner.status)
-        return PreparationResult(record=retried, metadata=metadata, duplicate=False, location="retry")
+    def reserve(
+        self,
+        metadata: MediaMetadata,
+        *,
+        allow_duplicate: bool,
+        retry_record_id: int | None = None,
+    ) -> ReservationResult:
+        record, duplicate, location = self.repository.reserve_download(
+            _record(metadata), allow_duplicate=allow_duplicate, retry_record_id=retry_record_id
+        )
+        if duplicate:
+            return ReservationResult(record, True, location)
+        if location == "retry":
+            try:
+                record = self.repository.transition(record.id, "checking", **_metadata_changes(metadata))
+            except ValueError:
+                winner = self.repository.get_latest_blocking(metadata.platform, metadata.video_id)
+                if winner is None:
+                    raise
+                return ReservationResult(winner, True, winner.status)
+        return ReservationResult(record, False, location)
+
+    def prepare(self, url: str) -> PreparationResult:
+        inspection = self.inspect(url)
+        if inspection.duplicate is not None:
+            return PreparationResult(
+                record=inspection.duplicate,
+                metadata=inspection.metadata,
+                duplicate=True,
+                location=inspection.location or inspection.duplicate.status,
+            )
+        reservation = self.reserve(inspection.metadata, allow_duplicate=False)
+        return PreparationResult(
+            record=reservation.record,
+            metadata=inspection.metadata,
+            duplicate=reservation.duplicate,
+            location=reservation.location,
+        )
 
 
 def _record(metadata: MediaMetadata) -> VideoRecord:
