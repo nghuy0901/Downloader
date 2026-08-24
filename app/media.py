@@ -91,6 +91,8 @@ def normalize_media(
 ) -> MediaResult:
     """Create a bounded MP4 with H.264 video and source-preserving AAC audio."""
     source_probe = probe_media(source, ffprobe=ffprobe, runner=runner)
+    if not source_probe.has_audio:
+        raise MediaProcessingError("The downloaded media does not contain an audio stream")
     output.parent.mkdir(parents=True, exist_ok=True)
     dimensions_compatible = _within_cap(source_probe) and not (
         source_probe.width % 2 or source_probe.height % 2
@@ -101,12 +103,9 @@ def normalize_media(
     video_compatible = (
         source_probe.video_codec == "h264" and dimensions_compatible and pixels_compatible
     )
-    audio_compatible = not source_probe.has_audio or source_probe.audio_codec == "aac"
+    audio_compatible = source_probe.audio_codec == "aac"
     args = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", str(source), "-map", "0:v:0"]
-    if source_probe.has_audio:
-        args.extend(["-map", "0:a:0"])
-    else:
-        args.append("-an")
+    args.extend(["-map", "0:a:0"])
     if video_compatible:
         args.extend(["-c:v", "copy"])
     else:
@@ -114,15 +113,14 @@ def normalize_media(
             width, height = _target_dimensions(source_probe)
             args.extend(["-vf", f"scale={width}:{height}"])
         args.extend(["-c:v", "libx264", "-pix_fmt", "yuv420p"])
-    if source_probe.has_audio:
-        args.extend(["-c:a", "copy" if audio_compatible else "aac"])
+    args.extend(["-c:a", "copy" if audio_compatible else "aac"])
     args.extend(["-movflags", "+faststart", "-f", "mp4", str(output)])
     try:
         runner(args, capture_output=True, text=True, check=True)
     except Exception as error:
         raise MediaProcessingError("FFmpeg could not normalize the downloaded media", cause=error) from error
     result_probe = probe_media(output, ffprobe=ffprobe, runner=runner)
-    if not _valid_result(source_probe, result_probe):
+    if not _valid_result(result_probe):
         raise MediaProcessingError("FFmpeg produced media that does not meet the MP4 compatibility rules")
     return MediaResult(path=output, probe=result_probe)
 
@@ -133,15 +131,15 @@ def _within_cap(probe: MediaProbe) -> bool:
     return probe.width <= 1080 and probe.height <= 1920
 
 
-def _valid_result(source: MediaProbe, result: MediaProbe) -> bool:
+def _valid_result(result: MediaProbe) -> bool:
     return (
         "mp4" in result.container.split(",")
         and result.video_codec == "h264"
         and result.pixel_format == "yuv420p"
         and result.bit_depth in {None, 8}
         and _within_cap(result)
-        and result.has_audio == source.has_audio
-        and (not source.has_audio or result.audio_codec == "aac")
+        and result.has_audio
+        and result.audio_codec == "aac"
     )
 
 

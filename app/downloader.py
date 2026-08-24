@@ -142,8 +142,13 @@ def select_download_formats(context: dict[str, Any]) -> Iterator[dict[str, Any]]
     progressive = [item for item in videos if item.get("acodec") not in (None, "none")]
     video_only = [item for item in videos if item.get("acodec") in (None, "none")]
     best_progressive = max(progressive, key=_video_score) if progressive else None
-    if not video_only or not audios:
-        yield best_progressive or max(videos, key=_video_score)
+    if not audios:
+        if best_progressive is None:
+            raise MediaDownloadError("No audio format is available for this video")
+        yield best_progressive
+        return
+    if not video_only:
+        yield best_progressive
         return
     video = max(video_only, key=_video_score)
     audio = max(audios, key=_audio_score)

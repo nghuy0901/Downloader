@@ -1,6 +1,8 @@
 from pathlib import Path
 from dataclasses import replace
+import json
 import sqlite3
+import subprocess
 import threading
 import time
 
@@ -11,7 +13,7 @@ from app.database import Database, VideoRecord, VideoRepository
 from app.downloader import MediaDownloadError, MediaMetadata, MetadataExtractionError
 from app.jobs import DownloadBusyError, DownloadManager, map_job_error
 from app.library import Library
-from app.media import MediaProcessingError, MediaProbe, MediaResult
+from app.media import MediaProcessingError, MediaProbe, MediaResult, normalize_media
 
 
 def metadata(url: str = "https://youtu.be/abc123DEF45") -> MediaMetadata:
@@ -324,6 +326,58 @@ def test_ffmpeg_failure_marks_record_failed(tmp_path: Path) -> None:
 
     assert failed.error_code == "ffmpeg"
     assert repository.get_by_id(failed.record_id).status == "failed"  # type: ignore[union-attr]
+
+
+def test_silent_media_fails_without_reaching_bank_and_can_be_retried(tmp_path: Path) -> None:
+    silent_probe = json.dumps(
+        {
+            "format": {"format_name": "mov,mp4,m4a,3gp,3g2,mj2"},
+            "streams": [
+                {
+                    "codec_type": "video",
+                    "codec_name": "h264",
+                    "width": 1280,
+                    "height": 720,
+                    "pix_fmt": "yuv420p",
+                    "bits_per_raw_sample": "8",
+                }
+            ],
+        }
+    )
+
+    def silent_normalizer(source: Path, output: Path) -> MediaResult:
+        def runner(args: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+            if args[0] == "ffprobe":
+                return subprocess.CompletedProcess(args, 0, silent_probe, "")
+            output.write_bytes(b"silent")
+            return subprocess.CompletedProcess(args, 0, "", "")
+
+        return normalize_media(source, output, runner=runner)
+
+    library, repository, manager = services(
+        tmp_path,
+        media_downloader=successful_downloader([]),
+        normalizer=silent_normalizer,
+        thumbnail_fetcher=lambda *_: None,
+    )
+    try:
+        manager.start("https://youtu.be/abc123DEF45")
+        failed = wait_for(manager, "failed", timeout=0.5)
+
+        record = repository.get_by_id(failed.record_id)
+        assert failed.error_code == "ffmpeg"
+        assert record is not None and record.status == "failed"
+        assert list(library.bank_dir.iterdir()) == []
+        assert list(library.temp_dir.iterdir()) == []
+
+        manager.normalizer = successful_normalizer
+        manager.start("https://youtu.be/abc123DEF45")
+        completed = wait_for(manager, "completed")
+    finally:
+        manager.close()
+
+    assert completed.record_id == failed.record_id
+    assert repository.get_by_id(completed.record_id).status == "bank"  # type: ignore[union-attr]
 
 
 def test_bank_file_is_rolled_back_when_final_database_transition_fails(

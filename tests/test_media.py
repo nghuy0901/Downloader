@@ -92,7 +92,7 @@ def test_normalize_media_transcodes_to_bounded_h264_aac_mp4(tmp_path: Path) -> N
     assert "+faststart" in ffmpeg_args
 
 
-def test_normalize_media_preserves_no_audio_and_stream_copies_compatible_video(tmp_path: Path) -> None:
+def test_normalize_media_rejects_source_without_audio(tmp_path: Path) -> None:
     source = tmp_path / "source.mp4"
     output = tmp_path / "normalized.mp4"
     source.write_bytes(b"source")
@@ -106,13 +106,37 @@ def test_normalize_media_preserves_no_audio_and_stream_copies_compatible_video(t
         output.write_bytes(b"normalized")
         return subprocess.CompletedProcess(args, 0, "", "")
 
-    result = normalize_media(source, output, runner=runner)
+    with pytest.raises(MediaProcessingError, match="audio"):
+        normalize_media(source, output, runner=runner)
 
-    ffmpeg_args = next(args for args in calls if args[0] == "ffmpeg")
-    assert result.probe.has_audio is False
-    assert ffmpeg_args[ffmpeg_args.index("-c:v") + 1] == "copy"
-    assert "-an" in ffmpeg_args
-    assert "-c:a" not in ffmpeg_args
+    assert [args[0] for args in calls] == ["ffprobe"]
+    assert not output.exists()
+
+
+def test_normalize_media_rejects_successful_ffmpeg_output_without_audio(tmp_path: Path) -> None:
+    source = tmp_path / "source.mp4"
+    output = tmp_path / "normalized.mp4"
+    source.write_bytes(b"source")
+    calls: list[list[str]] = []
+    probes = iter(
+        [
+            probe_json(codec="h264", width=1280, height=720, audio="aac", container="mov,mp4,m4a,3gp,3g2,mj2"),
+            probe_json(codec="h264", width=1280, height=720, audio=None, container="mov,mp4,m4a,3gp,3g2,mj2"),
+        ]
+    )
+
+    def runner(args: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        calls.append(args)
+        if args[0] == "ffprobe":
+            return subprocess.CompletedProcess(args, 0, next(probes), "")
+        output.write_bytes(b"silent")
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    with pytest.raises(MediaProcessingError, match="compatibility rules"):
+        normalize_media(source, output, runner=runner)
+
+    assert any(args[0] == "ffmpeg" for args in calls)
+    assert output.read_bytes() == b"silent"
 
 
 @pytest.mark.parametrize(
@@ -128,12 +152,12 @@ def test_normalize_media_transcodes_h264_with_incompatible_pixel_layout(
     probes = iter(
         [
             probe_json(
-                codec="h264", width=1280, height=720, audio=None,
+                codec="h264", width=1280, height=720, audio="aac",
                 container="mov,mp4,m4a,3gp,3g2,mj2", pixel_format=pixel_format,
                 bit_depth=bit_depth,
             ),
             probe_json(
-                codec="h264", width=1280, height=720, audio=None,
+                codec="h264", width=1280, height=720, audio="aac",
                 container="mov,mp4,m4a,3gp,3g2,mj2",
             ),
         ]
@@ -205,7 +229,8 @@ def test_real_ffmpeg_does_not_upscale_a_small_incompatible_source(tmp_path: Path
         [
             "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
             "-f", "lavfi", "-i", "color=size=64x96:rate=1:duration=0.1",
-            "-c:v", "ffv1", str(source),
+            "-f", "lavfi", "-i", "sine=frequency=1000:duration=0.1",
+            "-c:v", "ffv1", "-c:a", "pcm_s16le", str(source),
         ],
         check=True,
         timeout=30,
@@ -223,7 +248,8 @@ def test_real_ffmpeg_transcodes_h264_yuv444p_to_browser_compatible_yuv420p(tmp_p
         [
             "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
             "-f", "lavfi", "-i", "testsrc=size=64x96:rate=1:duration=0.1",
-            "-c:v", "libx264", "-pix_fmt", "yuv444p", str(source),
+            "-f", "lavfi", "-i", "sine=frequency=1000:duration=0.1",
+            "-c:v", "libx264", "-pix_fmt", "yuv444p", "-c:a", "aac", str(source),
         ],
         check=True,
         timeout=30,

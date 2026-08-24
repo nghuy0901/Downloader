@@ -427,14 +427,13 @@ def test_format_selector_prefers_separate_aac_over_progressive_incompatible_audi
     ]
 
 
-def test_format_selector_keeps_a_bounded_unknown_codec_as_a_last_resort() -> None:
+def test_format_selector_rejects_video_when_no_audio_option_is_available() -> None:
     formats = [
         {"format_id": "unknown", "ext": "mov", "vcodec": None, "acodec": None, "width": 640, "height": 360, "tbr": 500},
     ]
 
-    selected = list(select_download_formats({"formats": formats}))
-
-    assert selected[0]["format_id"] == "unknown"
+    with pytest.raises(MediaDownloadError, match="audio"):
+        list(select_download_formats({"formats": formats}))
 
 
 def test_format_selector_keeps_incompatible_fallback_merge_in_a_safe_container() -> None:
