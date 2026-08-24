@@ -5,7 +5,18 @@ import subprocess
 
 import pytest
 
-from app.media import MediaProcessingError, MediaProbe, normalize_media, probe_media
+from app.media import (
+    FRAME_CAPS,
+    Framing,
+    MediaProcessingError,
+    MediaProbe,
+    crop_box,
+    fit_canvas,
+    frame_cap,
+    normalize_media,
+    probe_media,
+    render_media,
+)
 
 
 def probe_json(
@@ -31,6 +42,129 @@ def probe_json(
     if audio:
         streams.append({"codec_type": "audio", "codec_name": audio})
     return json.dumps({"format": {"format_name": container}, "streams": streams})
+
+
+@pytest.mark.parametrize(
+    ("ratio", "expected"),
+    [
+        ("16:9", (1920, 1080)),
+        ("4:5", (1080, 1350)),
+        ("2:3", (1080, 1620)),
+        ("1:1", (1080, 1080)),
+        ("9:16", (1080, 1920)),
+    ],
+)
+def test_frame_cap_returns_all_supported_caps(ratio: str, expected: tuple[int, int]) -> None:
+    assert FRAME_CAPS[ratio] == expected
+    assert frame_cap(ratio) == expected
+
+
+def test_framing_validates_original_and_framed_modes() -> None:
+    Framing().validate()
+    Framing(ratio="16:9", mode="fit").validate()
+    Framing(ratio="9:16", mode="crop", focus_x=0.0, focus_y=1.0).validate()
+
+
+@pytest.mark.parametrize(
+    "framing",
+    [
+        Framing(ratio="3:2", mode="fit"),
+        Framing(ratio="original", mode="fit"),
+        Framing(ratio="1:1"),
+        Framing(ratio="1:1", mode="stretch"),
+        Framing(ratio="1:1", mode="crop", focus_x=float("nan")),
+        Framing(ratio="1:1", mode="crop", focus_x=float("inf")),
+        Framing(ratio="1:1", mode="crop", focus_y=float("-inf")),
+        Framing(ratio="1:1", mode="crop", focus_x=-0.01),
+        Framing(ratio="1:1", mode="crop", focus_y=1.01),
+    ],
+)
+def test_framing_rejects_invalid_ratio_mode_and_focus(framing: Framing) -> None:
+    with pytest.raises(MediaProcessingError):
+        framing.validate()
+
+
+@pytest.mark.parametrize(
+    ("width", "height", "ratio", "expected"),
+    [
+        (1920, 1080, "1:1", (1080, 1080)),
+        (1080, 1920, "16:9", (1920, 1080)),
+        (320, 240, "9:16", (306, 544)),
+        (1080, 1350, "4:5", (1080, 1350)),
+    ],
+)
+def test_fit_canvas_is_exact_even_capped_and_does_not_upscale(
+    width: int, height: int, ratio: str, expected: tuple[int, int]
+) -> None:
+    canvas_width, canvas_height = fit_canvas(width, height, ratio)
+    ratio_width, ratio_height = map(int, ratio.split(":"))
+
+    assert (canvas_width, canvas_height) == expected
+    assert canvas_width * ratio_height == canvas_height * ratio_width
+    assert canvas_width % 2 == canvas_height % 2 == 0
+    assert canvas_width <= frame_cap(ratio)[0]
+    assert canvas_height <= frame_cap(ratio)[1]
+    assert min(canvas_width / width, canvas_height / height) <= 1.0
+
+
+@pytest.mark.parametrize(
+    ("width", "height", "ratio"),
+    [(0, 100, "1:1"), (100, -1, "1:1"), (100, 100, "3:2"), (1, 1, "1:1")],
+)
+def test_fit_canvas_rejects_invalid_or_impossible_dimensions(
+    width: int, height: int, ratio: str
+) -> None:
+    with pytest.raises(MediaProcessingError):
+        fit_canvas(width, height, ratio)
+
+
+@pytest.mark.parametrize(("focus", "expected_x"), [(0.0, 0), (0.5, 500), (1.0, 1000)])
+def test_crop_box_moves_horizontally_for_a_wide_source(
+    focus: float, expected_x: int
+) -> None:
+    assert crop_box(2000, 1000, "1:1", focus, 0.9) == (expected_x, 0, 1000, 1000)
+
+
+@pytest.mark.parametrize(("focus", "expected_y"), [(0.0, 0), (0.5, 500), (1.0, 1000)])
+def test_crop_box_moves_vertically_for_a_tall_source(
+    focus: float, expected_y: int
+) -> None:
+    assert crop_box(1000, 2000, "1:1", 0.9, focus) == (0, expected_y, 1000, 1000)
+
+
+def test_crop_box_preserves_an_exact_ratio_and_even_bounded_dimensions() -> None:
+    x, y, width, height = crop_box(1080, 1350, "4:5", 0.0, 1.0)
+
+    assert (x, y, width, height) == (0, 0, 1080, 1350)
+    assert width % 2 == height % 2 == 0
+    assert 0 <= x <= 1080 - width
+    assert 0 <= y <= 1350 - height
+
+
+def test_crop_box_ignores_focus_on_the_non_overflow_axis() -> None:
+    wide_top = crop_box(2001, 1001, "1:1", 0.5, 0.0)
+    wide_bottom = crop_box(2001, 1001, "1:1", 0.5, 1.0)
+    tall_left = crop_box(1001, 2001, "1:1", 0.0, 0.5)
+    tall_right = crop_box(1001, 2001, "1:1", 1.0, 0.5)
+
+    assert wide_top == wide_bottom
+    assert tall_left == tall_right
+
+
+@pytest.mark.parametrize(
+    ("width", "height", "ratio", "focus_x", "focus_y"),
+    [
+        (0, 100, "1:1", 0.5, 0.5),
+        (100, 100, "3:2", 0.5, 0.5),
+        (100, 100, "1:1", float("nan"), 0.5),
+        (100, 100, "1:1", 0.5, 1.1),
+    ],
+)
+def test_crop_box_rejects_invalid_dimensions_ratio_and_focus(
+    width: int, height: int, ratio: str, focus_x: float, focus_y: float
+) -> None:
+    with pytest.raises(MediaProcessingError):
+        crop_box(width, height, ratio, focus_x, focus_y)
 
 
 def test_probe_media_uses_argument_list_and_parses_video_and_audio(tmp_path: Path) -> None:
@@ -195,6 +329,154 @@ def test_normalize_media_wraps_ffmpeg_failure_without_shell_text(tmp_path: Path)
 
     assert isinstance(error.value.cause, subprocess.CalledProcessError)
     assert "secret diagnostic" not in str(error.value)
+
+
+def test_render_media_builds_fit_filter_graph_and_maps_filtered_video(tmp_path: Path) -> None:
+    source = tmp_path / "source.mp4"
+    output = tmp_path / "fit.mp4"
+    source.write_bytes(b"source")
+    calls: list[list[str]] = []
+    probes = iter(
+        [
+            probe_json(
+                codec="h264", width=1920, height=1080, audio="aac",
+                container="mov,mp4,m4a,3gp,3g2,mj2",
+            ),
+            probe_json(
+                codec="h264", width=1080, height=1080, audio="aac",
+                container="mov,mp4,m4a,3gp,3g2,mj2",
+            ),
+        ]
+    )
+
+    def runner(args: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        calls.append(args)
+        if args[0] == "ffprobe":
+            return subprocess.CompletedProcess(args, 0, next(probes), "")
+        output.write_bytes(b"fit")
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    result = render_media(source, output, Framing(ratio="1:1", mode="fit"), runner=runner)
+
+    args = next(call for call in calls if call[0] == "ffmpeg")
+    graph = args[args.index("-filter_complex") + 1]
+    assert result.probe.width == result.probe.height == 1080
+    assert "split=2" in graph
+    assert "scale=1080:1080:force_original_aspect_ratio=increase" in graph
+    assert "crop=1080:1080" in graph
+    assert "boxblur=20:10" in graph
+    assert "eq=brightness=-0.08" in graph
+    assert "scale=1080:1080:force_original_aspect_ratio=decrease" in graph
+    assert "overlay=(W-w)/2:(H-h)/2" in graph
+    assert graph.endswith("format=yuv420p[v]")
+    assert args[args.index("-map") + 1] == "[v]"
+    assert "0:v:0" not in args
+    assert "0:a:0" in args
+    assert args[args.index("-c:v") + 1] == "libx264"
+    assert args[args.index("-c:a") + 1] == "copy"
+    assert args[args.index("-pix_fmt") + 1] == "yuv420p"
+    assert "+faststart" in args
+
+
+def test_render_media_builds_focused_crop_filter_and_maps_source_video(tmp_path: Path) -> None:
+    source = tmp_path / "source.mkv"
+    output = tmp_path / "crop.mp4"
+    source.write_bytes(b"source")
+    calls: list[list[str]] = []
+    probes = iter(
+        [
+            probe_json(codec="vp9", width=2000, height=1000, audio="opus", container="matroska"),
+            probe_json(
+                codec="h264", width=1000, height=1000, audio="aac",
+                container="mov,mp4,m4a,3gp,3g2,mj2",
+            ),
+        ]
+    )
+
+    def runner(args: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        calls.append(args)
+        if args[0] == "ffprobe":
+            return subprocess.CompletedProcess(args, 0, next(probes), "")
+        output.write_bytes(b"crop")
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    result = render_media(
+        source,
+        output,
+        Framing(ratio="1:1", mode="crop", focus_x=1.0, focus_y=0.0),
+        runner=runner,
+    )
+
+    args = next(call for call in calls if call[0] == "ffmpeg")
+    assert (result.probe.width, result.probe.height) == (1000, 1000)
+    assert args[args.index("-vf") + 1] == (
+        "crop=1000:1000:1000:0,scale=1000:1000,format=yuv420p"
+    )
+    first_map = args.index("-map")
+    assert args[first_map + 1] == "0:v:0"
+    assert args[first_map + 3] == "0:a:0"
+    assert args[args.index("-c:v") + 1] == "libx264"
+    assert args[args.index("-c:a") + 1] == "aac"
+    assert args[args.index("-pix_fmt") + 1] == "yuv420p"
+    assert "+faststart" in args
+
+
+def test_render_media_original_keeps_compatible_fast_path(tmp_path: Path) -> None:
+    source = tmp_path / "source.mp4"
+    output = tmp_path / "original.mp4"
+    source.write_bytes(b"source")
+    compatible = probe_json(
+        codec="h264", width=1280, height=720, audio="aac",
+        container="mov,mp4,m4a,3gp,3g2,mj2",
+    )
+    calls: list[list[str]] = []
+
+    def runner(args: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        calls.append(args)
+        if args[0] == "ffprobe":
+            return subprocess.CompletedProcess(args, 0, compatible, "")
+        output.write_bytes(b"original")
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    render_media(source, output, runner=runner)
+
+    args = next(call for call in calls if call[0] == "ffmpeg")
+    assert args[args.index("-map") + 1] == "0:v:0"
+    assert args[args.index("-c:v") + 1] == "copy"
+    assert args[args.index("-c:a") + 1] == "copy"
+    assert "-vf" not in args
+    assert "-filter_complex" not in args
+    assert "+faststart" in args
+
+
+@pytest.mark.parametrize("wrong_dimensions", [(1000, 1000), (1080, 1078)])
+def test_render_media_rejects_framed_output_with_wrong_dimensions_or_ratio(
+    tmp_path: Path, wrong_dimensions: tuple[int, int]
+) -> None:
+    source = tmp_path / "source.mp4"
+    output = tmp_path / "fit.mp4"
+    source.write_bytes(b"source")
+    probes = iter(
+        [
+            probe_json(
+                codec="h264", width=1920, height=1080, audio="aac",
+                container="mov,mp4,m4a,3gp,3g2,mj2",
+            ),
+            probe_json(
+                codec="h264", width=wrong_dimensions[0], height=wrong_dimensions[1], audio="aac",
+                container="mov,mp4,m4a,3gp,3g2,mj2",
+            ),
+        ]
+    )
+
+    def runner(args: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        if args[0] == "ffprobe":
+            return subprocess.CompletedProcess(args, 0, next(probes), "")
+        output.write_bytes(b"wrong")
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    with pytest.raises(MediaProcessingError, match="compatibility rules"):
+        render_media(source, output, Framing(ratio="1:1", mode="fit"), runner=runner)
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="FFmpeg tools are absent")
