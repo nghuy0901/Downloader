@@ -250,16 +250,16 @@ nội bộ và phải nằm trong `/library`.
 
 - [x] Khởi tạo database và migration trên thư mục tạm.
 - [x] Metadata extraction được stub trả về dữ liệu của ba nền tảng.
-- [ ] Download/FFmpeg được stub để kiểm tra `tmp -> Bank`.
-- [ ] Move đơn và move batch `Bank <-> Used`.
-- [ ] Batch partial failure không rollback item đã thành công.
-- [ ] Xóa file thủ công chuyển record thành `missing` và vẫn chặn duplicate.
+- [x] Download/FFmpeg được stub để kiểm tra `tmp -> Bank`.
+- [x] Move đơn và move batch `Bank <-> Used`.
+- [x] Batch partial failure không rollback item đã thành công.
+- [x] Xóa file thủ công chuyển record thành `missing` và vẫn chặn duplicate.
 - [x] Restart ứng dụng giữ SQLite và thư viện.
-- [ ] Video streaming trả HTTP Range đúng.
+- [x] Video streaming trả HTTP Range đúng.
 
 ### API/UI tests
 
-- [ ] Link hợp lệ bắt đầu download; link ngoài phạm vi bị từ chối.
+- [x] Link hợp lệ bắt đầu download; link ngoài phạm vi bị từ chối.
 - [ ] UI hiển thị đúng badge, progress, duplicate và error state.
 - [ ] Tìm kiếm, lọc, phân trang và tab Bank/Used.
 - [ ] Checkbox và batch action.
@@ -270,8 +270,8 @@ nội bộ và phải nằm trong `/library`.
 
 - [ ] `setup.ps1` chọn folder, kiểm tra write và ghi `.env` đúng.
 - [ ] Port ngẫu nhiên được chọn từ port đang trống và được giữ cố định.
-- [ ] Docker image build thành công.
-- [ ] Health check chuyển sang healthy.
+- [x] Docker image build thành công.
+- [x] Health check chuyển sang healthy.
 - [x] Container tạo đúng cấu trúc folder.
 - [x] Restart/recreate container không mất lịch sử.
 - [ ] Port chỉ bind `127.0.0.1`.
@@ -325,11 +325,11 @@ nền tảng. Trước khi nghiệm thu sẽ chạy thủ công:
 
 ### Phase 4 - Quản lý Bank/Used
 
-- [ ] Implement list/search/filter/pagination.
-- [ ] Implement move đơn và batch giữa Bank/Used.
-- [ ] Implement missing-file detection.
-- [ ] Implement thumbnail và HTTP Range video streaming.
-- [ ] Viết integration/API tests cho phase.
+- [x] Implement list/search/filter/pagination.
+- [x] Implement move đơn và batch giữa Bank/Used.
+- [x] Implement missing-file detection.
+- [x] Implement thumbnail và HTTP Range video streaming.
+- [x] Viết integration/API tests cho phase.
 
 ### Phase 5 - UI
 
