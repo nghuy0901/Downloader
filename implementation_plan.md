@@ -51,13 +51,13 @@ Tool tự nhận diện nền tảng, chặn video đã từng tải và quản 
 ## 3. Tiêu chí nghiệm thu
 
 - [x] Link hợp lệ từ cả ba nền tảng được nhận diện đúng.
-- [ ] Mỗi nền tảng tải thành công ít nhất một video công khai thực tế.
-- [ ] File đầu ra là MP4 có âm thanh và độ phân giải không vượt 1080p.
+- [x] Mỗi nền tảng tải thành công ít nhất một video công khai thực tế.
+- [x] File đầu ra là MP4 có âm thanh và độ phân giải không vượt 1080p.
 - [ ] Link rút gọn, link chia sẻ và link có tracking của cùng video bị nhận là trùng.
 - [x] Video đã tải thành công không được tải lại khi nằm trong `Bank`, `Used` hoặc khi file đã bị xóa thủ công.
-- [ ] Video tải thất bại có thể được thử lại.
+- [x] Video tải thất bại có thể được thử lại.
 - [x] Thư mục và database còn nguyên sau khi recreate/restart container.
-- [ ] Chuyển nhiều video giữa `Bank` và `Used` hoạt động và báo riêng từng lỗi.
+- [x] Chuyển nhiều video giữa `Bank` và `Used` hoạt động và báo riêng từng lỗi.
 - [x] UI phát được file hoàn tất trong trình duyệt.
 - [x] Ứng dụng chỉ lắng nghe trên `127.0.0.1`.
 - [ ] Sau khi Docker Desktop khởi động cùng Windows, container tự chạy lại.
@@ -284,12 +284,12 @@ nội bộ và phải nằm trong `/library`.
 Live tests không nằm trong unit test mặc định vì phụ thuộc Internet và thay đổi của
 nền tảng. Trước khi nghiệm thu sẽ chạy thủ công:
 
-- [ ] Một TikTok public, bao gồm kiểm tra lại bằng link rút gọn nếu có.
+- [x] Một TikTok public, bao gồm kiểm tra lại bằng link rút gọn nếu có.
 - [x] Một Instagram Reel public.
 - [x] Một YouTube Short public.
-- [ ] Xác nhận MP4, audio, resolution `<=1080p`, thumbnail và metadata.
+- [x] Xác nhận MP4, audio, resolution `<=1080p`, thumbnail và metadata.
 - [ ] Dán lại cùng video để xác nhận duplicate blocking.
-- [ ] Chuyển cả ba sang Used và khôi phục ít nhất một video về Bank.
+- [x] Chuyển cả ba sang Used và khôi phục ít nhất một video về Bank.
 
 ## 10. Các giai đoạn triển khai
 
@@ -345,7 +345,7 @@ nền tảng. Trước khi nghiệm thu sẽ chạy thủ công:
 
 - [x] Build và chạy toàn bộ test suite.
 - [x] Chạy Docker/system tests trên thư mục thử nghiệm.
-- [ ] Chạy live smoke test cho TikTok, Instagram Reel và YouTube Short.
+- [x] Chạy live smoke test cho TikTok, Instagram Reel và YouTube Short.
 - [ ] Kiểm tra duplicate bằng biến thể link.
 - [x] Kiểm tra persistence qua restart/recreate container.
 - [ ] Kiểm tra restart Docker Desktop và tự khởi động cùng Windows.

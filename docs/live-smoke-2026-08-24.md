@@ -6,14 +6,16 @@ Trạng thái: **DONE_WITH_CONCERNS**.
 
 - Instagram Reel: PASS với một video có H.264 và AAC.
 - YouTube Short: PASS với một video có H.264 và AAC, được hạ kích thước đúng giới hạn.
-- TikTok: FAIL do extractor `yt-dlp` không lấy được dữ liệu rehydration từ trang công khai. Không dùng cookie, đăng nhập, proxy hay dịch vụ tải bên thứ ba; không sửa production code.
-- Vì chưa pass đủ ba nền tảng, checkbox TikTok, smoke tổng hợp và Phase 6 tổng hợp vẫn để trống.
+- TikTok: PASS end-to-end một lượt sau bugfix giữ lại metadata extraction đã thành công để tải, với MP4 H.264/AAC 1080x1920.
+- TikTok vẫn có concern bên ngoài: hai metadata probe đầu và probe duplicate sau restart có thể fail ngẫu nhiên ở JS challenge trước khi app có `record_id`. Không dùng cookie, đăng nhập, proxy, retry production hay dịch vụ tải bên thứ ba.
+- Cả ba nền tảng đã tải thành công ít nhất một video thực tế. Checkbox duplicate biến thể TikTok và Phase 6 tổng hợp vẫn để trống vì probe duplicate live không qua metadata.
 
 ## Môi trường
 
 - Thời điểm: 2026-08-24, múi giờ Asia/Bangkok.
 - Host: Windows 11 build 26200; Docker Engine 29.1.3; Docker Compose 2.40.3-desktop.1.
 - Stack cô lập: project `lvdl_smoke_2a257f0bc3`, bind `127.0.0.1:53872`, thư viện tạm `%TEMP%\lvdl-smoke-2a257f0bc3`.
+- Follow-up single-extraction: project `lvdl_single_extract_mt6updq1`, bind `127.0.0.1:57349`, thư viện tạm `%TEMP%\lvdl_single_extract_mt6updq1`.
 - Container: Python 3.13.15 trên Linux/WSL2; `yt-dlp` stable 2026.08.19 (`594bd50c2`); FFmpeg/ffprobe 7.1.5.
 - Health: container ở trạng thái `healthy`; `GET /health` trả `{"status":"ok"}`; thư viện writable.
 
@@ -42,7 +44,7 @@ Hai URL mới ban đầu probe metadata thành công trên host:
 | `@zee_styledit_` | `7675417576897252639` | 22 giây, 1080x1920 |
 | `@tntsportsfootball` | `7674666675052104982` | 25 giây, 1080x1920 |
 
-Tuy nhiên cả hai lượt `POST /api/downloads` đều dừng ở `checking`, không tạo record, và snapshot cuối là:
+Trong smoke trước bugfix, cả hai lượt `POST /api/downloads` đều dừng ở `checking`, không tạo record, và snapshot cuối là:
 
 ```json
 {"stage":"failed","record_id":null,"error_code":"general","error_message":"The download failed. Retry the video or update yt-dlp."}
@@ -61,6 +63,27 @@ exit code: 1
 ```
 
 Host từng probe thành công rồi cũng fail ở lần verbose sau, nên đây là giới hạn response/extractor bên ngoài không ổn định, không phải lỗi production được tái hiện riêng trong app.
+
+Follow-up sau bugfix single-extraction dùng lại URL `7675417576897252639`, không đổi downloader options:
+
+1. Lượt API đầu fail ở metadata với `record_id=null` và cùng lỗi rehydration.
+2. Sau 15 giây, lượt thứ hai metadata-pass và hoàn tất thẳng tới `stage=completed`, `record_id=1`, `location=Bank/...mp4`; không có lần extract URL thứ hai trong download path.
+3. Sau restart, một tracking-query variant dùng ngân sách manual còn lại nhưng lại fail ở metadata với `record_id=null`, nên chưa thể xác nhận duplicate variant live của TikTok.
+
+Video TikTok đạt acceptance:
+
+| Trường | Giá trị |
+| --- | --- |
+| URL | `https://www.tiktok.com/@zee_styledit_/video/7675417576897252639` |
+| platform video ID | `7675417576897252639` |
+| title | `If Effortless was an outfit ...` |
+| uploader | `zee_styledit_` |
+| duration | DB `22.0`; ffprobe `22.105011` giây |
+| file size | 11,676,003 byte |
+| thumbnail | HTTP 200, 57,843 byte |
+| ffprobe | MP4 (`isom`), H.264 yuv420p 1080x1920, AAC stereo 44.1 kHz |
+
+File đúng giới hạn portrait-aware (`1080x1920`), có audio và thumbnail. `Range: bytes=0-31` trả 206, `Content-Range: bytes 0-31/11676003`; phần đầu chứa `ftypisom`. Move `Bank -> Used -> Bank` pass, và restart giữ nguyên record/file.
 
 ### Instagram
 
@@ -121,6 +144,7 @@ File và thumbnail đều tồn tại. Đầu ra được hạ từ metadata ngu
 - Sau `docker compose restart app`, health pass; hai biến thể tracking mới vẫn trả `duplicate`, `location=bank`; DB và file còn nguyên.
 - Sau batch move, YouTube variant trả `duplicate`, `location=used`.
 - Sau khi xóa thủ công file của record 1 và trigger reconcile, variant Instagram trả `duplicate`, `location=missing`.
+- Follow-up TikTok giữ nguyên record 1 và file Bank qua restart; tracking-query duplicate không tới bước lookup vì metadata probe bên ngoài fail trước với `record_id=null`.
 
 ### Batch move
 
@@ -142,4 +166,4 @@ File và thumbnail đều tồn tại. Đầu ra được hạ từ metadata ngu
 
 ## Cleanup
 
-Container, network, image build riêng và thư viện tạm của smoke test được xóa sau khi lưu báo cáo. Không có video, thumbnail, database hoặc log lớn nào được thêm vào Git.
+Container, network, image build riêng và thư viện tạm của cả smoke test ban đầu lẫn follow-up single-extraction được xóa sau khi lưu báo cáo. Không có video, thumbnail, database hoặc log lớn nào được thêm vào Git.

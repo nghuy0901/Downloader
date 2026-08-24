@@ -90,6 +90,7 @@ def test_metadata_title_falls_back_to_video_id() -> None:
 
 def test_extract_metadata_uses_metadata_only_client_options(monkeypatch: pytest.MonkeyPatch) -> None:
     captured: dict[str, object] = {}
+    raw_info = {"extractor": "youtube", "id": "abc", "title": "Clip"}
 
     class Client:
         def __init__(self, options: dict[str, object]) -> None:
@@ -104,7 +105,7 @@ def test_extract_metadata_uses_metadata_only_client_options(monkeypatch: pytest.
         def extract_info(self, url: str, *, download: bool) -> dict[str, object]:
             captured["url"] = url
             captured["download"] = download
-            return {"extractor": "youtube", "id": "abc", "title": "Clip"}
+            return raw_info
 
     monkeypatch.setattr("app.downloader.yt_dlp.YoutubeDL", Client)
 
@@ -114,6 +115,7 @@ def test_extract_metadata_uses_metadata_only_client_options(monkeypatch: pytest.
     assert captured["url"] == "https://youtu.be/abc"
     assert captured["download"] is False
     assert captured["options"] == {"noplaylist": True, "quiet": True, "no_warnings": True}
+    assert metadata.download_info is raw_info
 
 
 def test_extract_metadata_rejects_playlist_results(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -264,6 +266,120 @@ def test_download_media_uses_python_api_hooks_and_returns_the_single_output(tmp_
     assert "merge_output_format" not in captured
     assert progress_events[0]["status"] == "finished"
     assert postprocessor_events[0]["status"] == "finished"
+
+
+def test_download_media_processes_reused_info_without_extracting_again(tmp_path: Path) -> None:
+    raw_info = {
+        "extractor": "tiktok",
+        "id": "123",
+        "title": "Clip",
+        "formats": [
+            {
+                "format_id": "download",
+                "ext": "mp4",
+                "vcodec": "avc1",
+                "acodec": "mp4a",
+                "width": 720,
+                "height": 1280,
+            }
+        ],
+    }
+    captured: dict[str, object] = {}
+
+    class FakeYoutubeDL:
+        def __init__(self, options: dict[str, object]) -> None:
+            captured["options"] = options
+
+        def __enter__(self) -> "FakeYoutubeDL":
+            return self
+
+        def __exit__(self, *_: object) -> None:
+            pass
+
+        def extract_info(self, *_: object, **__: object) -> dict[str, object]:
+            raise AssertionError("download must not extract the URL a second time")
+
+        def process_ie_result(
+            self, info: dict[str, object], *, download: bool
+        ) -> dict[str, object]:
+            captured["info"] = info
+            captured["download"] = download
+            output = tmp_path / "job" / "123.mp4"
+            output.write_bytes(b"media")
+            return info
+
+    output = download_media(
+        "https://www.tiktok.com/@creator/video/123",
+        tmp_path / "job",
+        info=raw_info,
+        client_factory=FakeYoutubeDL,
+    )
+
+    options = captured["options"]
+    assert output == tmp_path / "job" / "123.mp4"
+    assert captured["info"] is raw_info
+    assert captured["download"] is True
+    assert options["format"] is select_download_formats  # type: ignore[index]
+    assert options["outtmpl"] == str(tmp_path / "job" / "%(id)s.%(ext)s")  # type: ignore[index]
+
+
+def test_download_media_wraps_reused_info_processing_errors(tmp_path: Path) -> None:
+    raw_info = {"extractor": "tiktok", "id": "123", "title": "Clip"}
+
+    class BrokenYoutubeDL:
+        def __init__(self, _: dict[str, object]) -> None:
+            pass
+
+        def __enter__(self) -> "BrokenYoutubeDL":
+            return self
+
+        def __exit__(self, *_: object) -> None:
+            pass
+
+        def extract_info(self, *_: object, **__: object) -> dict[str, object]:
+            raise AssertionError("download must not extract the URL a second time")
+
+        def process_ie_result(self, *_: object, **__: object) -> dict[str, object]:
+            raise TimeoutError("download timed out")
+
+    with pytest.raises(MediaDownloadError) as caught:
+        download_media(
+            "https://www.tiktok.com/@creator/video/123",
+            tmp_path / "job",
+            info=raw_info,
+            client_factory=BrokenYoutubeDL,
+        )
+
+    assert isinstance(caught.value.cause, TimeoutError)
+
+
+def test_download_media_validates_reused_info_output_count(tmp_path: Path) -> None:
+    class MissingYoutubeDL:
+        def __init__(self, _: dict[str, object]) -> None:
+            pass
+
+        def __enter__(self) -> "MissingYoutubeDL":
+            return self
+
+        def __exit__(self, *_: object) -> None:
+            pass
+
+        def extract_info(self, *_: object, **__: object) -> dict[str, object]:
+            raise AssertionError("download must not extract the URL a second time")
+
+        def process_ie_result(
+            self, info: dict[str, object], *, download: bool
+        ) -> dict[str, object]:
+            assert download is True
+            return info
+
+    with pytest.raises(MediaDownloadError, match="exactly one media file"):
+        download_media(
+            "https://www.tiktok.com/@creator/video/123",
+            tmp_path / "job",
+            info={"extractor": "tiktok", "id": "123", "title": "Clip"},
+            client_factory=MissingYoutubeDL,
+        )
 
 
 def test_download_media_rejects_missing_or_multiple_final_outputs(tmp_path: Path) -> None:

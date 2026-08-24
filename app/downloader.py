@@ -1,7 +1,7 @@
 """Small Python API boundary around yt-dlp metadata and media downloads."""
 
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +40,7 @@ class MediaMetadata:
     width: int | None
     height: int | None
     thumbnail_url: str | None
+    download_info: dict[str, Any] | None = field(default=None, repr=False, compare=False)
 
 
 def extract_metadata(url: str) -> MediaMetadata:
@@ -98,6 +99,7 @@ def download_media(
     url: str,
     job_dir: Path,
     *,
+    info: dict[str, Any] | None = None,
     progress_hook: Callable[[dict[str, Any]], None] | None = None,
     postprocessor_hook: Callable[[dict[str, Any]], None] | None = None,
     client_factory: Callable[[dict[str, Any]], Any] | None = None,
@@ -115,7 +117,10 @@ def download_media(
     }
     try:
         with (client_factory or yt_dlp.YoutubeDL)(options) as client:
-            client.extract_info(url, download=True)
+            if info is None:
+                client.extract_info(url, download=True)
+            else:
+                client.process_ie_result(info, download=True)
     except MediaDownloadError:
         raise
     except Exception as error:
@@ -144,6 +149,7 @@ def metadata_from_info(source_url: str, info: dict[str, Any]) -> MediaMetadata:
         width=_integer(info.get("width")),
         height=_integer(info.get("height")),
         thumbnail_url=_text(info.get("thumbnail")),
+        download_info=info,
     )
 
 

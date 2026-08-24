@@ -1,4 +1,5 @@
 from pathlib import Path
+from dataclasses import replace
 import sqlite3
 import threading
 import time
@@ -105,6 +106,40 @@ def test_successful_new_download_reaches_bank_and_persists_relative_paths(tmp_pa
     assert record.downloaded_at and record.downloaded_at.endswith("+00:00")
     assert record.error_code is None and record.error_message is None
     assert list(library.temp_dir.iterdir()) == []
+
+
+def test_manager_passes_extracted_info_to_the_media_downloader(tmp_path: Path) -> None:
+    raw_info = {"extractor": "youtube", "id": "abc123DEF45", "title": "A title"}
+
+    def metadata_with_info(url: str) -> MediaMetadata:
+        return replace(metadata(url), download_info=raw_info)
+
+    def download(
+        _: str,
+        job_dir: Path,
+        *,
+        progress_hook: object,
+        postprocessor_hook: object,
+        info: dict[str, object],
+    ) -> Path:
+        assert info is raw_info
+        source = job_dir / "source.mkv"
+        source.write_bytes(b"source")
+        return source
+
+    library, repository, manager = services(
+        tmp_path,
+        media_downloader=download,
+        normalizer=successful_normalizer,
+    )
+    manager.catalog = VideoCatalog(repository, metadata_extractor=metadata_with_info)
+    try:
+        manager.start("https://youtu.be/abc123DEF45")
+        completed = wait_for(manager, "completed")
+    finally:
+        manager.close()
+
+    assert repository.get_by_id(completed.record_id).status == "bank"  # type: ignore[union-attr]
 
 
 def test_duplicate_skips_media_download(tmp_path: Path) -> None:

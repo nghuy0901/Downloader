@@ -126,11 +126,14 @@ class DownloadManager:
             )
             job_dir = self.library.temp_dir / f"{record.id}-{uuid4().hex}"
             job_dir.mkdir()
+            download_options: dict[str, Any] = {
+                "progress_hook": self._progress_hook,
+                "postprocessor_hook": self._postprocessor_hook,
+            }
+            if prepared.metadata.download_info is not None:
+                download_options["info"] = prepared.metadata.download_info
             source = self.media_downloader(
-                prepared.metadata.canonical_url,
-                job_dir,
-                progress_hook=self._progress_hook,
-                postprocessor_hook=self._postprocessor_hook,
+                prepared.metadata.canonical_url, job_dir, **download_options
             )
             record = self.repository.transition(record.id, "processing", progress_percent=100.0)
             self._set_snapshot(
