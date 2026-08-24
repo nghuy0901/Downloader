@@ -445,6 +445,11 @@ def test_setup_cleans_up_after_health_failure_before_deciding_env_rollback(
         "  echo running\r\n"
         "  exit /b 0\r\n"
         ")\r\n"
+        "echo %*|findstr /c:\"{{.State.Health.Status}}\" >nul\r\n"
+        "if not errorlevel 1 (\r\n"
+        "  echo healthy\r\n"
+        "  exit /b 0\r\n"
+        ")\r\n"
         "echo %*|findstr /c:\"com.docker.compose.config-hash\" >nul\r\n"
         "if not errorlevel 1 (\r\n"
         "  echo old-config-hash\r\n"
@@ -516,11 +521,14 @@ def test_setup_cleans_up_after_health_failure_before_deciding_env_rollback(
         f"LIBRARY_ROOT='{str(library_root).replace('\\', '/')}'\nAPP_PORT=34567\n"
     )
     if expect_rollback:
-        assert commands[-3].endswith(" down --remove-orphans")
-        assert commands[-2].endswith(
+        assert commands[-6].endswith(" down --remove-orphans")
+        assert commands[-5].endswith(
             "image tag sha256:old-image local-video-downloader-app"
         )
-        assert commands[-1].endswith(" up -d")
+        assert commands[-4].endswith(" up -d --wait --wait-timeout 120")
+        assert commands[-3].endswith(" ps -a -q --orphans")
+        assert "{{.State.Status}} active-container" in commands[-2]
+        assert "{{.State.Health.Status}} active-container" in commands[-1]
         assert "Ứng dụng không khởi động thành công" in result.stderr
         assert env_path.read_text(encoding="utf-8") == previous_env
         assert restore_env.read_text(encoding="utf-8") == previous_env
@@ -635,18 +643,39 @@ def test_setup_cleans_up_partial_deployment_after_compose_up_failure(
 
 
 @pytest.mark.parametrize(
-    ("restore_exit", "second_cleanup_exit", "expect_restored"),
-    [(0, 0, True), (43, 0, False), (43, 47, False)],
+    (
+        "restore_exit",
+        "second_cleanup_exit",
+        "restored_state",
+        "restored_health",
+        "expect_restored",
+        "expected_command_count",
+    ),
+    [
+        (0, 0, "running", "healthy", True, 14),
+        (43, 0, None, None, False, 12),
+        (43, 47, None, None, False, 12),
+        (0, 0, "exited", None, False, 14),
+        (0, 0, "running", "unhealthy", False, 15),
+        (0, 0, "running", None, False, 15),
+    ],
 )
 def test_setup_restores_preexisting_active_deployment_after_failed_compose_up(
     tmp_path: Path,
     restore_exit: int,
     second_cleanup_exit: int,
+    restored_state: str | None,
+    restored_health: str | None,
     expect_restored: bool,
+    expected_command_count: int,
 ) -> None:
     script = copy_setup_project(tmp_path)
     env_path = script.parent / ".env"
-    previous_env = "LIBRARY_ROOT='C:/old-library'\nAPP_PORT=22222\n"
+    previous_env = (
+        "LIBRARY_ROOT='C:/old-library'\n"
+        "APP_PORT=22222\n"
+        "COMPOSE_PROJECT_NAME=wrong-dotenv-project\n"
+    )
     env_path.write_text(previous_env, encoding="utf-8")
     library_root = tmp_path / "Selected Library"
     fake_bin = tmp_path / "fake-bin"
@@ -658,13 +687,25 @@ def test_setup_restores_preexisting_active_deployment_after_failed_compose_up(
     restore_env = tmp_path / "restore.env"
     image_ready = tmp_path / "old-image-ready"
     partial_restore = tmp_path / "partial-restore-resource"
+    restored_instance = tmp_path / "restored-instance"
     second_cleanup_env = tmp_path / "second-cleanup.env"
+    restore_ready = int(
+        restore_exit == 0
+        and restored_state == "running"
+        and restored_health == "healthy"
+    )
+    restored_state_output = restored_state or "exited"
+    restored_health_command = (
+        f"  echo {restored_health}\r\n" if restored_health is not None else ""
+    )
     (fake_bin / "docker.cmd").write_text(
         "@echo off\r\n"
         f'echo %*>>"{docker_log}"\r\n'
         "echo %*|findstr /c:\" ps -a -q --orphans\" >nul\r\n"
         "if not errorlevel 1 (\r\n"
-        f'  if exist "{deployment_marker}" echo active-container\r\n'
+        f'  if exist "{restored_instance}" (\r\n'
+        "    echo restored-container\r\n"
+        f'  ) else if exist "{deployment_marker}" echo active-container\r\n'
         "  exit /b 0\r\n"
         ")\r\n"
         "echo %*|findstr /c:\"com.docker.compose.service\" >nul\r\n"
@@ -674,7 +715,17 @@ def test_setup_restores_preexisting_active_deployment_after_failed_compose_up(
         ")\r\n"
         "echo %*|findstr /c:\"{{.State.Status}}\" >nul\r\n"
         "if not errorlevel 1 (\r\n"
+        "  echo %*|findstr /c:\"restored-container\" >nul\r\n"
+        "  if not errorlevel 1 (\r\n"
+        f"    echo {restored_state_output}\r\n"
+        "    exit /b 0\r\n"
+        "  )\r\n"
         "  echo running\r\n"
+        "  exit /b 0\r\n"
+        ")\r\n"
+        "echo %*|findstr /c:\"{{.State.Health.Status}}\" >nul\r\n"
+        "if not errorlevel 1 (\r\n"
+        f"{restored_health_command}"
         "  exit /b 0\r\n"
         ")\r\n"
         "echo %*|findstr /c:\"com.docker.compose.config-hash\" >nul\r\n"
@@ -712,8 +763,9 @@ def test_setup_restores_preexisting_active_deployment_after_failed_compose_up(
         "echo %*|findstr /c:\" up -d\" >nul\r\n"
         "if not errorlevel 1 (\r\n"
         f'  copy /y "{env_path}" "{restore_env}" >nul\r\n'
-        f'  if {restore_exit} equ 0 if exist "{image_ready}" echo old>"{deployment_marker}"\r\n'
-        f'  if not {restore_exit} equ 0 echo partial>"{partial_restore}"\r\n'
+        f'  if {restore_exit} equ 0 echo restored>"{restored_instance}"\r\n'
+        f'  if {restore_ready} equ 1 if exist "{image_ready}" echo old>"{deployment_marker}"\r\n'
+        f'  if {restore_ready} equ 0 echo partial>"{partial_restore}"\r\n'
         f"  exit /b {restore_exit}\r\n"
         ")\r\n"
         "exit /b 99\r\n"
@@ -725,6 +777,7 @@ def test_setup_restores_preexisting_active_deployment_after_failed_compose_up(
         ":second_cleanup\r\n"
         f'copy /y "{env_path}" "{second_cleanup_env}" >nul\r\n'
         f'if {second_cleanup_exit} equ 0 del "{partial_restore}"\r\n'
+        f'if {second_cleanup_exit} equ 0 del "{restored_instance}"\r\n'
         f"exit /b {second_cleanup_exit}\r\n",
         encoding="ascii",
     )
@@ -735,7 +788,7 @@ def test_setup_restores_preexisting_active_deployment_after_failed_compose_up(
 
     assert result.returncode != 0
     commands = docker_log.read_text(encoding="utf-8").splitlines()
-    assert len(commands) == (11 if expect_restored else 12)
+    assert len(commands) == expected_command_count
     assert commands[0].endswith(" ps -a -q --orphans")
     assert "com.docker.compose.service" in commands[1]
     assert "{{.State.Status}} active-container" in commands[2]
@@ -748,9 +801,19 @@ def test_setup_restores_preexisting_active_deployment_after_failed_compose_up(
     assert commands[9].endswith(
         "image tag sha256:old-image local-video-downloader-app"
     )
-    assert commands[10].endswith(" up -d")
+    assert commands[10].endswith(" up -d --wait --wait-timeout 120")
+    if restore_exit == 0:
+        assert commands[11].endswith(" ps -a -q --orphans")
+        assert "{{.State.Status}} restored-container" in commands[12]
+        if restored_state == "running":
+            assert "{{.State.Health.Status}} restored-container" in commands[13]
     if not expect_restored:
-        assert commands[11].endswith(" down --remove-orphans")
+        if restore_exit == 0:
+            assert commands[-1].endswith(" down --remove-orphans")
+        else:
+            assert commands[11].endswith(" down --remove-orphans")
+    compose_commands = [command for command in commands if command.startswith("compose ")]
+    assert all(" -p local-video-downloader " in command for command in compose_commands)
     selected_env = (
         f"LIBRARY_ROOT='{str(library_root).replace('\\', '/')}'\nAPP_PORT=23456\n"
     )
@@ -761,14 +824,19 @@ def test_setup_restores_preexisting_active_deployment_after_failed_compose_up(
     if expect_restored:
         assert deployment_marker.read_text(encoding="ascii").strip() == "old"
         assert not partial_restore.exists()
+        assert restored_instance.exists()
         assert not second_cleanup_env.exists()
         assert "Khôi phục ứng dụng trước đó thất bại" not in result.stderr
     else:
         assert not deployment_marker.exists()
-        assert "Khôi phục ứng dụng trước đó thất bại với mã lỗi 43" in result.stderr
+        if restore_exit != 0:
+            assert "Khôi phục ứng dụng trước đó thất bại với mã lỗi 43" in result.stderr
+        else:
+            assert "không đạt trạng thái running/healthy" in result.stderr
         assert second_cleanup_env.read_text(encoding="utf-8") == previous_env
         if second_cleanup_exit == 0:
             assert not partial_restore.exists()
+            assert not restored_instance.exists()
             assert "Dọn deployment khôi phục thất bại" not in result.stderr
         else:
             assert partial_restore.exists()
@@ -1054,3 +1122,48 @@ def test_setup_rejects_unverifiable_previous_compose_definition(
     assert env_path.read_text(encoding="utf-8") == previous_env
     assert env_path.stat().st_mtime_ns == previous_mtime
     assert not unexpected_attempt.exists()
+
+
+def test_setup_pins_project_identity_and_restores_parent_project_environment(
+    tmp_path: Path,
+) -> None:
+    script = copy_setup_project(tmp_path)
+    library_root = tmp_path / "Selected Library"
+    fake_bin = tmp_path / "fake-bin"
+    fake_bin.mkdir()
+    docker_log = tmp_path / "docker.log"
+    (fake_bin / "docker.cmd").write_text(
+        "@echo off\r\n"
+        f'echo %*>>"{docker_log}"\r\n'
+        "exit /b 0\r\n",
+        encoding="ascii",
+    )
+    env = os.environ.copy()
+    env.pop("COMPOSE_PROJECT_NAME", None)
+    env.update(
+        {
+            "PATH": f"{fake_bin};{env['PATH']}",
+            "compose_project_name": "wrong-parent-project",
+        }
+    )
+    command = (
+        "function Invoke-WebRequest { @{Content='{\"status\":\"ok\"}'} }; "
+        f"& '{script}' -LibraryRoot '{library_root}' -AppPort 34567 -SkipBrowser; "
+        "Write-Output ('RESTORED_PROJECT=' + $env:compose_project_name)"
+    )
+
+    result = subprocess.run(
+        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command],
+        check=False,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=env,
+        timeout=10,
+    )
+
+    assert result.returncode == 0, result.stderr
+    commands = docker_log.read_text(encoding="utf-8").splitlines()
+    assert len(commands) == 2
+    assert all(" -p local-video-downloader " in command for command in commands)
+    assert "RESTORED_PROJECT=wrong-parent-project" in result.stdout

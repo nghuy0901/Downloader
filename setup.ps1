@@ -108,6 +108,7 @@ $libraryRootLiteral = ConvertTo-ComposeDotenvLiteral $composeRoot
 $envExisted = Test-Path -LiteralPath $envPath
 $previousEnvBytes = if ($envExisted) { [System.IO.File]::ReadAllBytes($envPath) } else { $null }
 $selectedEnvContent = "LIBRARY_ROOT=$libraryRootLiteral`nAPP_PORT=$AppPort`n"
+$composeProjectName = "local-video-downloader"
 if ($SkipDocker) {
     [System.IO.File]::WriteAllText($envPath, $selectedEnvContent, [System.Text.UTF8Encoding]::new($false))
 }
@@ -117,12 +118,20 @@ if (-not $SkipDocker) {
     $processEnvironment = [System.Environment]::GetEnvironmentVariables("Process")
     $libraryRootEnvName = $processEnvironment.Keys | Where-Object { $_ -ieq "LIBRARY_ROOT" } | Select-Object -First 1
     $appPortEnvName = $processEnvironment.Keys | Where-Object { $_ -ieq "APP_PORT" } | Select-Object -First 1
+    $composeProjectEnvName = $processEnvironment.Keys | Where-Object { $_ -ieq "COMPOSE_PROJECT_NAME" } | Select-Object -First 1
     $hadLibraryRootEnv = $null -ne $libraryRootEnvName
     $hadAppPortEnv = $null -ne $appPortEnvName
+    $hadComposeProjectEnv = $null -ne $composeProjectEnvName
     $previousLibraryRootEnv = if ($hadLibraryRootEnv) { $processEnvironment[$libraryRootEnvName] } else { $null }
     $previousAppPortEnv = if ($hadAppPortEnv) { $processEnvironment[$appPortEnvName] } else { $null }
+    $previousComposeProjectEnv = if ($hadComposeProjectEnv) { $processEnvironment[$composeProjectEnvName] } else { $null }
     [System.Environment]::SetEnvironmentVariable(
         $(if ($hadLibraryRootEnv) { $libraryRootEnvName } else { "LIBRARY_ROOT" }),
+        $null,
+        "Process"
+    )
+    [System.Environment]::SetEnvironmentVariable(
+        $(if ($hadComposeProjectEnv) { $composeProjectEnvName } else { "COMPOSE_PROJECT_NAME" }),
         $null,
         "Process"
     )
@@ -145,7 +154,7 @@ if (-not $SkipDocker) {
                 [System.Environment]::SetEnvironmentVariable("LIBRARY_ROOT", $composeRoot, "Process")
                 [System.Environment]::SetEnvironmentVariable("APP_PORT", [string]$AppPort, "Process")
             }
-            $projectContainers = @(docker compose -f (Join-Path $PSScriptRoot "compose.yaml") --project-directory $PSScriptRoot ps -a -q --orphans)
+            $projectContainers = @(docker compose -p $composeProjectName -f (Join-Path $PSScriptRoot "compose.yaml") --project-directory $PSScriptRoot ps -a -q --orphans)
             $detectionExitCode = $LASTEXITCODE
         }
         finally {
@@ -187,7 +196,7 @@ if (-not $SkipDocker) {
             if ([string]::IsNullOrWhiteSpace($previousConfigHash)) {
                 throw "Container app hiện có thiếu label config-hash."
             }
-            $expectedConfigHashLine = [string](docker compose -f (Join-Path $PSScriptRoot "compose.yaml") --project-directory $PSScriptRoot config --hash app)
+            $expectedConfigHashLine = [string](docker compose -p $composeProjectName -f (Join-Path $PSScriptRoot "compose.yaml") --project-directory $PSScriptRoot config --hash app)
             if ($LASTEXITCODE -ne 0) {
                 throw "Không thể tính config-hash của service app với mã lỗi $LASTEXITCODE."
             }
@@ -213,7 +222,7 @@ if (-not $SkipDocker) {
         $selectedEnvWriteAttempted = $true
         [System.IO.File]::WriteAllText($envPath, $selectedEnvContent, [System.Text.UTF8Encoding]::new($false))
         $composeUpAttempted = $true
-        docker compose -f (Join-Path $PSScriptRoot "compose.yaml") --project-directory $PSScriptRoot up -d --build
+        docker compose -p $composeProjectName -f (Join-Path $PSScriptRoot "compose.yaml") --project-directory $PSScriptRoot up -d --build
         if ($LASTEXITCODE -ne 0) {
             throw "Docker Compose thất bại với mã lỗi $LASTEXITCODE."
         }
@@ -232,15 +241,15 @@ if (-not $SkipDocker) {
         } while ((Get-Date) -lt $deadline)
 
         if (-not $healthy) {
-            docker compose -f (Join-Path $PSScriptRoot "compose.yaml") --project-directory $PSScriptRoot ps
-            docker compose -f (Join-Path $PSScriptRoot "compose.yaml") --project-directory $PSScriptRoot logs --tail 50 app
+            docker compose -p $composeProjectName -f (Join-Path $PSScriptRoot "compose.yaml") --project-directory $PSScriptRoot ps
+            docker compose -p $composeProjectName -f (Join-Path $PSScriptRoot "compose.yaml") --project-directory $PSScriptRoot logs --tail 50 app
             throw "Ứng dụng không khởi động thành công tại $url."
         }
     }
     catch {
         $setupError = $_
         if ($composeUpAttempted) {
-            docker compose -f (Join-Path $PSScriptRoot "compose.yaml") --project-directory $PSScriptRoot down --remove-orphans
+            docker compose -p $composeProjectName -f (Join-Path $PSScriptRoot "compose.yaml") --project-directory $PSScriptRoot down --remove-orphans
             if ($LASTEXITCODE -ne 0) {
                 throw "$($setupError.Exception.Message) Dọn container thất bại với mã lỗi $LASTEXITCODE; file .env mới được giữ lại."
             }
@@ -258,11 +267,31 @@ if (-not $SkipDocker) {
             if ($LASTEXITCODE -ne 0) {
                 throw "$($setupError.Exception.Message) Khôi phục image ứng dụng trước đó thất bại với mã lỗi $LASTEXITCODE; file .env trước đó đã được khôi phục."
             }
-            docker compose -f (Join-Path $PSScriptRoot "compose.yaml") --project-directory $PSScriptRoot up -d
+            $restoreErrorMessage = $null
+            docker compose -p $composeProjectName -f (Join-Path $PSScriptRoot "compose.yaml") --project-directory $PSScriptRoot up -d --wait --wait-timeout 120
             if ($LASTEXITCODE -ne 0) {
-                $restoreExitCode = $LASTEXITCODE
-                $restoreErrorMessage = "$($setupError.Exception.Message) Khôi phục ứng dụng trước đó thất bại với mã lỗi $restoreExitCode."
-                docker compose -f (Join-Path $PSScriptRoot "compose.yaml") --project-directory $PSScriptRoot down --remove-orphans
+                $restoreErrorMessage = "$($setupError.Exception.Message) Khôi phục ứng dụng trước đó thất bại với mã lỗi $LASTEXITCODE."
+            }
+            else {
+                $restoredContainers = @(docker compose -p $composeProjectName -f (Join-Path $PSScriptRoot "compose.yaml") --project-directory $PSScriptRoot ps -a -q --orphans)
+                if ($LASTEXITCODE -ne 0 -or $restoredContainers.Count -ne 1) {
+                    $restoreErrorMessage = "$($setupError.Exception.Message) Khôi phục ứng dụng trước đó không đạt trạng thái running/healthy: project không có đúng một container."
+                }
+                else {
+                    $restoredContainerState = [string](docker inspect --format '{{.State.Status}}' $restoredContainers[0])
+                    if ($LASTEXITCODE -ne 0 -or ([string]$restoredContainerState).Trim() -ne "running") {
+                        $restoreErrorMessage = "$($setupError.Exception.Message) Khôi phục ứng dụng trước đó không đạt trạng thái running/healthy: container không running."
+                    }
+                    else {
+                        $restoredContainerHealth = [string](docker inspect --format '{{.State.Health.Status}}' $restoredContainers[0])
+                        if ($LASTEXITCODE -ne 0 -or ([string]$restoredContainerHealth).Trim() -ne "healthy") {
+                            $restoreErrorMessage = "$($setupError.Exception.Message) Khôi phục ứng dụng trước đó không đạt trạng thái running/healthy: container không healthy."
+                        }
+                    }
+                }
+            }
+            if ($restoreErrorMessage) {
+                docker compose -p $composeProjectName -f (Join-Path $PSScriptRoot "compose.yaml") --project-directory $PSScriptRoot down --remove-orphans
                 if ($LASTEXITCODE -ne 0) {
                     $restoreCleanupErrorMessage = "$restoreErrorMessage Dọn deployment khôi phục thất bại với mã lỗi $LASTEXITCODE; file .env trước đó đã được khôi phục."
                     throw $restoreCleanupErrorMessage
@@ -282,6 +311,11 @@ if (-not $SkipDocker) {
         [System.Environment]::SetEnvironmentVariable(
             $(if ($hadAppPortEnv) { $appPortEnvName } else { "APP_PORT" }),
             $(if ($hadAppPortEnv) { $previousAppPortEnv } else { $null }),
+            "Process"
+        )
+        [System.Environment]::SetEnvironmentVariable(
+            $(if ($hadComposeProjectEnv) { $composeProjectEnvName } else { "COMPOSE_PROJECT_NAME" }),
+            $(if ($hadComposeProjectEnv) { $previousComposeProjectEnv } else { $null }),
             "Process"
         )
     }
