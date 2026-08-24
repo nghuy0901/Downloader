@@ -69,17 +69,26 @@ if (-not (Get-Item -LiteralPath $LibraryRoot).PSIsContainer) {
 
 $resolvedRoot = (Resolve-Path -LiteralPath $LibraryRoot).Path
 $probe = Join-Path $resolvedRoot ".downloader-write-$([guid]::NewGuid().ToString('N'))"
+$probeCreated = $false
 try {
     try {
         [System.IO.File]::WriteAllText($probe, "ok")
+        $probeCreated = $true
     }
     catch {
         throw "Không thể ghi vào thư mục thư viện '$resolvedRoot'. Chi tiết: $($_.Exception.Message)"
     }
+    try {
+        Remove-Item -LiteralPath $probe -Force -ErrorAction Stop
+        $probeCreated = $false
+    }
+    catch {
+        throw "Không thể xóa file kiểm tra quyền ghi trong '$resolvedRoot'. Chi tiết: $($_.Exception.Message)"
+    }
 }
 finally {
-    if (Test-Path -LiteralPath $probe) {
-        Remove-Item -LiteralPath $probe -Force
+    if ($probeCreated -and (Test-Path -LiteralPath $probe)) {
+        Remove-Item -LiteralPath $probe -Force -ErrorAction SilentlyContinue
     }
 }
 
@@ -96,35 +105,67 @@ if ($AppPort -lt 20000 -or $AppPort -gt 60000) {
 
 $composeRoot = $resolvedRoot -replace '\\', '/'
 $libraryRootLiteral = ConvertTo-ComposeDotenvLiteral $composeRoot
+$envExisted = Test-Path -LiteralPath $envPath
+$previousEnvBytes = if ($envExisted) { [System.IO.File]::ReadAllBytes($envPath) } else { $null }
 [System.IO.File]::WriteAllText($envPath, "LIBRARY_ROOT=$libraryRootLiteral`nAPP_PORT=$AppPort`n", [System.Text.UTF8Encoding]::new($false))
 
 $url = "http://127.0.0.1:$AppPort"
 if (-not $SkipDocker) {
-    if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
-        throw "Bạn cần cài Docker Desktop và bảo đảm lệnh docker dùng được."
-    }
-    docker compose -f (Join-Path $PSScriptRoot "compose.yaml") --project-directory $PSScriptRoot up -d --build
-    if ($LASTEXITCODE -ne 0) {
-        throw "Docker Compose thất bại với mã lỗi $LASTEXITCODE."
-    }
-    $deadline = (Get-Date).AddMinutes(2)
-    $healthy = $false
-    do {
-        try {
-            if ((Invoke-WebRequest -UseBasicParsing "$url/health" -TimeoutSec 3).Content -eq '{"status":"ok"}') {
-                $healthy = $true
-                break
+    $processEnvironment = [System.Environment]::GetEnvironmentVariables("Process")
+    $hadLibraryRootEnv = $processEnvironment.Contains("LIBRARY_ROOT")
+    $hadAppPortEnv = $processEnvironment.Contains("APP_PORT")
+    $previousLibraryRootEnv = [System.Environment]::GetEnvironmentVariable("LIBRARY_ROOT", "Process")
+    $previousAppPortEnv = [System.Environment]::GetEnvironmentVariable("APP_PORT", "Process")
+    [System.Environment]::SetEnvironmentVariable("LIBRARY_ROOT", $null, "Process")
+    [System.Environment]::SetEnvironmentVariable("APP_PORT", $null, "Process")
+    try {
+        if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
+            throw "Bạn cần cài Docker Desktop và bảo đảm lệnh docker dùng được."
+        }
+        docker compose -f (Join-Path $PSScriptRoot "compose.yaml") --project-directory $PSScriptRoot up -d --build
+        if ($LASTEXITCODE -ne 0) {
+            throw "Docker Compose thất bại với mã lỗi $LASTEXITCODE."
+        }
+        $deadline = (Get-Date).AddMinutes(2)
+        $healthy = $false
+        do {
+            try {
+                if ((Invoke-WebRequest -UseBasicParsing "$url/health" -TimeoutSec 3).Content -eq '{"status":"ok"}') {
+                    $healthy = $true
+                    break
+                }
             }
-        }
-        catch {
-        }
-        Start-Sleep -Seconds 2
-    } while ((Get-Date) -lt $deadline)
+            catch {
+            }
+            Start-Sleep -Seconds 2
+        } while ((Get-Date) -lt $deadline)
 
-    if (-not $healthy) {
-        docker compose -f (Join-Path $PSScriptRoot "compose.yaml") --project-directory $PSScriptRoot ps
-        docker compose -f (Join-Path $PSScriptRoot "compose.yaml") --project-directory $PSScriptRoot logs --tail 50 app
-        throw "Ứng dụng không khởi động thành công tại $url."
+        if (-not $healthy) {
+            docker compose -f (Join-Path $PSScriptRoot "compose.yaml") --project-directory $PSScriptRoot ps
+            docker compose -f (Join-Path $PSScriptRoot "compose.yaml") --project-directory $PSScriptRoot logs --tail 50 app
+            throw "Ứng dụng không khởi động thành công tại $url."
+        }
+    }
+    catch {
+        if ($envExisted) {
+            [System.IO.File]::WriteAllBytes($envPath, $previousEnvBytes)
+        }
+        elseif (Test-Path -LiteralPath $envPath) {
+            Remove-Item -LiteralPath $envPath -Force -ErrorAction Stop
+        }
+        throw
+    }
+    finally {
+        [System.Environment]::SetEnvironmentVariable(
+            "LIBRARY_ROOT",
+            $(if ($hadLibraryRootEnv) { $previousLibraryRootEnv } else { $null }),
+            "Process"
+        )
+        [System.Environment]::SetEnvironmentVariable(
+            "APP_PORT",
+            $(if ($hadAppPortEnv) { $previousAppPortEnv } else { $null }),
+            "Process"
+        )
     }
 }
 Write-Host "Địa chỉ ứng dụng: $url"

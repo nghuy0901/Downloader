@@ -153,4 +153,8 @@ print(json.dumps({
         assert inspection["HostConfig"]["RestartPolicy"]["Name"] == "unless-stopped"
         assert inspection["NetworkSettings"]["Ports"]["8000/tcp"][0]["HostIp"] == "127.0.0.1"
     finally:
-        subprocess.run([*compose, "down", "--remove-orphans", "--rmi", "local"], env=env, check=False)
+        subprocess.run(
+            [*compose, "down", "--remove-orphans", "--rmi", "local"],
+            env=env,
+            check=True,
+        )

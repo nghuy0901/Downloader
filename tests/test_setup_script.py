@@ -4,7 +4,9 @@ import re
 import shutil
 import socket
 import subprocess
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
@@ -210,6 +212,65 @@ def test_setup_reports_a_vietnamese_error_for_a_non_writable_library(
             )
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows ACL test")
+def test_setup_fails_in_vietnamese_when_the_permission_probe_cannot_be_deleted(
+    tmp_path: Path,
+) -> None:
+    script = copy_setup_project(tmp_path)
+    library_root = tmp_path / "no-delete-library"
+    library_root.mkdir()
+    existing = library_root / "existing.txt"
+    existing.write_text("existing", encoding="utf-8")
+    sid = subprocess.run(
+        [
+            "powershell",
+            "-NoProfile",
+            "-Command",
+            "[Security.Principal.WindowsIdentity]::GetCurrent().User.Value",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    deny = subprocess.run(
+        ["icacls", str(library_root), "/deny", f"*{sid}:(OI)(CI)(D,DC)"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if deny.returncode != 0:
+        pytest.skip(f"Không thể tạo ACL chặn xóa: {deny.stderr.strip()}")
+
+    try:
+        try:
+            existing.unlink()
+        except OSError:
+            pass
+        else:
+            pytest.skip("ACL của môi trường không chặn quyền xóa")
+
+        result = run_setup(script, library_root, "-SkipDocker", "-SkipBrowser")
+
+        assert result.returncode != 0
+        assert "Không thể xóa file kiểm tra quyền ghi" in result.stderr
+    finally:
+        restore = subprocess.run(
+            ["icacls", str(library_root), "/remove:d", f"*{sid}"],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        if restore.returncode != 0:
+            subprocess.run(
+                ["icacls", str(library_root), "/reset", "/t"],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+        for probe in library_root.glob(".downloader-write-*"):
+            probe.unlink()
+
+
 def test_setup_serializes_compose_special_characters(tmp_path: Path) -> None:
     script = copy_setup_project(tmp_path)
     library_root = tmp_path / "Video $Archive" / "A # B" / "O'Brien"
@@ -273,8 +334,94 @@ def test_compose_binds_only_to_localhost_and_restarts_unless_stopped(tmp_path: P
     assert service["restart"] == "unless-stopped"
 
 
-def test_setup_stops_after_docker_compose_failure(tmp_path: Path) -> None:
+def test_setup_uses_the_selected_config_instead_of_parent_environment(
+    tmp_path: Path,
+) -> None:
+    docker_path = shutil.which("docker")
+    if not docker_path:
+        pytest.skip("Docker CLI is unavailable")
     script = copy_setup_project(tmp_path)
+    library_root = tmp_path / "Selected Library"
+    fake_bin = tmp_path / "fake-bin"
+    fake_bin.mkdir()
+    config_output = tmp_path / "compose-config.json"
+    (fake_bin / "docker.cmd").write_text(
+        "@echo off\r\n"
+        f'"{docker_path}" compose -f "{tmp_path / "compose.yaml"}" '
+        f'--project-directory "{tmp_path}" config --format json > "{config_output}"\r\n'
+        "exit /b %errorlevel%\r\n",
+        encoding="utf-8",
+    )
+
+    class HealthHandler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            body = b'{"status":"ok"}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_: object) -> None:
+            pass
+
+    server = None
+    for selected_port in range(38421, 60001):
+        try:
+            server = HTTPServer(("127.0.0.1", selected_port), HealthHandler)
+            break
+        except OSError:
+            continue
+    if server is None:
+        pytest.skip("Không tìm thấy cổng health trống trong khoảng setup")
+    server_thread = threading.Thread(target=server.serve_forever)
+    server_thread.start()
+    env = os.environ.copy()
+    env.update(
+        {
+            "PATH": f"{fake_bin};{env['PATH']}",
+            "LIBRARY_ROOT": "C:/wrong-parent-library",
+            "APP_PORT": "59999",
+        }
+    )
+    command = (
+        f"& '{script}' -LibraryRoot '{library_root}' -AppPort {selected_port} -SkipBrowser; "
+        "Write-Output ('RESTORED=' + $env:LIBRARY_ROOT + '|' + $env:APP_PORT)"
+    )
+    try:
+        result = subprocess.run(
+            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command],
+            check=False,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            env=env,
+            timeout=15,
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+        server_thread.join()
+
+    assert result.returncode == 0, result.stderr
+    service = json.loads(config_output.read_text(encoding="utf-8"))["services"]["app"]
+    normalized_root = str(library_root).replace("\\", "/")
+    assert service["volumes"][0]["source"].replace("$$", "$") == normalized_root
+    assert service["ports"][0]["published"] == str(selected_port)
+    assert f"RESTORED=C:/wrong-parent-library|59999" in result.stdout
+
+
+@pytest.mark.parametrize(
+    "previous_env",
+    [None, "LIBRARY_ROOT='C:/old-library'\nAPP_PORT=22222\n"],
+)
+def test_setup_rolls_back_env_after_docker_compose_failure(
+    tmp_path: Path, previous_env: str | None
+) -> None:
+    script = copy_setup_project(tmp_path)
+    env_path = script.parent / ".env"
+    if previous_env is not None:
+        env_path.write_text(previous_env, encoding="utf-8")
     library_root = tmp_path / "Video Library"
     fake_bin = tmp_path / "fake-bin"
     fake_bin.mkdir()
@@ -291,3 +438,7 @@ def test_setup_stops_after_docker_compose_failure(tmp_path: Path) -> None:
     assert time.monotonic() - started < 10
     assert result.returncode != 0
     assert "Docker Compose thất bại với mã lỗi 37" in result.stderr
+    if previous_env is None:
+        assert not env_path.exists()
+    else:
+        assert env_path.read_text(encoding="utf-8") == previous_env

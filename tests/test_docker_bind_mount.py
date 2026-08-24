@@ -33,7 +33,7 @@ def image_name() -> str:
         ["docker", "image", "rm", "--force", name],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
-        check=False,
+        check=True,
     )
 
 
