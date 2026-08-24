@@ -165,14 +165,13 @@ input[type="url"], input[type="search"], select {
 .preview-head h3 { margin: 0; font: 800 1.35rem/1 var(--display); letter-spacing: -0.025em; }
 .preview-stage { display: flex; justify-content: center; max-inline-size: 100%; }
 .preview-frame {
-  --preview-ratio: 16 / 9;
+  --preview-aspect: 1.7777778;
   --focus-x: 50%;
   --focus-y: 50%;
   position: relative;
-  inline-size: auto;
-  block-size: min(68vh, 520px);
-  max-inline-size: min(100%, 760px);
-  aspect-ratio: var(--preview-ratio);
+  inline-size: min(100%, 760px, calc(min(68vh, 520px) * var(--preview-aspect)));
+  block-size: auto;
+  aspect-ratio: var(--preview-aspect);
   overflow: hidden;
   border: 2px solid var(--ink);
   background: #090d17;
@@ -322,7 +321,7 @@ dialog::backdrop { background: rgba(23, 32, 54, 0.65); backdrop-filter: blur(2px
   .section-number { display: none; }
   .section-heading { flex-direction: column; gap: 0.6rem; }
   .download-row, .filters { grid-template-columns: 1fr; }
-  .preview-frame { block-size: min(62vh, 520px); }
+  .preview-frame { inline-size: min(100%, 760px, calc(min(62vh, 520px) * var(--preview-aspect))); }
   .preview-controls { grid-template-columns: 1fr; align-items: stretch; }
   .preview-controls > label { align-self: auto; }
   .preview-controls fieldset label { display: block; margin: 0.35rem 0; }

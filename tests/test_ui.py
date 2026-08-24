@@ -144,7 +144,7 @@ def test_preview_markup_and_responsive_crop_styles_are_declared() -> None:
     assert 'value="crop"' in html
     assert 'aria-label="Kéo hoặc dùng phím mũi tên để căn vùng cắt"' in html
 
-    assert "--preview-ratio" in css
+    assert "--preview-aspect" in css
     assert "--focus-x" in css and "--focus-y" in css
     assert re.search(r"\.preview-frame\s*\{[^}]*aspect-ratio", css, re.DOTALL)
     assert ".preview-frame.is-original" in css
@@ -159,17 +159,15 @@ def test_preview_markup_and_responsive_crop_styles_are_declared() -> None:
 
 def test_preview_sizing_preserves_ratio_and_controls_wrap_at_any_panel_width() -> None:
     css = (Path(__file__).parents[1] / "app" / "static" / "app.css").read_text(encoding="utf-8")
-    stage_rule = re.search(r"\.preview-stage\s*\{([^}]+)\}", css, re.DOTALL)
     frame_rule = re.search(r"\.preview-frame\s*\{([^}]+)\}", css, re.DOTALL)
     controls_rule = re.search(r"\.preview-controls\s*\{([^}]+)\}", css, re.DOTALL)
 
-    assert stage_rule is not None
-    assert "display: flex" in stage_rule.group(1)
-    assert "justify-content: center" in stage_rule.group(1)
     assert frame_rule is not None
-    assert "inline-size: auto" in frame_rule.group(1)
-    assert "block-size: min(68vh, 520px)" in frame_rule.group(1)
-    assert "max-inline-size: min(100%, 760px)" in frame_rule.group(1)
+    assert "--preview-aspect: 1.7777778" in frame_rule.group(1)
+    assert "aspect-ratio: var(--preview-aspect)" in frame_rule.group(1)
+    assert "inline-size: min(100%, 760px, calc(min(68vh, 520px) * var(--preview-aspect)))" in frame_rule.group(1)
+    assert "block-size: auto" in frame_rule.group(1)
+    assert "block-size: min(" not in frame_rule.group(1)
     assert "max-height" not in frame_rule.group(1)
     assert controls_rule is not None
     assert "repeat(auto-fit, minmax(min(100%, 150px), 1fr))" in controls_rule.group(1)
