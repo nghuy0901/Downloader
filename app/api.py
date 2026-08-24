@@ -11,10 +11,21 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, BinaryIO, Literal
 
+import anyio
 from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field, PositiveInt, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PositiveInt,
+    StrictBool,
+    StrictFloat,
+    field_validator,
+    model_validator,
+)
+from starlette.background import BackgroundTask
 from yt_dlp.version import __version__ as yt_dlp_version
 
 from app.config import Settings
@@ -52,7 +63,7 @@ class PreviewRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     url: str = Field(min_length=1, max_length=4096)
-    allow_duplicate: bool = False
+    allow_duplicate: StrictBool = False
 
 
 class FinalizeRequest(BaseModel):
@@ -60,8 +71,8 @@ class FinalizeRequest(BaseModel):
 
     ratio: Literal["original", "16:9", "4:5", "2:3", "1:1", "9:16"]
     mode: Literal["fit", "crop"] | None = None
-    focus_x: float = 0.5
-    focus_y: float = 0.5
+    focus_x: StrictFloat = 0.5
+    focus_y: StrictFloat = 0.5
 
     @field_validator("focus_x", "focus_y")
     @classmethod
@@ -80,6 +91,10 @@ class FinalizeRequest(BaseModel):
 
     def framing(self) -> Framing:
         return Framing(self.ratio, self.mode, self.focus_x, self.focus_y)
+
+
+class PreviewPathUnavailableError(RuntimeError):
+    """The manager-provided preview path failed API boundary validation."""
 
 
 def install_routes(
@@ -247,14 +262,17 @@ def install_routes(
     @app.api_route("/api/previews/{preview_id}/stream", methods=["GET", "HEAD"])
     def stream_preview(preview_id: str, request: Request) -> Response:
         try:
-            path = _preview_stream_path(
-                library, preview_id, app.state.manager.preview_path(preview_id)
-            )
-            return _stream_path(path, request)
+            path = app.state.manager.preview_path(preview_id)
         except (PreviewExpiredError, PreviewNotFoundError) as error:
             raise _preview_http_error(error) from None
-        except (PreviewInvalidStateError, FileNotFoundError, OSError, TypeError, ValueError):
+        except PreviewInvalidStateError:
             raise HTTPException(status_code=404, detail={"code": "preview_unavailable"}) from None
+        try:
+            return _stream_path(_preview_stream_path(library, preview_id, path), request)
+        except (PreviewPathUnavailableError, FileNotFoundError):
+            raise HTTPException(status_code=404, detail={"code": "preview_unavailable"}) from None
+        except OSError:
+            raise HTTPException(status_code=503, detail={"code": "preview_unavailable"}) from None
 
     @app.post("/api/previews/{preview_id}/finalize", status_code=202)
     def finalize_preview(preview_id: str, payload: FinalizeRequest) -> dict[str, object]:
@@ -513,14 +531,17 @@ def _preview_stream_path(library: Library, preview_id: str, path: Path) -> Path:
         or temp_dir.resolve(strict=True) != expected_temp
         or path.resolve(strict=True) != expected
     ):
-        raise ValueError("Preview path is unavailable")
+        raise PreviewPathUnavailableError("Preview path is unavailable")
     return expected
 
 
 def _stream_path(path: Path, request: Request) -> Response:
     size = path.stat().st_size
-    byte_range = _parse_range(request.headers.get("range"), size)
     headers = {"Accept-Ranges": "bytes"}
+    if request.method == "HEAD":
+        headers["Content-Length"] = str(size)
+        return Response(status_code=200, headers=headers, media_type="video/mp4")
+    byte_range = _parse_range(request.headers.get("range"), size)
     if byte_range is None:
         start, end, status_code = 0, size - 1, 200
     elif byte_range is False:
@@ -532,61 +553,64 @@ def _stream_path(path: Path, request: Request) -> Response:
         headers["Content-Range"] = f"bytes {start}-{end}/{size}"
     length = max(0, end - start + 1)
     headers["Content-Length"] = str(length)
-    if request.method == "HEAD":
-        return Response(status_code=status_code, headers=headers, media_type="video/mp4")
     handle = path.open("rb")
     return StreamingResponse(
         _file_chunks(handle, start, length),
         status_code=status_code,
         headers=headers,
         media_type="video/mp4",
+        background=BackgroundTask(handle.close),
     )
 
 
 def _parse_range(header: str | None, size: int) -> tuple[int, int] | None | Literal[False]:
     if header is None:
         return None
-    match = re.fullmatch(r"bytes=(\d*)-(\d*)", header)
+    unit, separator, value = header.partition("=")
+    if unit.casefold() != "bytes":
+        return None
+    if not separator:
+        return False
+    match = re.fullmatch(r"(\d*)-(\d*)", value)
     if match is None or size == 0:
         return False
     start_text, end_text = match.groups()
     if not start_text and not end_text:
         return False
     if not start_text:
+        if _range_at_least(end_text, size):
+            return 0, size - 1
         suffix = _range_number(end_text)
-        if suffix is None:
-            return False
-        if suffix <= 0:
+        if suffix == 0:
             return False
         return max(0, size - suffix), size - 1
+    if _range_at_least(start_text, size):
+        return False
     start = _range_number(start_text)
-    if start is None:
-        return False
-    if start >= size:
-        return False
-    end = _range_number(end_text) if end_text else size - 1
-    if end is None:
-        return False
+    end = size - 1 if not end_text or _range_at_least(end_text, size) else _range_number(end_text)
     if end < start:
         return False
     return start, min(end, size - 1)
 
 
-def _range_number(value: str) -> int | None:
-    if len(value) > 20:
-        return None
-    try:
-        return int(value)
-    except ValueError:
-        return None
+def _range_at_least(value: str, limit: int) -> bool:
+    normalized = value.lstrip("0") or "0"
+    limit_text = str(limit)
+    return len(normalized) > len(limit_text) or (
+        len(normalized) == len(limit_text) and normalized >= limit_text
+    )
 
 
-def _file_chunks(handle: BinaryIO, start: int, length: int):
+def _range_number(value: str) -> int:
+    return int(value.lstrip("0") or "0")
+
+
+async def _file_chunks(handle: BinaryIO, start: int, length: int):
     remaining = length
     try:
-        handle.seek(start)
+        await anyio.to_thread.run_sync(handle.seek, start)
         while remaining:
-            chunk = handle.read(min(64 * 1024, remaining))
+            chunk = await anyio.to_thread.run_sync(handle.read, min(64 * 1024, remaining))
             if not chunk:
                 break
             remaining -= len(chunk)

@@ -1,4 +1,6 @@
 from dataclasses import asdict
+import asyncio
+import io
 import errno
 import os
 from pathlib import Path
@@ -607,7 +609,7 @@ def test_video_stream_supports_single_ranges(
         assert response.headers["content-type"].startswith("video/mp4")
 
 
-@pytest.mark.parametrize("range_header", ["bytes=10-", "bytes=5-4", "bytes=-0", "bytes=0-1,3-4", "items=0-1"])
+@pytest.mark.parametrize("range_header", ["bytes=10-", "bytes=5-4", "bytes=-0", "bytes=0-1,3-4"])
 def test_video_stream_rejects_invalid_or_unsatisfiable_ranges(
     tmp_path: Path, range_header: str
 ) -> None:
@@ -619,6 +621,17 @@ def test_video_stream_rejects_invalid_or_unsatisfiable_ranges(
         assert response.status_code == 416
         assert response.headers["content-range"] == "bytes */10"
         assert response.headers["accept-ranges"] == "bytes"
+
+
+def test_video_stream_ignores_unknown_range_units(tmp_path: Path) -> None:
+    app = create_app(settings_for(tmp_path / "library"))
+    with TestClient(app) as client:
+        record = add_video(app, name="range", content=b"0123456789")
+        response = client.get(f"/api/videos/{record.id}/stream", headers={"Range": "items=0-1"})
+
+        assert response.status_code == 200
+        assert response.content == b"0123456789"
+        assert response.headers["content-length"] == "10"
 
 
 def test_video_stream_rejects_oversized_range_number(tmp_path: Path) -> None:
@@ -884,6 +897,50 @@ def test_preview_api_rejects_unsupported_or_extra_prepare_request_fields(tmp_pat
         assert app.state.manager.prepare_calls == []
 
 
+@pytest.mark.parametrize("allow_duplicate", ["yes", "false", 0, 1])
+def test_preview_api_rejects_non_boolean_allow_duplicate(
+    tmp_path: Path, allow_duplicate: object
+) -> None:
+    app = preview_api_app(tmp_path)
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/previews",
+            json={"url": "https://youtu.be/abc123DEF45", "allow_duplicate": allow_duplicate},
+        )
+
+        assert response.status_code == 422
+        assert app.state.manager.prepare_calls == []
+
+
+@pytest.mark.parametrize("focus", [{"focus_x": "0.25"}, {"focus_y": "0.25"}])
+def test_preview_finalize_rejects_string_focus_before_manager_lookup(
+    tmp_path: Path, focus: dict[str, str]
+) -> None:
+    app = preview_api_app(tmp_path)
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/previews/preview-id/finalize",
+            json={"ratio": "1:1", "mode": "fit", **focus},
+        )
+
+        assert response.status_code == 422
+        assert app.state.manager.finalize_calls == []
+
+
+def test_preview_finalize_accepts_numeric_focus_coordinates(tmp_path: Path) -> None:
+    app = preview_api_app(tmp_path)
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/previews/preview-id/finalize",
+            json={"ratio": "1:1", "mode": "fit", "focus_x": 0, "focus_y": 1.0},
+        )
+
+        assert response.status_code == 202
+        assert app.state.manager.finalize_calls == [
+            ("preview-id", Framing("1:1", "fit", 0.0, 1.0))
+        ]
+
+
 @pytest.mark.parametrize(
     ("error", "status", "code"),
     [
@@ -904,12 +961,24 @@ def test_preview_api_maps_manager_errors(tmp_path: Path, error: Exception, statu
         assert str(app.state.manager.preview_file) not in response.text
 
 
+def test_preview_stream_does_not_hide_unexpected_manager_errors(tmp_path: Path) -> None:
+    app = preview_api_app(tmp_path)
+    with TestClient(app, raise_server_exceptions=False) as client:
+        app.state.manager.error = TypeError("programming error")
+        response = client.get("/api/previews/preview-id/stream")
+
+        assert response.status_code == 500
+
+
 @pytest.mark.parametrize(
     ("method", "range_header", "status", "body", "content_range"),
     [
         ("get", None, 200, b"0123456789", None),
         ("head", None, 200, b"", None),
+        ("head", "bytes=2-5", 200, b"", None),
+        ("head", "bytes=99-", 200, b"", None),
         ("get", "bytes=2-5", 206, b"2345", "bytes 2-5/10"),
+        ("get", "Bytes=2-5", 206, b"2345", "bytes 2-5/10"),
         ("get", "bytes=3-", 206, b"3456789", "bytes 3-9/10"),
         ("get", "bytes=-4", 206, b"6789", "bytes 6-9/10"),
     ],
@@ -937,7 +1006,48 @@ def test_preview_stream_uses_shared_range_contract(
         assert response.headers["content-type"].startswith("video/mp4")
 
 
-@pytest.mark.parametrize("range_header", ["bytes=10-", "bytes=5-4", "bytes=-0", "bytes=0-1,3-4", "items=0-1"])
+def test_stream_closes_handle_on_asgi_disconnect(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app import api as api_module
+
+    class SlowHandle(io.BytesIO):
+        def read(self, size: int = -1) -> bytes:
+            time.sleep(0.1)
+            return super().read(size)
+
+    path = tmp_path / "preview.mp4"
+    path.write_bytes(b"x" * (128 * 1024))
+    handle = SlowHandle(path.read_bytes())
+    monkeypatch.setattr(Path, "open", lambda *_: handle)
+    request = api_module.Request({"type": "http", "method": "GET", "headers": []})
+    response = api_module._stream_path(path, request)
+
+    async def disconnecting_request() -> None:
+        calls = 0
+
+        async def receive() -> dict[str, object]:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return {"type": "http.request"}
+            await asyncio.sleep(0.01)
+            return {"type": "http.disconnect"}
+
+        async def send(_: dict[str, object]) -> None:
+            return
+
+        await response(
+            {"type": "http", "asgi": {"spec_version": "2.0"}, "method": "GET"},
+            receive,
+            send,
+        )
+
+    asyncio.run(disconnecting_request())
+    assert handle.closed
+
+
+@pytest.mark.parametrize("range_header", ["bytes=10-", "bytes=5-4", "bytes=-0", "bytes=0-1,3-4"])
 def test_preview_stream_rejects_invalid_ranges(tmp_path: Path, range_header: str) -> None:
     app = preview_api_app(tmp_path)
     with TestClient(app) as client:
@@ -946,6 +1056,24 @@ def test_preview_stream_rejects_invalid_ranges(tmp_path: Path, range_header: str
         assert response.status_code == 416
         assert response.headers["content-range"] == "bytes */10"
         assert response.headers["accept-ranges"] == "bytes"
+
+
+def test_preview_stream_ignores_unknown_range_units_and_accepts_large_suffixes(tmp_path: Path) -> None:
+    app = preview_api_app(tmp_path)
+    with TestClient(app) as client:
+        unknown = client.get("/api/previews/preview-id/stream", headers={"Range": "items=0-1"})
+        huge_suffix = client.get(
+            "/api/previews/preview-id/stream", headers={"Range": f"bytes=-{'9' * 5000}"}
+        )
+
+        assert unknown.status_code == 200
+        assert unknown.content == b"0123456789"
+        assert unknown.headers["content-length"] == "10"
+        assert huge_suffix.status_code == 206
+        assert huge_suffix.content == b"0123456789"
+        assert huge_suffix.headers["content-length"] == "10"
+        assert unknown.headers.get("content-range") is None
+        assert huge_suffix.headers["content-range"] == "bytes 0-9/10"
 
 
 def test_preview_stream_zero_byte_and_unavailable_paths_are_safe(tmp_path: Path) -> None:
