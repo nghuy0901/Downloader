@@ -7,8 +7,9 @@ Trạng thái: **DONE_WITH_CONCERNS**.
 - Instagram Reel: PASS với một video có H.264 và AAC.
 - YouTube Short: PASS với một video có H.264 và AAC, được hạ kích thước đúng giới hạn.
 - TikTok: PASS end-to-end một lượt sau bugfix giữ lại metadata extraction đã thành công để tải, với MP4 H.264/AAC 1080x1920.
-- TikTok vẫn có concern bên ngoài: hai metadata probe đầu và probe duplicate sau restart có thể fail ngẫu nhiên ở JS challenge trước khi app có `record_id`. Không dùng cookie, đăng nhập, proxy, retry production hay dịch vụ tải bên thứ ba.
-- Cả ba nền tảng đã tải thành công ít nhất một video thực tế. Checkbox duplicate biến thể TikTok và Phase 6 tổng hợp vẫn để trống vì probe duplicate live không qua metadata.
+- TikTok tracking duplicate: PASS sau bugfix tra ID trực tiếp trước network. Sau restart, cùng record trả duplicate ngay trong `bank`, `used` và `missing` mà không phụ thuộc JS challenge.
+- TikTok vẫn có concern bên ngoài cho video chưa có trong database: metadata probe đầu của follow-up mới vẫn có thể fail ngẫu nhiên ở JS challenge trước khi app có `record_id`. Không dùng cookie, đăng nhập, proxy, retry production hay dịch vụ tải bên thứ ba.
+- Cả ba nền tảng đã tải thành công ít nhất một video thực tế và duplicate biến thể TikTok đã được xác nhận live. Phase 6 tổng hợp vẫn để trống vì hai kiểm tra thủ công Windows chưa hoàn tất.
 
 ## Môi trường
 
@@ -16,6 +17,7 @@ Trạng thái: **DONE_WITH_CONCERNS**.
 - Host: Windows 11 build 26200; Docker Engine 29.1.3; Docker Compose 2.40.3-desktop.1.
 - Stack cô lập: project `lvdl_smoke_2a257f0bc3`, bind `127.0.0.1:53872`, thư viện tạm `%TEMP%\lvdl-smoke-2a257f0bc3`.
 - Follow-up single-extraction: project `lvdl_single_extract_mt6updq1`, bind `127.0.0.1:57349`, thư viện tạm `%TEMP%\lvdl_single_extract_mt6updq1`.
+- Follow-up duplicate pre-network: project `lvdl_duplicate_0824a`, bind `127.0.0.1:56271`, thư viện tạm `%TEMP%\lvdl-duplicate-0824a`.
 - Container: Python 3.13.15 trên Linux/WSL2; `yt-dlp` stable 2026.08.19 (`594bd50c2`); FFmpeg/ffprobe 7.1.5.
 - Health: container ở trạng thái `healthy`; `GET /health` trả `{"status":"ok"}`; thư viện writable.
 
@@ -69,6 +71,17 @@ Follow-up sau bugfix single-extraction dùng lại URL `7675417576897252639`, kh
 1. Lượt API đầu fail ở metadata với `record_id=null` và cùng lỗi rehydration.
 2. Sau 15 giây, lượt thứ hai metadata-pass và hoàn tất thẳng tới `stage=completed`, `record_id=1`, `location=Bank/...mp4`; không có lần extract URL thứ hai trong download path.
 3. Sau restart, một tracking-query variant dùng ngân sách manual còn lại nhưng lại fail ở metadata với `record_id=null`, nên chưa thể xác nhận duplicate variant live của TikTok.
+
+Follow-up duplicate pre-network dùng cùng URL và image chứa bugfix mới:
+
+1. Lượt manual đầu vẫn gặp challenge ngoài ứng dụng và fail với `record_id=null`.
+2. Sau đúng 15 giây, lượt thứ hai hoàn tất với `record_id=1`; không cần lượt thứ ba.
+3. Sau restart, tracking variant `?utm_source=duplicate-smoke` trả `duplicate`, `record_id=1`, `location=bank` trong 109 ms.
+4. Sau move sang Used, variant mới trả `duplicate`, `location=used` trong 106 ms.
+5. Sau xóa file có chủ đích và trigger reconcile, variant mới trả `duplicate`, `location=missing` trong 120 ms.
+6. Mỗi probe duplicate giữ tổng record ở 1 và không tạo thêm file. Không có short TikTok URL cùng ID nào thu được an toàn trong phạm vi follow-up, nên không tìm thêm vô hạn.
+
+Media được xác nhận lại trước khi tạo trạng thái missing: MP4 H.264 1080x1920, AAC stereo 44.1 kHz, duration 22.105011 giây và 11,676,003 byte. Đây là download live thật, không phải record/file seed.
 
 Video TikTok đạt acceptance:
 
@@ -145,6 +158,7 @@ File và thumbnail đều tồn tại. Đầu ra được hạ từ metadata ngu
 - Sau batch move, YouTube variant trả `duplicate`, `location=used`.
 - Sau khi xóa thủ công file của record 1 và trigger reconcile, variant Instagram trả `duplicate`, `location=missing`.
 - Follow-up TikTok giữ nguyên record 1 và file Bank qua restart; tracking-query duplicate không tới bước lookup vì metadata probe bên ngoài fail trước với `record_id=null`.
+- Follow-up pre-network thay thế kết luận TikTok trước đó: sau restart, tracking variants trả duplicate ở `bank`, `used` và `missing` trong 106-120 ms. Tổng record giữ nguyên 1; số file không đổi trong từng duplicate probe.
 
 ### Batch move
 
@@ -166,4 +180,4 @@ File và thumbnail đều tồn tại. Đầu ra được hạ từ metadata ngu
 
 ## Cleanup
 
-Container, network, image build riêng và thư viện tạm của cả smoke test ban đầu lẫn follow-up single-extraction được xóa sau khi lưu báo cáo. Không có video, thumbnail, database hoặc log lớn nào được thêm vào Git.
+Container, network, image build riêng và thư viện tạm của smoke test ban đầu, follow-up single-extraction và follow-up duplicate pre-network đều được xóa sau khi lưu báo cáo. Thư viện follow-up cuối được gửi vào Recycle Bin sau khi xác nhận không còn container/image liên quan. Không có video, thumbnail, database hoặc log lớn nào được thêm vào Git.

@@ -31,6 +31,15 @@ class VideoCatalog:
 
     def prepare(self, url: str) -> PreparationResult:
         hint = classify_url(url)
+        if hint.video_id is not None:
+            existing = self.repository.get_by_platform_video_id(hint.platform, hint.video_id)
+            if existing is not None and self.repository.blocks_duplicate(existing):
+                return PreparationResult(
+                    record=existing,
+                    metadata=_metadata_from_record(existing),
+                    duplicate=True,
+                    location=existing.status,
+                )
         metadata = self.metadata_extractor(hint.normalized_url)
         if metadata.platform != hint.platform:
             raise MetadataExtractionError("The link resolved to a different platform")
@@ -70,6 +79,21 @@ def _record(metadata: MediaMetadata) -> VideoRecord:
         duration_seconds=metadata.duration_seconds,
         width=metadata.width,
         height=metadata.height,
+    )
+
+
+def _metadata_from_record(record: VideoRecord) -> MediaMetadata:
+    return MediaMetadata(
+        platform=record.platform,
+        video_id=record.platform_video_id,
+        source_url=record.source_url,
+        canonical_url=record.canonical_url,
+        title=record.title,
+        uploader=record.uploader,
+        duration_seconds=record.duration_seconds,
+        width=record.width,
+        height=record.height,
+        thumbnail_url=None,
     )
 
 

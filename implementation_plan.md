@@ -53,7 +53,7 @@ Tool tự nhận diện nền tảng, chặn video đã từng tải và quản 
 - [x] Link hợp lệ từ cả ba nền tảng được nhận diện đúng.
 - [x] Mỗi nền tảng tải thành công ít nhất một video công khai thực tế.
 - [x] File đầu ra là MP4 có âm thanh và độ phân giải không vượt 1080p.
-- [ ] Link rút gọn, link chia sẻ và link có tracking của cùng video bị nhận là trùng.
+- [x] Link rút gọn, link chia sẻ và link có tracking của cùng video bị nhận là trùng.
 - [x] Video đã tải thành công không được tải lại khi nằm trong `Bank`, `Used` hoặc khi file đã bị xóa thủ công.
 - [x] Video tải thất bại có thể được thử lại.
 - [x] Thư mục và database còn nguyên sau khi recreate/restart container.
@@ -288,7 +288,7 @@ nền tảng. Trước khi nghiệm thu sẽ chạy thủ công:
 - [x] Một Instagram Reel public.
 - [x] Một YouTube Short public.
 - [x] Xác nhận MP4, audio, resolution `<=1080p`, thumbnail và metadata.
-- [ ] Dán lại cùng video để xác nhận duplicate blocking.
+- [x] Dán lại cùng video để xác nhận duplicate blocking.
 - [x] Chuyển cả ba sang Used và khôi phục ít nhất một video về Bank.
 
 ## 10. Các giai đoạn triển khai
@@ -346,11 +346,15 @@ nền tảng. Trước khi nghiệm thu sẽ chạy thủ công:
 - [x] Build và chạy toàn bộ test suite.
 - [x] Chạy Docker/system tests trên thư mục thử nghiệm.
 - [x] Chạy live smoke test cho TikTok, Instagram Reel và YouTube Short.
-- [ ] Kiểm tra duplicate bằng biến thể link.
+- [x] Kiểm tra duplicate bằng biến thể link.
 - [x] Kiểm tra persistence qua restart/recreate container.
 - [ ] Kiểm tra restart Docker Desktop và tự khởi động cùng Windows.
 - [x] Ghi hướng dẫn cài đặt, cập nhật `yt-dlp`, backup và xử lý lỗi.
 - [ ] Đánh dấu tất cả tiêu chí nghiệm thu đã đạt.
+
+Phase 6 tổng hợp vẫn chưa hoàn tất: kiểm tra thủ công `FolderBrowserDialog` và xác nhận
+`restart: unless-stopped` sau khi Docker Desktop tự khởi động cùng Windows chưa được thực hiện.
+Không đánh dấu hai mục này chỉ từ automated test hoặc container restart/recreate.
 
 ## 11. Định nghĩa hoàn thành
 

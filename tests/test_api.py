@@ -3,13 +3,15 @@ import errno
 import os
 from pathlib import Path
 import threading
+import time
 
 import pytest
 from fastapi.testclient import TestClient
 
 from app.config import Settings
+from app.catalog import VideoCatalog
 from app.database import VideoRecord
-from app.jobs import DownloadBusyError, JobSnapshot
+from app.jobs import DownloadBusyError, DownloadManager, JobSnapshot
 from app.main import create_app
 
 
@@ -754,3 +756,39 @@ def test_download_start_and_current_status_validate_one_supported_link(tmp_path:
         assert unsupported.status_code == 422
         assert unsupported.json()["detail"]["code"] == "unsupported_url"
         assert extra.status_code == 422
+
+
+def test_download_api_returns_known_direct_duplicate_without_metadata_extraction(
+    tmp_path: Path,
+) -> None:
+    def manager_factory(repository: object, library: object) -> DownloadManager:
+        def forbidden(_: str) -> object:
+            raise AssertionError("metadata extraction must not run for a known direct video id")
+
+        return DownloadManager(
+            repository,
+            library,
+            catalog=VideoCatalog(repository, metadata_extractor=forbidden),
+        )
+
+    app = create_app(
+        settings_for(tmp_path / "library"), manager_factory=manager_factory
+    )
+    with TestClient(app) as client:
+        existing = add_video(app, name="abc123DEF45")
+
+        started = client.post(
+            "/api/downloads",
+            json={"url": "https://youtu.be/abc123DEF45?utm_source=duplicate"},
+        )
+        deadline = time.monotonic() + 2
+        current = client.get("/api/downloads/current")
+        while current.json()["stage"] == "checking" and time.monotonic() < deadline:
+            time.sleep(0.01)
+            current = client.get("/api/downloads/current")
+
+        assert started.status_code == 202
+        assert current.json()["stage"] == "duplicate"
+        assert current.json()["record_id"] == existing.id
+        assert current.json()["location"] == "bank"
+        assert app.state.repository.list_videos()[1] == 1

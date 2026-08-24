@@ -68,16 +68,24 @@ def test_prepare_returns_existing_blocking_status_without_mutating_it(
     repo = repository(tmp_path)
     existing = repo.insert(stored_record(status))
 
-    result = catalog(repo).prepare("https://youtu.be/dQw4w9WgXcQ")
+    def forbidden(_: str) -> MediaMetadata:
+        raise AssertionError("metadata extraction must not run for a known direct video id")
+
+    result = VideoCatalog(repo, metadata_extractor=forbidden).prepare(
+        "https://www.youtube.com/watch?v=dQw4w9WgXcQ&utm_source=duplicate"
+    )
 
     assert result.duplicate is True
     assert result.location == status
     assert result.record == existing
+    assert result.metadata.video_id == existing.platform_video_id
+    assert result.metadata.download_info is None
     assert repo.get_by_id(existing.id) == existing
 
 
 def test_prepare_retries_failed_record_with_fresh_metadata_and_cleared_retry_fields(tmp_path: Path) -> None:
     repo = repository(tmp_path)
+    extracted: list[str] = []
     failed = repo.insert(
         replace(
             stored_record("failed"),
@@ -90,7 +98,13 @@ def test_prepare_retries_failed_record_with_fresh_metadata_and_cleared_retry_fie
         )
     )
 
-    result = catalog(repo).prepare("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+    def extract(url: str) -> MediaMetadata:
+        extracted.append(url)
+        return metadata(url)
+
+    result = VideoCatalog(repo, metadata_extractor=extract).prepare(
+        "https://www.youtube.com/watch?v=dQw4w9WgXcQ&utm_source=retry"
+    )
 
     assert result.duplicate is False
     assert result.location == "retry"
@@ -104,6 +118,44 @@ def test_prepare_retries_failed_record_with_fresh_metadata_and_cleared_retry_fie
     assert result.record.error_code is None
     assert result.record.error_message is None
     assert result.record.progress_percent is None
+    assert extracted == ["https://www.youtube.com/watch?v=dQw4w9WgXcQ"]
+
+
+def test_prepare_extracts_metadata_for_an_unknown_direct_id(tmp_path: Path) -> None:
+    repo = repository(tmp_path)
+    extracted: list[str] = []
+
+    def extract(url: str) -> MediaMetadata:
+        extracted.append(url)
+        return metadata(url)
+
+    result = VideoCatalog(repo, metadata_extractor=extract).prepare(
+        "https://youtu.be/dQw4w9WgXcQ?utm_source=new"
+    )
+
+    assert result.duplicate is False
+    assert extracted == ["https://youtu.be/dQw4w9WgXcQ"]
+
+
+def test_prepare_extracts_metadata_for_a_short_url_without_an_id(tmp_path: Path) -> None:
+    repo = repository(tmp_path)
+    extracted: list[str] = []
+
+    def extract(url: str) -> MediaMetadata:
+        extracted.append(url)
+        return replace(
+            metadata(url),
+            platform="tiktok",
+            video_id="1234567890",
+            canonical_url="https://www.tiktok.com/@creator/video/1234567890",
+        )
+
+    result = VideoCatalog(repo, metadata_extractor=extract).prepare(
+        "https://vm.tiktok.com/ZMabc123/?utm_source=share"
+    )
+
+    assert result.duplicate is False
+    assert extracted == ["https://vm.tiktok.com/ZMabc123"]
 
 
 def test_url_variants_with_one_extracted_id_reuse_the_same_record(tmp_path: Path) -> None:
