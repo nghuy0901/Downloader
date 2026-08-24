@@ -112,12 +112,23 @@ $previousEnvBytes = if ($envExisted) { [System.IO.File]::ReadAllBytes($envPath) 
 $url = "http://127.0.0.1:$AppPort"
 if (-not $SkipDocker) {
     $processEnvironment = [System.Environment]::GetEnvironmentVariables("Process")
-    $hadLibraryRootEnv = $processEnvironment.Contains("LIBRARY_ROOT")
-    $hadAppPortEnv = $processEnvironment.Contains("APP_PORT")
-    $previousLibraryRootEnv = [System.Environment]::GetEnvironmentVariable("LIBRARY_ROOT", "Process")
-    $previousAppPortEnv = [System.Environment]::GetEnvironmentVariable("APP_PORT", "Process")
-    [System.Environment]::SetEnvironmentVariable("LIBRARY_ROOT", $null, "Process")
-    [System.Environment]::SetEnvironmentVariable("APP_PORT", $null, "Process")
+    $libraryRootEnvName = $processEnvironment.Keys | Where-Object { $_ -ieq "LIBRARY_ROOT" } | Select-Object -First 1
+    $appPortEnvName = $processEnvironment.Keys | Where-Object { $_ -ieq "APP_PORT" } | Select-Object -First 1
+    $hadLibraryRootEnv = $null -ne $libraryRootEnvName
+    $hadAppPortEnv = $null -ne $appPortEnvName
+    $previousLibraryRootEnv = if ($hadLibraryRootEnv) { $processEnvironment[$libraryRootEnvName] } else { $null }
+    $previousAppPortEnv = if ($hadAppPortEnv) { $processEnvironment[$appPortEnvName] } else { $null }
+    [System.Environment]::SetEnvironmentVariable(
+        $(if ($hadLibraryRootEnv) { $libraryRootEnvName } else { "LIBRARY_ROOT" }),
+        $null,
+        "Process"
+    )
+    [System.Environment]::SetEnvironmentVariable(
+        $(if ($hadAppPortEnv) { $appPortEnvName } else { "APP_PORT" }),
+        $null,
+        "Process"
+    )
+    $composeUpSucceeded = $false
     try {
         if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
             throw "Bạn cần cài Docker Desktop và bảo đảm lệnh docker dùng được."
@@ -126,6 +137,7 @@ if (-not $SkipDocker) {
         if ($LASTEXITCODE -ne 0) {
             throw "Docker Compose thất bại với mã lỗi $LASTEXITCODE."
         }
+        $composeUpSucceeded = $true
         $deadline = (Get-Date).AddMinutes(2)
         $healthy = $false
         do {
@@ -147,6 +159,13 @@ if (-not $SkipDocker) {
         }
     }
     catch {
+        $setupError = $_
+        if ($composeUpSucceeded) {
+            docker compose -f (Join-Path $PSScriptRoot "compose.yaml") --project-directory $PSScriptRoot down --remove-orphans
+            if ($LASTEXITCODE -ne 0) {
+                throw "$($setupError.Exception.Message) Dọn container thất bại với mã lỗi $LASTEXITCODE; file .env mới được giữ lại."
+            }
+        }
         if ($envExisted) {
             [System.IO.File]::WriteAllBytes($envPath, $previousEnvBytes)
         }
@@ -157,12 +176,12 @@ if (-not $SkipDocker) {
     }
     finally {
         [System.Environment]::SetEnvironmentVariable(
-            "LIBRARY_ROOT",
+            $(if ($hadLibraryRootEnv) { $libraryRootEnvName } else { "LIBRARY_ROOT" }),
             $(if ($hadLibraryRootEnv) { $previousLibraryRootEnv } else { $null }),
             "Process"
         )
         [System.Environment]::SetEnvironmentVariable(
-            "APP_PORT",
+            $(if ($hadAppPortEnv) { $appPortEnvName } else { "APP_PORT" }),
             $(if ($hadAppPortEnv) { $previousAppPortEnv } else { $null }),
             "Process"
         )

@@ -377,16 +377,18 @@ def test_setup_uses_the_selected_config_instead_of_parent_environment(
     server_thread = threading.Thread(target=server.serve_forever)
     server_thread.start()
     env = os.environ.copy()
+    env.pop("LIBRARY_ROOT", None)
+    env.pop("APP_PORT", None)
     env.update(
         {
             "PATH": f"{fake_bin};{env['PATH']}",
-            "LIBRARY_ROOT": "C:/wrong-parent-library",
-            "APP_PORT": "59999",
+            "library_root": "C:/wrong-parent-library",
+            "app_port": "59999",
         }
     )
     command = (
         f"& '{script}' -LibraryRoot '{library_root}' -AppPort {selected_port} -SkipBrowser; "
-        "Write-Output ('RESTORED=' + $env:LIBRARY_ROOT + '|' + $env:APP_PORT)"
+        "Write-Output ('RESTORED=' + $env:library_root + '|' + $env:app_port)"
     )
     try:
         result = subprocess.run(
@@ -409,6 +411,66 @@ def test_setup_uses_the_selected_config_instead_of_parent_environment(
     assert service["volumes"][0]["source"].replace("$$", "$") == normalized_root
     assert service["ports"][0]["published"] == str(selected_port)
     assert f"RESTORED=C:/wrong-parent-library|59999" in result.stdout
+
+
+@pytest.mark.parametrize(("cleanup_exit", "expect_rollback"), [(0, True), (41, False)])
+def test_setup_cleans_up_after_health_failure_before_deciding_env_rollback(
+    tmp_path: Path, cleanup_exit: int, expect_rollback: bool
+) -> None:
+    script = copy_setup_project(tmp_path)
+    env_path = script.parent / ".env"
+    previous_env = "LIBRARY_ROOT='C:/old-library'\nAPP_PORT=22222\n"
+    env_path.write_text(previous_env, encoding="utf-8")
+    library_root = tmp_path / "Selected Library"
+    fake_bin = tmp_path / "fake-bin"
+    fake_bin.mkdir()
+    docker_log = tmp_path / "docker.log"
+    (fake_bin / "docker.cmd").write_text(
+        "@echo off\r\n"
+        f'echo %*>>"{docker_log}"\r\n'
+        "echo %*|findstr /c:\"down --remove-orphans\" >nul\r\n"
+        f"if not errorlevel 1 exit /b {cleanup_exit}\r\n"
+        "exit /b 0\r\n",
+        encoding="ascii",
+    )
+    env = os.environ.copy()
+    env["PATH"] = f"{fake_bin};{env['PATH']}"
+    command = (
+        "$script:dateCalls = 0; "
+        "function Get-Date { $script:dateCalls++; "
+        "if ($script:dateCalls -eq 1) { [datetime]'2026-01-01T00:00:00' } "
+        "else { [datetime]'2026-01-01T00:03:00' } }; "
+        "function Invoke-WebRequest { throw 'offline' }; "
+        "function Start-Sleep {}; "
+        f"& '{script}' -LibraryRoot '{library_root}' -AppPort 34567 -SkipBrowser"
+    )
+
+    result = subprocess.run(
+        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command],
+        check=False,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=env,
+        timeout=10,
+    )
+
+    assert result.returncode != 0
+    commands = docker_log.read_text(encoding="utf-8").splitlines()
+    assert " up -d --build" in commands[0]
+    assert any(command.endswith(" ps") for command in commands)
+    assert any(" logs --tail 50 app" in command for command in commands)
+    assert commands[-1].endswith(" down --remove-orphans")
+    selected_env = (
+        f"LIBRARY_ROOT='{str(library_root).replace('\\', '/')}'\nAPP_PORT=34567\n"
+    )
+    if expect_rollback:
+        assert "Ứng dụng không khởi động thành công" in result.stderr
+        assert env_path.read_text(encoding="utf-8") == previous_env
+    else:
+        assert "Ứng dụng không khởi động thành công" in result.stderr
+        assert "Dọn container thất bại với mã lỗi 41" in result.stderr
+        assert env_path.read_text(encoding="utf-8") == selected_env
 
 
 @pytest.mark.parametrize(
