@@ -1,4 +1,4 @@
-from copy import deepcopy
+from copy import copy, deepcopy
 from dataclasses import asdict, fields
 from gc import collect
 from inspect import signature
@@ -154,6 +154,75 @@ def test_extract_metadata_uses_metadata_only_client_options(monkeypatch: pytest.
     assert captured["download"] is False
     assert captured["options"] == {"noplaylist": True, "quiet": True, "no_warnings": True}
     assert metadata.download_info is raw_info
+
+
+def test_extract_metadata_removes_ytdlp_serialized_cookie_fields(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    serialized_cookie = "sessionid=fresh-session; Domain=.tiktok.com; Path=/; Secure"
+    captured: dict[str, dict[str, object]] = {}
+    base_client = downloader_module.yt_dlp.YoutubeDL
+    raw_info = {
+        "extractor": "tiktok",
+        "id": "123",
+        "title": "Clip",
+        "url": "https://v16.tiktok.com/video.mp4",
+        "ext": "mp4",
+        "vcodec": "h264",
+        "acodec": "aac",
+        "width": 720,
+        "height": 1280,
+        "formats": [
+            {
+                "format_id": "main",
+                "url": "https://v16.tiktok.com/video.mp4",
+                "ext": "mp4",
+                "vcodec": "h264",
+                "acodec": "aac",
+                "width": 720,
+                "height": 1280,
+            }
+        ],
+    }
+
+    class ControlledYDL(base_client):
+        def extract_info(self, _: str, *, download: bool) -> dict[str, object]:
+            assert download is False
+            self._load_cookies(serialized_cookie, autoscope=False)
+            processed = self.process_ie_result(deepcopy(raw_info), download=False)
+            processed["nested"] = {
+                "requested_formats": [{"cookies": serialized_cookie, "format_id": "nested"}],
+                "cookies_note": "keep this unrelated field",
+                "unrelated": {"cookies": {"enabled": True}},
+            }
+            captured["leaky"] = deepcopy(processed)
+            captured["returned"] = processed
+            return processed
+
+    monkeypatch.setattr(downloader_module.yt_dlp, "YoutubeDL", ControlledYDL)
+
+    metadata = extract_metadata("https://www.tiktok.com/@creator/video/123")
+    leaky = captured["leaky"]
+    info = metadata.download_info
+
+    assert leaky["cookies"] == serialized_cookie
+    assert leaky["formats"][0]["cookies"] == serialized_cookie  # type: ignore[index]
+    assert info is captured["returned"]
+    assert "cookies" not in info
+    assert "cookies" not in info["formats"][0]  # type: ignore[index]
+    assert "cookies" not in info["nested"]["requested_formats"][0]  # type: ignore[index]
+    assert info["nested"]["cookies_note"] == "keep this unrelated field"  # type: ignore[index]
+    assert info["nested"]["unrelated"]["cookies"] == {"enabled": True}  # type: ignore[index]
+    assert "fresh-session" not in json_dumps(asdict(metadata), default=str)
+
+    cookies = downloader_module._take_download_cookies(metadata)
+    with base_client({"quiet": True, "no_warnings": True}) as download_client:
+        for cookie in cookies:
+            download_client.cookiejar.set_cookie(copy(cookie))
+        reprocessed = download_client.process_ie_result(deepcopy(info), download=False)
+
+    assert reprocessed["cookies"] == serialized_cookie
+    assert reprocessed["formats"][0]["cookies"] == serialized_cookie
 
 
 def test_extracted_cookie_state_is_copied_into_the_reused_info_download(

@@ -89,6 +89,7 @@ def extract_metadata(url: str) -> MediaMetadata:
             if info.get("_type") == "playlist" or info.get("entries") is not None:
                 raise PlaylistNotSupportedError("Playlists are not supported")
             cookies = tuple(copy(cookie) for cookie in client.cookiejar)
+            _remove_serialized_cookies(info)
         metadata = metadata_from_info(url, info)
         _remember_download_cookies(metadata, cookies)
         return metadata
@@ -96,6 +97,17 @@ def extract_metadata(url: str) -> MediaMetadata:
         raise
     except Exception as error:
         raise MetadataExtractionError("Unable to read video metadata", cause=error) from error
+
+
+def _remove_serialized_cookies(value: object) -> None:
+    if isinstance(value, dict):
+        if isinstance(value.get("cookies"), str):
+            value.pop("cookies")
+        for item in value.values():
+            _remove_serialized_cookies(item)
+    elif isinstance(value, list):
+        for item in value:
+            _remove_serialized_cookies(item)
 
 
 def select_download_formats(context: dict[str, Any]) -> Iterator[dict[str, Any]]:
