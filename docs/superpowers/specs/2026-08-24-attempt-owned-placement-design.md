@@ -7,14 +7,20 @@ trạng thái trung gian khiến startup phải suy đoán file nào thuộc l�
 thể xóa nhầm file không do ứng dụng tạo ra.
 
 Thiết kế mới dùng namespace và bằng chứng filesystem riêng cho từng lần tải.
-Invariant chính: recovery chỉ được thay đổi file khi identity hiện tại chứng
-minh file thuộc đúng attempt trong journal và không record nào khác sở hữu nó.
+Trong mô hình writer được hỗ trợ, recovery chỉ thay đổi file khi identity quan
+sát được chứng minh file thuộc đúng attempt trong journal và không record nào
+khác sở hữu nó.
 
 ## Phạm vi và giả định
 
 - Ứng dụng chạy trên máy hiện tại, một người dùng, qua localhost.
-- Tiến trình khác có thể tạo hoặc thay thế một đường dẫn trong `Bank/`; khi
-  không chứng minh được ownership, placement và recovery phải fail closed.
+- `app/library` là writer duy nhất của các file được quản lý trong `Bank/` khi
+  placement hoặc recovery đang chạy.
+- Tiến trình ngoài hoặc thao tác thủ công đồng thời thay thế file trong
+  placement/recovery không được hỗ trợ.
+- Token, filesystem identity và `samefile()` là defense-in-depth tại các
+  boundary ứng dụng quan sát được. Thiết kế không cam kết chống replacement
+  xảy ra sau lần kiểm tra identity cuối cùng và trước mutation.
 - Mỗi download tạo một token ngẫu nhiên bằng UUID.
 - Filename vẫn dễ đọc và bắt đầu bằng `<platform>_<video-id>_<title>`.
 
@@ -53,8 +59,10 @@ create, thay vì kiểm tra `exists()` rồi mới move.
 7. Xóa journal và job temp.
 
 Nếu token path đã tồn tại khi exclusive create, tạo token khác. Nếu final bị
-thay sau khi ghi journal, placement dừng mà không xóa file thay thế; journal
-được giữ để startup kiểm tra identity và fail closed.
+thay sau khi ghi journal nhưng trước bước kiểm tra identity ở bước 5,
+placement dừng mà không xóa file thay thế; journal được giữ để startup kiểm
+tra identity và fail closed. Replacement xảy ra sau kiểm tra đó nhưng trước
+`os.replace` nằm ngoài mô hình writer được hỗ trợ.
 
 ## Startup recovery
 
@@ -75,8 +83,8 @@ Quy tắc:
   journal.
 - Record khác đang theo dõi cùng file, kể cả qua case alias trên Windows bind
   mount hoặc hard-link alias: không sửa final và giữ journal.
-- Record chưa commit chỉ được sửa final khi identity hiện tại khớp
-  `source_identity` hoặc `reservation_identity` trong journal.
+- Record chưa commit chỉ được sửa final khi identity quan sát tại boundary
+  recovery khớp `source_identity` hoặc `reservation_identity` trong journal.
 - Nếu source tồn tại, xóa final đã chứng minh thuộc attempt. Nếu source không
   tồn tại, đưa final đã chứng minh về source.
 - Chỉ source tồn tại: giữ source để cleanup job temp bình thường.
@@ -101,8 +109,8 @@ suy đoán ownership.
 ## Kiểm thử bắt buộc
 
 - File tên thông thường không liên quan vẫn nguyên vẹn khi crash ở collision.
-- Racer thay final sau journal: file racer và journal đều được giữ, recovery
-  fail closed.
+- Racer thay final sau journal nhưng trước identity validation/mutation
+  boundary: file racer và journal đều được giữ, recovery fail closed.
 - Crash sau reservation nhưng trước replace: chỉ reservation bị xóa, source
   còn nguyên.
 - Crash sau replace nhưng trước DB commit: final đúng identity được rollback.
