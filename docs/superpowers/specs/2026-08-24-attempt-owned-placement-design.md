@@ -64,6 +64,11 @@ placement dừng mà không xóa file thay thế; journal được giữ để s
 tra identity và fail closed. Replacement xảy ra sau kiểm tra đó nhưng trước
 `os.replace` nằm ngoài mô hình writer được hỗ trợ.
 
+Nếu process dừng cứng sau exclusive create nhưng trước khi journal được publish,
+startup nhận diện reservation mồ côi bằng filename attempt nghiêm ngặt và kích
+thước 0 byte. Không có journal ở crash window này, nên cleanup không thể dựa
+trên luồng recovery journal thông thường.
+
 ## Startup recovery
 
 Journal chỉ hợp lệ khi:
@@ -76,6 +81,13 @@ Journal chỉ hợp lệ khi:
 
 Quy tắc:
 
+- Trước recovery journal và trước `clear_temp`, quét trực tiếp `Bank/` để xóa
+  reservation mồ côi. Chỉ file thường có hậu tố
+  `__lvdl_<32-hex>.mp4`, kích thước đúng 0 byte, không record DB nào theo dõi và
+  không final nào trong journal hiện tại hợp lệ tham chiếu mới được xóa.
+- Symlink/junction mang tên attempt làm startup fail closed. File tokenized có
+  nội dung, file DB đang theo dõi và reservation có journal hợp lệ đều được giữ;
+  reservation có journal tiếp tục qua recovery thông thường.
 - Trước mọi mutation, quét toàn bộ DB ownership. So sánh path đã resolve bằng
   equality trước, rồi dùng `samefile()` khi cả hai path tồn tại. Lỗi identity
   comparison làm startup fail closed.
@@ -101,6 +113,9 @@ suy đoán ownership.
 
 - Lỗi ghi journal: source vẫn ở temp; chỉ xóa reservation nếu identity vẫn
   khớp, nếu không thì fail closed.
+- Hard exit trước khi journal được publish: startup sweep xóa reservation 0
+  byte không có DB/journal ownership, sau đó recovery đánh dấu record bị gián
+  đoạn và `clear_temp` dọn job source.
 - Lỗi verify/replace: không xóa final mơ hồ; giữ journal để startup xác minh.
 - Lỗi commit database: rollback final về job temp; nếu rollback lỗi, journal
   còn lại để startup xử lý.
@@ -113,6 +128,8 @@ suy đoán ownership.
   boundary: file racer và journal đều được giữ, recovery fail closed.
 - Crash sau reservation nhưng trước replace: chỉ reservation bị xóa, source
   còn nguyên.
+- Hard exit sau reservation nhưng trước journal publish: startup không để lại
+  file tokenized 0 byte mồ côi; file 0 byte được DB/journal sở hữu vẫn nguyên.
 - Crash sau replace nhưng trước DB commit: final đúng identity được rollback.
 - Attempt lỗi rồi retry thành công: chỉ file được database theo dõi còn lại.
 - Journal đã commit: giữ file Bank và dọn journal.

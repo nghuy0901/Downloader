@@ -445,6 +445,68 @@ def test_source_identity_failure_does_not_leave_an_unjournaled_reservation(
     assert not (job_dir / "placement.json").exists()
 
 
+def test_orphan_reservation_sweep_removes_only_untracked_unjournaled_zero_files(
+    tmp_path: Path,
+) -> None:
+    library = Library(tmp_path / "library")
+    library.ensure_structure()
+    orphan = library.bank_dir / f"orphan__lvdl_{'a' * 32}.mp4"
+    tracked = library.bank_dir / f"tracked__lvdl_{'b' * 32}.mp4"
+    journaled = library.bank_dir / f"journaled__lvdl_{'c' * 32}.mp4"
+    nonzero = library.bank_dir / f"nonzero__lvdl_{'d' * 32}.mp4"
+    ordinary = library.bank_dir / "ordinary.mp4"
+    orphan.write_bytes(b"")
+    tracked.write_bytes(b"")
+    journaled.write_bytes(b"")
+    nonzero.write_bytes(b"video")
+    ordinary.write_bytes(b"")
+    job_dir = library.temp_dir / "journaled-reservation"
+    job_dir.mkdir()
+    source = job_dir / "normalized.mp4"
+    source.write_bytes(b"source")
+    (job_dir / "placement.json").write_text(
+        json.dumps(
+            {
+                "record_id": 2,
+                "source_path": str(source.relative_to(library.root)),
+                "final_path": str(journaled.relative_to(library.root)),
+                "placement_token": "c" * 32,
+                "source_identity": list(library._path_identity(source)),
+                "reservation_identity": list(library._path_identity(journaled)),
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    library.recover_orphan_reservations(
+        lambda path: {1} if library.managed_paths_match(path, tracked) else set()
+    )
+
+    assert not orphan.exists()
+    assert tracked.is_file()
+    assert journaled.is_file()
+    assert nonzero.read_bytes() == b"video"
+    assert ordinary.is_file()
+
+
+def test_orphan_reservation_sweep_fails_closed_for_an_attempt_symlink(tmp_path: Path) -> None:
+    library = Library(tmp_path / "library")
+    library.ensure_structure()
+    outside = tmp_path / "outside.mp4"
+    outside.write_bytes(b"")
+    linked = library.bank_dir / f"linked__lvdl_{'e' * 32}.mp4"
+    try:
+        linked.symlink_to(outside)
+    except OSError as error:
+        pytest.skip(f"symlinks are unavailable: {error}")
+
+    with pytest.raises(LibraryInitializationError, match="symlink"):
+        library.recover_orphan_reservations(lambda _: set())
+
+    assert linked.is_symlink()
+    assert outside.is_file()
+
+
 def test_managed_path_match_uses_samefile_for_existing_aliases(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

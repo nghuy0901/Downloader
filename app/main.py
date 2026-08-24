@@ -41,6 +41,7 @@ def create_app(
                     owners.add(record.id)
             return owners
 
+        library.recover_orphan_reservations(tracked_owners_for)
         library.recover_attempt_placements(
             lambda record_id: (
                 (record.status, record.file_path)

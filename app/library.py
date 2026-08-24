@@ -204,6 +204,47 @@ class Library:
         """Remove a placement journal after its database handoff is resolved."""
         (job_dir / "placement.json").unlink(missing_ok=True)
 
+    def recover_orphan_reservations(
+        self, tracked_owners_for: Callable[[Path], set[int]]
+    ) -> None:
+        """Remove empty attempt reservations that have neither journal nor DB ownership."""
+        temp_dir = self._managed_directory(self.temp_dir, require_real=True)
+        bank_dir = self._managed_directory(self.bank_dir, require_real=True)
+        journal_finals: list[Path] = []
+        for journal in temp_dir.glob("*/placement.json"):
+            try:
+                _, _, final, _, _ = self._read_attempt_placement(
+                    journal, temp_dir, bank_dir
+                )
+            except Exception:
+                continue
+            journal_finals.append(final)
+
+        for candidate in bank_dir.iterdir():
+            if _PLACEMENT_SUFFIX.search(candidate.name) is None:
+                continue
+            try:
+                if self._is_link(candidate):
+                    raise LibraryInitializationError(
+                        "Attempt reservation cannot be a symlink or junction"
+                    )
+                if not candidate.is_file() or candidate.stat().st_size != 0:
+                    continue
+                if tracked_owners_for(candidate):
+                    continue
+                if any(
+                    self.managed_paths_match(candidate, final)
+                    for final in journal_finals
+                ):
+                    continue
+                candidate.unlink()
+            except LibraryInitializationError:
+                raise
+            except OSError as error:
+                raise LibraryInitializationError(
+                    f"Attempt reservation '{candidate}' could not be recovered: {error}"
+                ) from error
+
     def recover_attempt_placements(
         self,
         state_for: Callable[[int], tuple[str | None, str | None]],

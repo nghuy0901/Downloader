@@ -127,6 +127,62 @@ def test_startup_removes_abandoned_managed_temp_jobs(tmp_path: Path) -> None:
         assert list(library.temp_dir.iterdir()) == []
 
 
+def test_startup_removes_an_unjournaled_reservation_after_crash_before_journal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = settings_for(tmp_path / "library")
+    first_app = create_app(settings)
+    with TestClient(first_app):
+        repository = first_app.state.repository
+        library = first_app.state.library
+        tracked = library.bank_dir / f"tracked__lvdl_{'f' * 32}.mp4"
+        tracked.write_bytes(b"")
+        repository.insert(
+            VideoRecord(
+                platform="youtube", platform_video_id="tracked-zero",
+                source_url="https://tracked.test", canonical_url="https://tracked.test",
+                title="Tracked Zero", status="bank",
+                file_path=str(tracked.relative_to(library.root)),
+            )
+        )
+        record = repository.insert(
+            VideoRecord(
+                platform="youtube", platform_video_id="crash-before-journal",
+                source_url="https://example.test", canonical_url="https://example.test",
+                title="Crash Before Journal",
+            )
+        )
+        record = repository.transition(record.id, "downloading")
+        record = repository.transition(record.id, "processing")
+        job_dir = library.temp_dir / "crash-before-journal"
+        job_dir.mkdir()
+        source = job_dir / "normalized.mp4"
+        source.write_bytes(b"attempt")
+
+        def hard_exit_before_journal(*_: object) -> None:
+            raise SystemExit("simulated hard exit before journal")
+
+        monkeypatch.setattr(library, "_write_placement_journal", hard_exit_before_journal)
+        with pytest.raises(SystemExit, match="before journal"):
+            library.place_completed(
+                source,
+                library.safe_filename(record.platform, record.platform_video_id, record.title),
+                record.platform,
+                record.platform_video_id,
+                record_id=record.id,
+            )
+        orphan = next(path for path in library.bank_dir.iterdir() if path != tracked)
+        assert orphan.stat().st_size == 0
+        assert not (job_dir / "placement.json").exists()
+
+    second_app = create_app(settings)
+    with TestClient(second_app):
+        recovered = second_app.state.repository.get_by_id(record.id)
+        assert recovered is not None and recovered.status == "failed"
+        assert list(second_app.state.library.bank_dir.iterdir()) == [tracked]
+        assert list(second_app.state.library.temp_dir.iterdir()) == []
+
+
 def test_startup_rolls_back_a_journaled_bank_move_for_an_interrupted_record(tmp_path: Path) -> None:
     settings = settings_for(tmp_path / "library")
     first_app = create_app(settings)
