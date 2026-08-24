@@ -72,7 +72,7 @@ Không tự đổi tên, di chuyển hoặc xóa `library.db`. Không chép vide
 2. Dừng ứng dụng để bản sao database nhất quán:
 
    ```powershell
-   docker compose stop
+   docker compose -p local-video-downloader stop
    ```
 
 3. Sao chép **toàn bộ thư mục gốc**, gồm `Bank`, `Used` và thư mục ẩn `.downloader`, sang ổ đĩa sao lưu.
@@ -80,12 +80,17 @@ Không tự đổi tên, di chuyển hoặc xóa `library.db`. Không chép vide
 5. Chạy lại ứng dụng:
 
    ```powershell
-   docker compose start
+   docker compose -p local-video-downloader start
    ```
 
 ### Khôi phục
 
-1. Dừng ứng dụng bằng `docker compose stop`.
+1. Gỡ container ứng dụng nhưng giữ nguyên thư viện bind mount:
+
+   ```powershell
+   docker compose -p local-video-downloader down
+   ```
+
 2. Chép lại cả ba thư mục `Bank`, `Used`, `.downloader` vào cùng một thư mục gốc. Không chỉ khôi phục riêng video hoặc riêng database.
 3. Chạy lại `setup.ps1`, chọn thư mục vừa khôi phục và chờ health check thành công.
 
@@ -93,7 +98,7 @@ Không tự đổi tên, di chuyển hoặc xóa `library.db`. Không chép vide
 
 ### Đổi thư mục thư viện
 
-1. Nếu muốn mang dữ liệu cũ theo, dừng ứng dụng và sao chép **toàn bộ** thư mục gốc sang vị trí mới.
+1. Nếu muốn mang dữ liệu cũ theo, chạy `docker compose -p local-video-downloader down`, rồi sao chép **toàn bộ** thư mục gốc sang vị trí mới.
 2. Chạy lại `setup.ps1` và chọn vị trí mới.
 3. Script giữ cổng đã lưu, cập nhật đường dẫn và recreate container nếu cần. Dữ liệu ở thư mục cũ không bị tự xóa.
 
@@ -116,8 +121,8 @@ Extractor của TikTok, Instagram hoặc YouTube có thể hỏng khi nền tả
 3. Mở Docker Desktop và chạy tại thư mục dự án:
 
    ```powershell
-   docker compose build --no-cache app
-   docker compose up -d
+   docker compose -p local-video-downloader build --no-cache app
+   docker compose -p local-video-downloader up -d
    ```
 
 4. Mở lại URL cũ và thử lại video công khai.
@@ -125,8 +130,8 @@ Extractor của TikTok, Instagram hoặc YouTube có thể hỏng khi nền tả
 Nếu chưa có bản phát hành mới và chỉ cần thử bản yt-dlp mới nhất tạm thời, có thể chạy:
 
 ```powershell
-docker compose exec app pip install --no-cache-dir --upgrade yt-dlp
-docker compose restart app
+docker compose -p local-video-downloader exec app pip install --no-cache-dir --upgrade yt-dlp
+docker compose -p local-video-downloader restart app
 ```
 
 Cách tạm thời này mất tác dụng khi build hoặc recreate container. Nếu lỗi vẫn còn, xem đây có phải video cần đăng nhập, bị giới hạn vùng/rate limit hoặc đã bị xóa hay không; cập nhật yt-dlp không vượt được các giới hạn đó.
@@ -151,7 +156,7 @@ Giải phóng dung lượng trên ổ chứa thư viện và bảo đảm tài k
 
 ### Lỗi FFmpeg hoặc file MP4 không hoàn tất
 
-FFmpeg đã nằm trong Docker image. Hãy rebuild image bằng `docker compose build --no-cache app`, sau đó chạy `docker compose up -d`. File lỗi không được đưa vào `Bank`; có thể thử lại sau khi xử lý nguyên nhân.
+FFmpeg đã nằm trong Docker image. Hãy rebuild image bằng `docker compose -p local-video-downloader build --no-cache app`, sau đó chạy `docker compose -p local-video-downloader up -d`. File lỗi không được đưa vào `Bank`; có thể thử lại sau khi xử lý nguyên nhân.
 
 ### Ứng dụng báo file bị thiếu
 
@@ -162,17 +167,17 @@ FFmpeg đã nằm trong Docker image. Hãy rebuild image bằng `docker compose 
 Mở PowerShell tại thư mục dự án rồi chạy:
 
 ```powershell
-docker compose ps
-docker compose logs --tail 100 app
+docker compose -p local-video-downloader ps
+docker compose -p local-video-downloader logs --tail 100 app
 ```
 
-Để theo dõi log mới liên tục, chạy `docker compose logs -f app` và nhấn `Ctrl+C` khi xem xong. Health endpoint là `http://127.0.0.1:<cổng>/health`; khi bình thường nó trả về `{"status":"ok"}`.
+Để theo dõi log mới liên tục, chạy `docker compose -p local-video-downloader logs -f app` và nhấn `Ctrl+C` khi xem xong. Health endpoint là `http://127.0.0.1:<cổng>/health`; khi bình thường nó trả về `{"status":"ok"}`.
 
 ### Khởi động lại sạch container mà không xóa thư viện
 
 ```powershell
-docker compose down
-docker compose up -d
+docker compose -p local-video-downloader down
+docker compose -p local-video-downloader up -d
 ```
 
 Các lệnh này xóa và tạo lại container, nhưng dữ liệu vẫn nằm trong thư mục gốc trên Windows. Không thêm tùy chọn `-v`, và không xóa thư mục gốc nếu chưa sao lưu.
