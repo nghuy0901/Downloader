@@ -14,7 +14,8 @@
 > deployment thật đang chạy tại `127.0.0.1:34567` với thư mục
 > `C:\Workspaces\video\_downloaded`. Task 0-2 của Phase 7 đã hoàn tất và vượt qua
 > hai cổng review. Task 3 đã hoàn tất và vượt qua cả review đặc tả lẫn review chất
-> lượng mã. Task 4 là công việc tiếp theo; Task 5-10 chưa bắt đầu. Còn kiểm tra hộp
+> lượng mã. Task 4 cũng đã hoàn tất sau hai vòng sửa review. Task 5 là công việc
+> tiếp theo; Task 6-10 chưa bắt đầu. Còn kiểm tra hộp
 > chọn thư mục native và một lần đăng nhập Windows thực tế ở bước nghiệm thu cuối.
 >
 > Cập nhật lần cuối: 2026-08-25
@@ -468,8 +469,8 @@ Công việc chỉ được coi là hoàn thành khi:
 | 1 | Instagram `/p/` và xác thực video đơn | Hoàn tất | `a940295`; review đặc tả và chất lượng đều đạt; 67 test tập trung đạt |
 | 2 | Migration nhiều bản tải | Hoàn tất | `30b101c`, `01438bd`; migration rollback và cấp `copy_number` đồng thời đã kiểm tra; 57 test tập trung đạt |
 | 3 | Tách inspect/reserve trong catalog | Hoàn tất | `546af45`; hai review đạt; reviewer chạy 94 test liên quan và stress concurrency 20 lần đều đạt |
-| 4 | Framing model và phép tính FFmpeg | Sẵn sàng triển khai | Task 3 đã vượt qua đủ hai cổng review |
-| 5 | Kiểm chứng framing bằng FFmpeg thật | Chưa bắt đầu | Phụ thuộc Task 4 |
+| 4 | Framing model và phép tính FFmpeg | Hoàn tất | `bb5fda1`, `c5f19a1`, `61f1d02`; hai review đạt; media 54 test và jobs 27 test đạt |
+| 5 | Kiểm chứng framing bằng FFmpeg thật | Sẵn sàng triển khai | Task 4 đã vượt qua đủ hai cổng review |
 | 6 | Vòng đời preview hai giai đoạn | Chưa bắt đầu | Phụ thuộc Task 3 và Task 5 |
 | 7 | Preview API và HTTP Range an toàn | Chưa bắt đầu | Phụ thuộc Task 6 |
 | 8 | Markup/CSS preview và crop helper | Chưa bắt đầu | Có thể triển khai sau khi contract Task 7 ổn định |
@@ -492,13 +493,18 @@ Nếu reviewer phát hiện lỗi Critical/Important, cùng implementer của ta
 chạy lại test và được review lại trước khi tiếp tục. Task kế tiếp không được chạy
 song song với task đang triển khai hoặc đang sửa sau review.
 
-**Bước tiếp theo hiện tại:** giao Task 4 cho implementer mới, sau đó review đặc tả
-và review chất lượng trước khi bắt đầu Task 5.
+**Bước tiếp theo hiện tại:** giao Task 5 cho implementer mới, sau đó review đặc tả
+và review chất lượng trước khi bắt đầu Task 6.
 
 **Residual risk đã ghi nhận:** test catalog tại `tests/test_catalog.py` cho race
 insert hiện không còn ép đúng barrier sau khi flow chuyển sang `reserve_download`.
 Repository vẫn có test concurrency nguyên tử và đã qua stress 20 lần, nên đây là
 finding Minor; có thể siết lại khi task sau chạm vào cùng test hoặc trong regression cuối.
+
+Task 4 còn khoảng trống test Minor cho nguồn chỉ có rotation tag và việc xác nhận
+hướng focus ở mức pixel. Reviewer đã kiểm tra thủ công tag-only/negative rotation,
+ma trận `90/270°` với đủ năm tỷ lệ và canvas tối thiểu của từng tỷ lệ đều đạt; bổ
+sung test chống regression nếu Task 5 có fixture phù hợp mà không làm phình scope.
 
 ### Bản đồ file
 
@@ -1199,13 +1205,15 @@ git commit -m "refactor: separate preview inspection from download records"
 
 ### Task 4: Xây framing model và phép tính FFmpeg
 
-**Trạng thái:** Sẵn sàng triển khai. Task 3 đã vượt qua review chất lượng.
+**Trạng thái:** Hoàn tất tại `bb5fda1`, `c5f19a1` và `61f1d02`. Review đặc tả và
+review chất lượng đều đạt sau khi sửa contract `ValueError`, rotation/display
+matrix và blur radius cho canvas nhỏ.
 
 **Files:**
 - Modify: `app/media.py`
 - Test: `tests/test_media.py`
 
-- [ ] **Step 1: Viết test validation và kích thước cho đủ sáu lựa chọn**
+- [x] **Step 1: Viết test validation và kích thước cho đủ sáu lựa chọn**
 
 ```python
 @pytest.mark.parametrize(
@@ -1237,7 +1245,7 @@ def test_framing_rejects_invalid_requests(framing: Framing) -> None:
         framing.validate()
 ```
 
-- [ ] **Step 2: Viết test crop focus**
+- [x] **Step 2: Viết test crop focus**
 
 ```python
 def test_crop_box_moves_across_the_only_overflow_axis() -> None:
@@ -1251,7 +1259,7 @@ def test_crop_box_moves_across_the_only_overflow_axis() -> None:
     assert right[0] + right[2] <= 1920
 ```
 
-- [ ] **Step 3: Chạy test để xác nhận framing chưa tồn tại**
+- [x] **Step 3: Chạy test để xác nhận framing chưa tồn tại**
 
 Run:
 
@@ -1261,7 +1269,7 @@ python -m pytest tests/test_media.py -q
 
 Expected: FAIL import `Framing`, `frame_cap` hoặc `crop_box`.
 
-- [ ] **Step 4: Thêm model tối thiểu và constant**
+- [x] **Step 4: Thêm model tối thiểu và constant**
 
 ```python
 FRAME_CAPS = {
@@ -1291,7 +1299,7 @@ class Framing:
             raise ValueError("Crop focus must be between zero and one")
 ```
 
-- [ ] **Step 5: Implement kích thước không upscale và crop box số chẵn**
+- [x] **Step 5: Implement kích thước không upscale và crop box số chẵn**
 
 `crop_box(width, height, ratio, focus_x, focus_y)` trả `(x, y, crop_width,
 crop_height)`; nếu nguồn rộng hơn tỷ lệ đích thì crop ngang, nếu nguồn cao hơn thì
@@ -1328,7 +1336,7 @@ nguồn, rồi tính `crop_x = round((width - crop_width) * focus_x)` và tươn
 thước output crop gọi lại `_ratio_size(min(crop_width, cap_width),
 min(crop_height, cap_height), ratio)` nên không upscale và luôn đúng tỷ lệ.
 
-- [ ] **Step 6: Thêm `render_media` và giữ `normalize_media` là wrapper original**
+- [x] **Step 6: Thêm `render_media` và giữ `normalize_media` là wrapper original**
 
 ```python
 def normalize_media(source: Path, output: Path, **kwargs: object) -> MediaResult:
@@ -1358,7 +1366,7 @@ filter_graph = (
 
 Map `[v]` hoặc `0:v:0`, luôn map `0:a:0`, dùng `libx264`, AAC, `+faststart`; chỉ original tương thích mới được stream-copy.
 
-- [ ] **Step 7: Chạy media unit tests**
+- [x] **Step 7: Chạy media unit tests**
 
 Run:
 
@@ -1368,7 +1376,7 @@ python -m pytest tests/test_media.py -q
 
 Expected: PASS các test args/filter hiện có và test framing mới.
 
-- [ ] **Step 8: Commit**
+- [x] **Step 8: Commit**
 
 ```powershell
 git add app/media.py tests/test_media.py
@@ -1377,7 +1385,7 @@ git commit -m "feat: render videos into selectable aspect ratios"
 
 ### Task 5: Kiểm chứng framing bằng FFmpeg thật
 
-**Trạng thái:** Chưa bắt đầu. Phụ thuộc contract và phép tính của Task 4.
+**Trạng thái:** Sẵn sàng triển khai. Task 4 đã vượt qua review chất lượng.
 
 **Files:**
 - Modify tests: `tests/test_media.py`
