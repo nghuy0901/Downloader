@@ -9,7 +9,7 @@ import subprocess
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, BinaryIO, Literal
 
 import anyio
 from fastapi import FastAPI, HTTPException, Query, Request, Response
@@ -534,17 +534,38 @@ def _preview_stream_path(library: Library, preview_id: str, path: Path) -> Path:
     return expected
 
 
+class _OwnedStreamResponse(StreamingResponse):
+    def __init__(
+        self, handle: BinaryIO, start: int, length: int, **kwargs: Any
+    ) -> None:
+        self._handle = handle
+        super().__init__(_file_chunks(handle, start, length), **kwargs)
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self._handle.close()
+
+
 def _stream_path(path: Path, request: Request) -> Response:
-    size = path.stat().st_size
     headers = {"Accept-Ranges": "bytes"}
     if request.method == "HEAD":
+        size = path.stat().st_size
         headers["Content-Length"] = str(size)
         return Response(status_code=200, headers=headers, media_type="video/mp4")
+    handle = path.open("rb")
+    try:
+        size = os.fstat(handle.fileno()).st_size
+    except BaseException:
+        handle.close()
+        raise
     byte_range = _parse_range(request.headers.get("range"), size)
     if byte_range is None:
         start, end, status_code = 0, size - 1, 200
     elif byte_range is False:
         headers["Content-Range"] = f"bytes */{size}"
+        handle.close()
         return Response(status_code=416, headers=headers)
     else:
         start, end = byte_range
@@ -552,8 +573,10 @@ def _stream_path(path: Path, request: Request) -> Response:
         headers["Content-Range"] = f"bytes {start}-{end}/{size}"
     length = max(0, end - start + 1)
     headers["Content-Length"] = str(length)
-    return StreamingResponse(
-        _file_chunks(path, start, length),
+    return _OwnedStreamResponse(
+        handle,
+        start,
+        length,
         status_code=status_code,
         headers=headers,
         media_type="video/mp4",
@@ -602,19 +625,15 @@ def _range_number(value: str) -> int:
     return int(value.lstrip("0") or "0")
 
 
-async def _file_chunks(path: Path, start: int, length: int):
+async def _file_chunks(handle: BinaryIO, start: int, length: int):
     remaining = length
-    handle = await anyio.to_thread.run_sync(path.open, "rb")
-    try:
-        await anyio.to_thread.run_sync(handle.seek, start)
-        while remaining:
-            chunk = await anyio.to_thread.run_sync(handle.read, min(64 * 1024, remaining))
-            if not chunk:
-                break
-            remaining -= len(chunk)
-            yield chunk
-    finally:
-        handle.close()
+    await anyio.to_thread.run_sync(handle.seek, start)
+    while remaining:
+        chunk = await anyio.to_thread.run_sync(handle.read, min(64 * 1024, remaining))
+        if not chunk:
+            break
+        remaining -= len(chunk)
+        yield chunk
 
 
 def _ffmpeg_version() -> str:

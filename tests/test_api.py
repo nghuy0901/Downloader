@@ -1024,10 +1024,14 @@ def test_stream_closes_handle_on_asgi_disconnect(
             self.close_calls += 1
             super().close()
 
+        def fileno(self) -> int:
+            return 0
+
     path = tmp_path / "preview.mp4"
     path.write_bytes(b"x" * (128 * 1024))
     handle = SlowHandle(path.read_bytes())
     monkeypatch.setattr(Path, "open", lambda *_: handle)
+    monkeypatch.setattr(api_module.os, "fstat", lambda _: path.stat())
     request = api_module.Request({"type": "http", "method": "GET", "headers": []})
     response = api_module._stream_path(path, request)
 
@@ -1061,17 +1065,30 @@ def test_stream_does_not_open_handle_before_asgi_start_completes(
 ) -> None:
     from app import api as api_module
 
+    class TrackedHandle(io.BytesIO):
+        def __init__(self, value: bytes) -> None:
+            super().__init__(value)
+            self.close_calls = 0
+
+        def close(self) -> None:
+            self.close_calls += 1
+            super().close()
+
+        def fileno(self) -> int:
+            return 0
+
     path = tmp_path / "preview.mp4"
     path.write_bytes(b"preview")
     content = path.read_bytes()
-    opened: list[io.BytesIO] = []
+    opened: list[TrackedHandle] = []
 
-    def open_file(*_: object) -> io.BytesIO:
-        handle = io.BytesIO(content)
+    def open_file(*_: object) -> TrackedHandle:
+        handle = TrackedHandle(content)
         opened.append(handle)
         return handle
 
     monkeypatch.setattr(Path, "open", open_file)
+    monkeypatch.setattr(api_module.os, "fstat", lambda _: path.stat())
     request = api_module.Request({"type": "http", "method": "GET", "headers": []})
     response = api_module._stream_path(path, request)
 
@@ -1102,7 +1119,9 @@ def test_stream_does_not_open_handle_before_asgi_start_completes(
             pass
 
     asyncio.run(cancelled_start())
-    assert opened == []
+    assert len(opened) == 1
+    assert opened[0].closed
+    assert opened[0].close_calls == 1
 
 
 def test_stream_does_not_open_handle_when_asgi_start_send_fails(
@@ -1111,17 +1130,30 @@ def test_stream_does_not_open_handle_when_asgi_start_send_fails(
     from app import api as api_module
     from starlette.requests import ClientDisconnect
 
+    class TrackedHandle(io.BytesIO):
+        def __init__(self, value: bytes) -> None:
+            super().__init__(value)
+            self.close_calls = 0
+
+        def close(self) -> None:
+            self.close_calls += 1
+            super().close()
+
+        def fileno(self) -> int:
+            return 0
+
     path = tmp_path / "preview.mp4"
     path.write_bytes(b"preview")
     content = path.read_bytes()
-    opened: list[io.BytesIO] = []
+    opened: list[TrackedHandle] = []
 
-    def open_file(*_: object) -> io.BytesIO:
-        handle = io.BytesIO(content)
+    def open_file(*_: object) -> TrackedHandle:
+        handle = TrackedHandle(content)
         opened.append(handle)
         return handle
 
     monkeypatch.setattr(Path, "open", open_file)
+    monkeypatch.setattr(api_module.os, "fstat", lambda _: path.stat())
     request = api_module.Request({"type": "http", "method": "GET", "headers": []})
     response = api_module._stream_path(path, request)
 
@@ -1140,7 +1172,26 @@ def test_stream_does_not_open_handle_when_asgi_start_send_fails(
 
     with pytest.raises(ClientDisconnect):
         asyncio.run(failed_start())
-    assert opened == []
+    assert len(opened) == 1
+    assert opened[0].closed
+    assert opened[0].close_calls == 1
+
+
+def test_preview_stream_open_failure_returns_unavailable_before_success_response(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = preview_api_app(tmp_path)
+
+    def fail_open(*_: object, **__: object) -> None:
+        raise FileNotFoundError()
+
+    with TestClient(app) as client:
+        monkeypatch.setattr(Path, "open", fail_open)
+        response = client.get("/api/previews/preview-id/stream")
+
+    assert response.status_code == 404
+    assert response.json()["detail"]["code"] == "preview_unavailable"
+    assert "accept-ranges" not in response.headers
 
 
 @pytest.mark.parametrize("range_header", ["bytes=10-", "bytes=5-4", "bytes=-0", "bytes=0-1,3-4"])
