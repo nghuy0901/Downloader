@@ -331,11 +331,43 @@ def test_compose_binds_only_to_localhost_and_restarts_unless_stopped(tmp_path: P
             "host_ip": "127.0.0.1",
         }
     ]
+    assert service["environment"].get("LIBRARY_DISPLAY_ROOT") == str(library_root).replace("\\", "/")
     assert service["restart"] == "unless-stopped"
 
 
+@pytest.mark.parametrize(
+    ("parent_root_name", "parent_port_name", "parent_root", "parent_port"),
+    [
+        pytest.param(
+            "library_root",
+            "app_port",
+            "C:/wrong-parent-library",
+            "59999",
+            id="lowercase-nonempty",
+        ),
+        pytest.param("LIBRARY_ROOT", "APP_PORT", "", "", id="uppercase-empty"),
+    ],
+)
+@pytest.mark.parametrize(
+    "shell",
+    [
+        pytest.param("powershell", id="windows-powershell"),
+        pytest.param(
+            "pwsh",
+            id="powershell-7",
+            marks=pytest.mark.skipif(
+                shutil.which("pwsh") is None, reason="PowerShell 7 is unavailable"
+            ),
+        ),
+    ],
+)
 def test_setup_uses_the_selected_config_instead_of_parent_environment(
     tmp_path: Path,
+    parent_root_name: str,
+    parent_port_name: str,
+    parent_root: str,
+    parent_port: str,
+    shell: str,
 ) -> None:
     docker_path = shutil.which("docker")
     if not docker_path:
@@ -382,8 +414,8 @@ def test_setup_uses_the_selected_config_instead_of_parent_environment(
     env.update(
         {
             "PATH": f"{fake_bin};{env['PATH']}",
-            "library_root": "C:/wrong-parent-library",
-            "app_port": "59999",
+            parent_root_name: parent_root,
+            parent_port_name: parent_port,
         }
     )
     command = (
@@ -392,7 +424,7 @@ def test_setup_uses_the_selected_config_instead_of_parent_environment(
     )
     try:
         result = subprocess.run(
-            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command],
+            [shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command],
             check=False,
             capture_output=True,
             text=True,
@@ -410,7 +442,7 @@ def test_setup_uses_the_selected_config_instead_of_parent_environment(
     normalized_root = str(library_root).replace("\\", "/")
     assert service["volumes"][0]["source"].replace("$$", "$") == normalized_root
     assert service["ports"][0]["published"] == str(selected_port)
-    assert f"RESTORED=C:/wrong-parent-library|59999" in result.stdout
+    assert f"RESTORED={parent_root}|{parent_port}" in result.stdout
 
 
 @pytest.mark.parametrize(("cleanup_exit", "expect_rollback"), [(0, True), (41, False)])

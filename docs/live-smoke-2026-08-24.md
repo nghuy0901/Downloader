@@ -225,7 +225,7 @@ database hoặc log lớn nào được thêm vào Git.
 
 ## Xác minh HEAD sau hardening audio và setup
 
-HEAD `38d2d24` được xác minh lại sau các thay đổi bắt buộc audio và rollback an toàn
+HEAD `2a71b53` được xác minh lại sau các thay đổi bắt buộc audio, rollback an toàn
 cho `setup.ps1`.
 
 ### Automated và Docker
@@ -273,16 +273,64 @@ việc tuyên bố cả ba nền tảng pass lại trên HEAD tại thời đi�
 Project, container, network, image và thư viện tạm của lượt HEAD đều đã được xóa;
 không còn resource `lvdlverifyeb9eb16cc5` trên Docker.
 
-## Kiểm tra thủ công Windows còn mở
+## Kiểm tra Windows
 
 - Đã chạy một bản sao tạm của `setup.ps1 -SkipDocker -SkipBrowser`. Process hoạt
   động và chờ chọn folder, nhưng common dialog không được expose sang desktop
   session của Computer Use, nên không thể click/chọn folder để tạo bằng chứng
   manual đáng tin cậy. Process và toàn bộ thư mục tạm đã được xóa sau lần thử.
-- `%APPDATA%\Docker\settings-store.json` hiện báo `AutoStart=false`; registry vẫn
-  có entry Docker Desktop. Máy có sáu container ngoài phạm vi dự án đang chạy.
-  Restart Docker Desktop sẽ làm gián đoạn các container này, nên chưa thực hiện khi
-  chưa có xác nhận rõ ràng của người dùng.
-- Automated Docker tests đã chứng minh `restart: unless-stopped`, restart/recreate
-  container và persistence trong phạm vi Compose, nhưng không thay thế được kiểm
-  tra Docker Desktop restart hoặc một lần đăng nhập Windows mới.
+- Sau khi người dùng xác nhận, Docker Desktop AutoStart được bật; file settings báo
+  `AutoStart=true` cả trước và sau kiểm tra restart.
+- Deployment thật được tạo bằng `setup.ps1` tại `127.0.0.1:24827`, thư viện bind
+  mount nằm trong thư mục tạm riêng. Trước restart, container có ID bắt đầu bằng
+  `b1e2ad8e699e`, `StartedAt=2026-08-24T12:57:39.746342168Z`, trạng thái
+  `healthy` và restart policy `unless-stopped`.
+- Docker Desktop restart chuyển session từ
+  `d8e285e5-435c-4d6c-b1bc-bb35b9c12092` sang
+  `2bc84d3d-b0f4-440e-af06-f96de0a48837`. Container của tool tự chạy lại với
+  `StartedAt=2026-08-24T13:06:44.282315856Z`, trạng thái `healthy`; health endpoint
+  trả HTTP 200 với `{"status":"ok"}`.
+- Cả sáu container ngoài dự án đang chạy trước restart đều quay lại; các container
+  có health check đều đạt `healthy`, container không có health check ở trạng thái
+  `running`.
+- Port của tool vẫn chỉ bind `127.0.0.1:24827 -> 8000/tcp`. SQLite marker vẫn là
+  `(1, "missing", "Docker Desktop restart marker")`; file marker vẫn chứa
+  `restart-marker-2026-08-24`. SHA-256 database trước và sau restart cùng là
+  `8bcaa96a0f99a219999f47470007e95507c7fa37dbd8ab33f58b0ac0c20911d2`.
+- Kết quả này xác nhận `restart: unless-stopped` qua một lần Docker Desktop restart
+  thật. Việc Docker Desktop tự mở sau một lần đăng nhập Windows mới vẫn chưa được
+  kiểm tra trực tiếp; hộp chọn thư mục native cũng vẫn cần người dùng thao tác.
+
+## Deployment thật trên thư mục người dùng
+
+Người dùng chọn `C:\Workspaces\video\_downloaded`. Setup production dùng cổng đã
+lưu `34567`, tạo `Bank/`, `Used/`, `.downloader/thumbnails`, `.downloader/tmp` và
+SQLite `library.db` 20.480 byte.
+
+Lượt setup đầu tái hiện một lỗi chỉ có trên PowerShell 7 khi process cha chứa biến
+`APP_PORT` và `LIBRARY_ROOT` viết hoa với giá trị rỗng. `SetEnvironmentVariable`
+không loại bỏ entry khỏi PowerShell Environment Provider; Compose vì thế ưu tiên
+chuỗi rỗng hơn `.env`, container fail tại `int(APP_PORT)`. Setup rollback đúng:
+container/network lỗi được dọn và `.env` cũ được khôi phục.
+
+Fix dùng Environment Provider để loại bỏ key trước các lệnh Compose và khôi phục
+đúng trạng thái ban đầu trong `finally`. Test regression bao phủ Windows
+PowerShell/PowerShell 7, parent variable viết thường có giá trị và viết hoa rỗng.
+Một thiếu sót acceptance khác cũng được sửa: Compose truyền riêng
+`LIBRARY_DISPLAY_ROOT`, nên ứng dụng tiếp tục thao tác file qua `/library` nhưng UI
+Settings hiển thị đường dẫn Windows đã chọn.
+
+Xác minh sau fix:
+
+- Full suite: `297 passed, 12 skipped`, một cảnh báo deprecation có sẵn từ
+  `Starlette TestClient`.
+- `tests/test_setup_script.py`: `39 passed`.
+- `compileall`, `pip check`, `git diff --check`: pass.
+- Container `local-video-downloader-app-1`: `running`, `healthy`, policy
+  `unless-stopped`, bind `127.0.0.1:34567 -> 8000/tcp`.
+- Bind mount: `C:/Workspaces/video/_downloaded -> /library`, read-write.
+- `/health` trả `{"status":"ok"}`; `/api/settings` trả đúng host path, cổng,
+  `writable=true`, yt-dlp và FFmpeg version.
+- Browser live hiển thị Bank 0/Used 0, Settings có
+  `C:/Workspaces/video/_downloaded`; console không có warning/error.
+- Docker Desktop `AutoStart=true` vẫn được giữ nguyên.

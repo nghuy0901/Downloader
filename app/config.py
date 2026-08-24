@@ -14,6 +14,7 @@ class Settings:
     metadata_dir: Path
     thumbnails_dir: Path
     temp_dir: Path
+    library_display_root: str | None = None
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -27,4 +28,5 @@ class Settings:
             metadata_dir=metadata_dir,
             thumbnails_dir=metadata_dir / "thumbnails",
             temp_dir=metadata_dir / "tmp",
+            library_display_root=getenv("LIBRARY_DISPLAY_ROOT") or str(library_root),
         )

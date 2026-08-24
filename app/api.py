@@ -167,7 +167,7 @@ def install_routes(
     @app.get("/api/settings")
     def read_settings() -> dict[str, object]:
         return {
-            "library_root": str(library.root),
+            "library_root": settings.library_display_root or str(library.root),
             "localhost_url": f"http://127.0.0.1:{settings.app_port}",
             "app_port": settings.app_port,
             "yt_dlp_version": yt_dlp_version,

@@ -125,21 +125,9 @@ if (-not $SkipDocker) {
     $previousLibraryRootEnv = if ($hadLibraryRootEnv) { $processEnvironment[$libraryRootEnvName] } else { $null }
     $previousAppPortEnv = if ($hadAppPortEnv) { $processEnvironment[$appPortEnvName] } else { $null }
     $previousComposeProjectEnv = if ($hadComposeProjectEnv) { $processEnvironment[$composeProjectEnvName] } else { $null }
-    [System.Environment]::SetEnvironmentVariable(
-        $(if ($hadLibraryRootEnv) { $libraryRootEnvName } else { "LIBRARY_ROOT" }),
-        $null,
-        "Process"
-    )
-    [System.Environment]::SetEnvironmentVariable(
-        $(if ($hadComposeProjectEnv) { $composeProjectEnvName } else { "COMPOSE_PROJECT_NAME" }),
-        $null,
-        "Process"
-    )
-    [System.Environment]::SetEnvironmentVariable(
-        $(if ($hadAppPortEnv) { $appPortEnvName } else { "APP_PORT" }),
-        $null,
-        "Process"
-    )
+    Remove-Item -LiteralPath "Env:$(if ($hadLibraryRootEnv) { $libraryRootEnvName } else { 'LIBRARY_ROOT' })" -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath "Env:$(if ($hadComposeProjectEnv) { $composeProjectEnvName } else { 'COMPOSE_PROJECT_NAME' })" -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath "Env:$(if ($hadAppPortEnv) { $appPortEnvName } else { 'APP_PORT' })" -ErrorAction SilentlyContinue
     $composeUpAttempted = $false
     $hadActiveDeployment = $false
     $previousImageId = $null
@@ -159,8 +147,8 @@ if (-not $SkipDocker) {
         }
         finally {
             if (-not $envExisted) {
-                [System.Environment]::SetEnvironmentVariable("LIBRARY_ROOT", $null, "Process")
-                [System.Environment]::SetEnvironmentVariable("APP_PORT", $null, "Process")
+                Remove-Item -LiteralPath "Env:LIBRARY_ROOT" -ErrorAction SilentlyContinue
+                Remove-Item -LiteralPath "Env:APP_PORT" -ErrorAction SilentlyContinue
             }
         }
         if ($detectionExitCode -ne 0) {
@@ -309,21 +297,24 @@ if (-not $SkipDocker) {
         throw
     }
     finally {
-        [System.Environment]::SetEnvironmentVariable(
-            $(if ($hadLibraryRootEnv) { $libraryRootEnvName } else { "LIBRARY_ROOT" }),
-            $(if ($hadLibraryRootEnv) { $previousLibraryRootEnv } else { $null }),
-            "Process"
-        )
-        [System.Environment]::SetEnvironmentVariable(
-            $(if ($hadAppPortEnv) { $appPortEnvName } else { "APP_PORT" }),
-            $(if ($hadAppPortEnv) { $previousAppPortEnv } else { $null }),
-            "Process"
-        )
-        [System.Environment]::SetEnvironmentVariable(
-            $(if ($hadComposeProjectEnv) { $composeProjectEnvName } else { "COMPOSE_PROJECT_NAME" }),
-            $(if ($hadComposeProjectEnv) { $previousComposeProjectEnv } else { $null }),
-            "Process"
-        )
+        if ($hadLibraryRootEnv) {
+            [System.Environment]::SetEnvironmentVariable($libraryRootEnvName, $previousLibraryRootEnv, "Process")
+        }
+        else {
+            Remove-Item -LiteralPath "Env:LIBRARY_ROOT" -ErrorAction SilentlyContinue
+        }
+        if ($hadAppPortEnv) {
+            [System.Environment]::SetEnvironmentVariable($appPortEnvName, $previousAppPortEnv, "Process")
+        }
+        else {
+            Remove-Item -LiteralPath "Env:APP_PORT" -ErrorAction SilentlyContinue
+        }
+        if ($hadComposeProjectEnv) {
+            [System.Environment]::SetEnvironmentVariable($composeProjectEnvName, $previousComposeProjectEnv, "Process")
+        }
+        else {
+            Remove-Item -LiteralPath "Env:COMPOSE_PROJECT_NAME" -ErrorAction SilentlyContinue
+        }
     }
 }
 Write-Host "Địa chỉ ứng dụng: $url"

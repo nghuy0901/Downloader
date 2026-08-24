@@ -703,14 +703,19 @@ def test_thumbnail_serves_only_record_owned_managed_file(tmp_path: Path) -> None
 
 
 def test_settings_are_read_only_and_report_runtime_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    app = create_app(settings_for(tmp_path / "library"))
+    internal_root = tmp_path / "library"
+    display_root = r"C:\Workspaces\video\_downloaded"
+    monkeypatch.setenv("LIBRARY_ROOT", str(internal_root))
+    monkeypatch.setenv("LIBRARY_DISPLAY_ROOT", display_root)
+    monkeypatch.setenv("APP_PORT", "32123")
+    app = create_app()
     monkeypatch.setattr("app.api._ffmpeg_version", lambda: "ffmpeg test-version")
     with TestClient(app) as client:
         response = client.get("/api/settings")
         rejected = client.post("/api/settings", json={"app_port": 1})
 
         assert response.status_code == 200
-        assert response.json()["library_root"] == str(app.state.library.root)
+        assert response.json()["library_root"] == display_root
         assert response.json()["localhost_url"] == "http://127.0.0.1:32123"
         assert response.json()["app_port"] == 32123
         assert response.json()["yt_dlp_version"]
