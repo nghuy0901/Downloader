@@ -14,8 +14,8 @@
 > deployment thật đang chạy tại `127.0.0.1:34567` với thư mục
 > `C:\Workspaces\video\_downloaded`. Task 0-2 của Phase 7 đã hoàn tất và vượt qua
 > hai cổng review. Task 3 đã hoàn tất và vượt qua cả review đặc tả lẫn review chất
-> lượng mã. Task 4 cũng đã hoàn tất sau hai vòng sửa review. Task 5 là công việc
-> tiếp theo; Task 6-10 chưa bắt đầu. Còn kiểm tra hộp
+> lượng mã. Task 4 và Task 5 cũng đã hoàn tất sau các vòng sửa review trên cả
+> FFmpeg host và Docker. Task 6 là công việc tiếp theo; Task 7-10 chưa bắt đầu. Còn kiểm tra hộp
 > chọn thư mục native và một lần đăng nhập Windows thực tế ở bước nghiệm thu cuối.
 >
 > Cập nhật lần cuối: 2026-08-25
@@ -469,9 +469,9 @@ Công việc chỉ được coi là hoàn thành khi:
 | 1 | Instagram `/p/` và xác thực video đơn | Hoàn tất | `a940295`; review đặc tả và chất lượng đều đạt; 67 test tập trung đạt |
 | 2 | Migration nhiều bản tải | Hoàn tất | `30b101c`, `01438bd`; migration rollback và cấp `copy_number` đồng thời đã kiểm tra; 57 test tập trung đạt |
 | 3 | Tách inspect/reserve trong catalog | Hoàn tất | `546af45`; hai review đạt; reviewer chạy 94 test liên quan và stress concurrency 20 lần đều đạt |
-| 4 | Framing model và phép tính FFmpeg | Hoàn tất | `bb5fda1`, `c5f19a1`, `61f1d02`; hai review đạt; media 54 test và jobs 27 test đạt |
-| 5 | Kiểm chứng framing bằng FFmpeg thật | Sẵn sàng triển khai | Task 4 đã vượt qua đủ hai cổng review |
-| 6 | Vòng đời preview hai giai đoạn | Chưa bắt đầu | Phụ thuộc Task 3 và Task 5 |
+| 4 | Framing model và phép tính FFmpeg | Hoàn tất | `bb5fda1`, `c5f19a1`, `61f1d02`, `b0c2c03`; hai review đạt; host và Docker FFmpeg 7.1.5 đều pass |
+| 5 | Kiểm chứng framing bằng FFmpeg thật | Hoàn tất | `10bab0b`, `dae38a2`, `ea6c36a`; hai review đạt; ma trận 10/10, pixel focus và foreground geometry pass |
+| 6 | Vòng đời preview hai giai đoạn | Sẵn sàng triển khai | Task 3-5 đã vượt qua đủ hai cổng review |
 | 7 | Preview API và HTTP Range an toàn | Chưa bắt đầu | Phụ thuộc Task 6 |
 | 8 | Markup/CSS preview và crop helper | Chưa bắt đầu | Có thể triển khai sau khi contract Task 7 ổn định |
 | 9 | UI orchestration và xác nhận tải lại | Chưa bắt đầu | Phụ thuộc Task 7-8 |
@@ -493,18 +493,18 @@ Nếu reviewer phát hiện lỗi Critical/Important, cùng implementer của ta
 chạy lại test và được review lại trước khi tiếp tục. Task kế tiếp không được chạy
 song song với task đang triển khai hoặc đang sửa sau review.
 
-**Bước tiếp theo hiện tại:** giao Task 5 cho implementer mới, sau đó review đặc tả
-và review chất lượng trước khi bắt đầu Task 6.
+**Bước tiếp theo hiện tại:** giao Task 6 cho implementer mới, sau đó review đặc tả
+và review chất lượng trước khi bắt đầu Task 7.
 
 **Residual risk đã ghi nhận:** test catalog tại `tests/test_catalog.py` cho race
 insert hiện không còn ép đúng barrier sau khi flow chuyển sang `reserve_download`.
 Repository vẫn có test concurrency nguyên tử và đã qua stress 20 lần, nên đây là
 finding Minor; có thể siết lại khi task sau chạm vào cùng test hoặc trong regression cuối.
 
-Task 4 còn khoảng trống test Minor cho nguồn chỉ có rotation tag và việc xác nhận
-hướng focus ở mức pixel. Reviewer đã kiểm tra thủ công tag-only/negative rotation,
-ma trận `90/270°` với đủ năm tỷ lệ và canvas tối thiểu của từng tỷ lệ đều đạt; bổ
-sung test chống regression nếu Task 5 có fixture phù hợp mà không làm phình scope.
+Hai khoảng trống Minor của Task 4 đã được đóng trong Task 5: có test tag-only
+rotation fallback và test pixel-level xác nhận hướng crop. Test foreground geometry
+cũng chặn mutation kéo giãn nội dung; fixture đã được kiểm chứng trên FFmpeg 4.3 và
+FFmpeg 7.1.5.
 
 ### Bản đồ file
 
@@ -1205,9 +1205,9 @@ git commit -m "refactor: separate preview inspection from download records"
 
 ### Task 4: Xây framing model và phép tính FFmpeg
 
-**Trạng thái:** Hoàn tất tại `bb5fda1`, `c5f19a1` và `61f1d02`. Review đặc tả và
+**Trạng thái:** Hoàn tất tại `bb5fda1`, `c5f19a1`, `61f1d02` và `b0c2c03`. Review đặc tả và
 review chất lượng đều đạt sau khi sửa contract `ValueError`, rotation/display
-matrix và blur radius cho canvas nhỏ.
+matrix, blur radius cho canvas nhỏ và portability trên FFmpeg 7.1.5.
 
 **Files:**
 - Modify: `app/media.py`
@@ -1385,12 +1385,14 @@ git commit -m "feat: render videos into selectable aspect ratios"
 
 ### Task 5: Kiểm chứng framing bằng FFmpeg thật
 
-**Trạng thái:** Sẵn sàng triển khai. Task 4 đã vượt qua review chất lượng.
+**Trạng thái:** Hoàn tất tại `10bab0b`, `dae38a2` và `ea6c36a`. Review đặc tả và
+review chất lượng đều đạt; ma trận real FFmpeg, pixel focus, foreground geometry và
+fixture portability đều được xác minh trên host lẫn Docker.
 
 **Files:**
 - Modify tests: `tests/test_media.py`
 
-- [ ] **Step 1: Thêm fixture video có vùng màu để kiểm tra crop focus**
+- [x] **Step 1: Thêm fixture video có vùng màu để kiểm tra crop focus**
 
 Thêm helper cụ thể:
 
@@ -1418,7 +1420,7 @@ Render `1:1 crop` với `focus_x=0` và `focus_x=1`; dùng `ffmpeg -frames:v 1`
 đọc một frame của mỗi output và xác nhận màu trung bình của bản trái/bản phải khác
 nhau theo hướng mong đợi.
 
-- [ ] **Step 2: Thêm test tham số hóa cho mọi tỷ lệ và hai mode**
+- [x] **Step 2: Thêm test tham số hóa cho mọi tỷ lệ và hai mode**
 
 ```python
 @pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="FFmpeg tools are absent")
@@ -1438,7 +1440,7 @@ def test_real_ffmpeg_renders_bounded_ratio_with_audio(
     assert result.probe.audio_codec == "aac"
 ```
 
-- [ ] **Step 3: Chạy riêng real FFmpeg tests**
+- [x] **Step 3: Chạy riêng real FFmpeg tests**
 
 Run:
 
@@ -1448,7 +1450,7 @@ python -m pytest tests/test_media.py -q -k "real_ffmpeg"
 
 Expected: PASS; nếu crop focus sai, test màu frame phải FAIL trước khi sửa phép nội suy.
 
-- [ ] **Step 4: Commit test chứng minh media thực tế**
+- [x] **Step 4: Commit test chứng minh media thực tế**
 
 ```powershell
 git add tests/test_media.py
@@ -1457,7 +1459,7 @@ git commit -m "test: verify real FFmpeg aspect rendering"
 
 ### Task 6: Chuyển DownloadManager thành vòng đời preview hai giai đoạn
 
-**Trạng thái:** Chưa bắt đầu. Phụ thuộc Task 3 và kết quả media thực tế của Task 5.
+**Trạng thái:** Sẵn sàng triển khai. Task 3 và Task 5 đã vượt qua review chất lượng.
 
 **Files:**
 - Modify: `app/jobs.py`
