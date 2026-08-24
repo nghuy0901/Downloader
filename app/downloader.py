@@ -110,6 +110,28 @@ def _remove_serialized_cookies(value: object) -> None:
             _remove_serialized_cookies(item)
 
 
+def _copy_info_containers(
+    value: object, memo: dict[int, object] | None = None
+) -> object:
+    memo = {} if memo is None else memo
+    existing = memo.get(id(value))
+    if existing is not None:
+        return existing
+    if isinstance(value, dict):
+        copied: dict[object, object] = {}
+        memo[id(value)] = copied
+        copied.update(
+            (key, _copy_info_containers(item, memo)) for key, item in value.items()
+        )
+        return copied
+    if isinstance(value, list):
+        copied_list: list[object] = []
+        memo[id(value)] = copied_list
+        copied_list.extend(_copy_info_containers(item, memo) for item in value)
+        return copied_list
+    return value
+
+
 def select_download_formats(context: dict[str, Any]) -> Iterator[dict[str, Any]]:
     """Select one bounded source, preferring browser-compatible codecs and containers."""
     formats = context.get("formats") or []
@@ -193,7 +215,7 @@ def _download_media(
             if info is None:
                 client.extract_info(url, download=True)
             else:
-                client.process_ie_result(info, download=True)
+                client.process_ie_result(_copy_info_containers(info), download=True)
     except MediaDownloadError:
         raise
     except Exception as error:

@@ -1,4 +1,4 @@
-from copy import copy, deepcopy
+from copy import deepcopy
 from dataclasses import asdict, fields
 from gc import collect
 from inspect import signature
@@ -157,7 +157,7 @@ def test_extract_metadata_uses_metadata_only_client_options(monkeypatch: pytest.
 
 
 def test_extract_metadata_removes_ytdlp_serialized_cookie_fields(
-    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     serialized_cookie = "sessionid=fresh-session; Domain=.tiktok.com; Path=/; Secure"
     captured: dict[str, dict[str, object]] = {}
@@ -199,6 +199,16 @@ def test_extract_metadata_removes_ytdlp_serialized_cookie_fields(
             captured["returned"] = processed
             return processed
 
+    class DownloadYDL(base_client):
+        def extract_info(self, *_: object, **__: object) -> dict[str, object]:
+            raise AssertionError("download must not extract the URL a second time")
+
+        def process_info(self, _: dict[str, object]) -> None:
+            captured["download_cookie"] = {
+                "value": next(iter(self.cookiejar)).value,
+            }
+            (tmp_path / "job" / "123.mp4").write_bytes(b"media")
+
     monkeypatch.setattr(downloader_module.yt_dlp, "YoutubeDL", ControlledYDL)
 
     metadata = extract_metadata("https://www.tiktok.com/@creator/video/123")
@@ -216,13 +226,39 @@ def test_extract_metadata_removes_ytdlp_serialized_cookie_fields(
     assert "fresh-session" not in json_dumps(asdict(metadata), default=str)
 
     cookies = downloader_module._take_download_cookies(metadata)
-    with base_client({"quiet": True, "no_warnings": True}) as download_client:
-        for cookie in cookies:
-            download_client.cookiejar.set_cookie(copy(cookie))
-        reprocessed = download_client.process_ie_result(deepcopy(info), download=False)
+    output = downloader_module._download_media(
+        metadata.canonical_url,
+        tmp_path / "job",
+        info=info,
+        cookies=cookies,
+        client_factory=DownloadYDL,
+    )
 
-    assert reprocessed["cookies"] == serialized_cookie
-    assert reprocessed["formats"][0]["cookies"] == serialized_cookie
+    assert output.name == "123.mp4"
+    assert captured["download_cookie"] == {"value": "fresh-session"}
+    assert metadata.download_info is info
+    assert "cookies" not in info
+    assert "cookies" not in info["formats"][0]  # type: ignore[index]
+    assert "fresh-session" not in json_dumps(asdict(metadata), default=str)
+    assert b"fresh-session" not in pickle_dumps(metadata)
+
+
+def test_info_container_copy_is_cycle_safe_and_preserves_opaque_leaves() -> None:
+    class Opaque:
+        def __deepcopy__(self, _: object) -> object:
+            raise AssertionError("opaque leaves must not be deep-copied")
+
+    opaque = Opaque()
+    info: dict[str, object] = {"formats": [{"opaque": opaque}]}
+    info["cycle"] = info
+
+    copied = downloader_module._copy_info_containers(info)
+
+    assert copied is not info
+    assert copied["formats"] is not info["formats"]
+    assert copied["formats"][0] is not info["formats"][0]  # type: ignore[index]
+    assert copied["formats"][0]["opaque"] is opaque  # type: ignore[index]
+    assert copied["cycle"] is copied
 
 
 def test_extracted_cookie_state_is_copied_into_the_reused_info_download(
@@ -514,8 +550,11 @@ def test_download_media_processes_reused_info_without_extracting_again(tmp_path:
     )
 
     options = captured["options"]
+    processed_info = captured["info"]
     assert output == tmp_path / "job" / "123.mp4"
-    assert captured["info"] is raw_info
+    assert processed_info == raw_info
+    assert processed_info is not raw_info
+    assert processed_info["formats"] is not raw_info["formats"]  # type: ignore[index]
     assert captured["download"] is True
     assert options["format"] is select_download_formats  # type: ignore[index]
     assert options["outtmpl"] == str(tmp_path / "job" / "%(id)s.%(ext)s")  # type: ignore[index]
