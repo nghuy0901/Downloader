@@ -1031,6 +1031,80 @@ def test_download_busy_tab_adopts_current_without_erasing_shared_handle() -> Non
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="Node is unavailable")
+def test_valid_post_response_reconciles_newer_tab_starting_marker() -> None:
+    result = run_ui_mutation_scenario(
+        r"""
+(async () => {
+  const key = 'local-video-downloader.preview.v1';
+  const storage = memoryStorage();
+  let resolveFirstPost = null;
+  let resolveSecondPost = null;
+  const firstPost = new Promise(resolve => { resolveFirstPost = resolve; });
+  const secondPost = new Promise(resolve => { resolveSecondPost = resolve; });
+  const live = { ...ready('shared/id'), url: 'https://youtu.be/first' };
+  const first = await boot(async (path) => {
+    if (path.startsWith('/api/videos?')) return response({ items: [], total: 0, counts: { bank: 0, used: 0 } });
+    if (path === '/api/previews') return firstPost;
+    if (path === '/api/previews/current') return response(live);
+    throw new Error(`Unexpected first request ${path}`);
+  }, { storage, now: () => 1000 });
+  const second = await boot(async (path) => {
+    if (path.startsWith('/api/videos?')) return response({ items: [], total: 0, counts: { bank: 0, used: 0 } });
+    if (path === '/api/previews') return secondPost;
+    if (path === '/api/previews/current') return response(live);
+    throw new Error(`Unexpected second request ${path}`);
+  }, { storage, now: () => 1001 });
+
+  const firstSubmit = first.submit('https://youtu.be/first');
+  const firstMarker = JSON.parse(storage.snapshot()[key]);
+  const secondSubmit = second.submit('https://youtu.be/second');
+  const secondMarker = JSON.parse(storage.snapshot()[key]);
+  resolveFirstPost(response(live, 202));
+  await firstSubmit;
+  resolveSecondPost(apiError('download_busy', 409));
+  await secondSubmit;
+
+  process.stdout.write(JSON.stringify({
+    firstMarker,
+    secondMarker,
+    stored: JSON.parse(storage.snapshot()[key]),
+    firstRequests: first.requests.filter(request => request.path.startsWith('/api/previews')).map(request => `${request.method} ${request.path}`),
+    secondRequests: second.requests.filter(request => request.path.startsWith('/api/previews')).map(request => `${request.method} ${request.path}`),
+    firstSource: first.elements['preview-video'].getAttribute('src'),
+    secondSource: second.elements['preview-video'].getAttribute('src'),
+    firstPanelHidden: first.elements['preview-panel'].hidden,
+    secondPanelHidden: second.elements['preview-panel'].hidden,
+    firstInputDisabled: first.elements['download-url'].disabled,
+    secondInputDisabled: second.elements['download-url'].disabled,
+  }));
+})();
+"""
+    )
+
+    assert result == {
+        "firstMarker": {
+            "state": "starting",
+            "url": "https://youtu.be/first",
+            "startedAt": 1000,
+        },
+        "secondMarker": {
+            "state": "starting",
+            "url": "https://youtu.be/second",
+            "startedAt": 1001,
+        },
+        "stored": {"previewId": "shared/id", "url": "https://youtu.be/first"},
+        "firstRequests": ["POST /api/previews", "GET /api/previews/current"],
+        "secondRequests": ["POST /api/previews", "GET /api/previews/current"],
+        "firstSource": "/api/previews/shared%2Fid/stream",
+        "secondSource": "/api/previews/shared%2Fid/stream",
+        "firstPanelHidden": False,
+        "secondPanelHidden": False,
+        "firstInputDisabled": True,
+        "secondInputDisabled": True,
+    }
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node is unavailable")
 def test_ambiguous_post_error_discovers_and_adopts_current_preview() -> None:
     result = run_ui_mutation_scenario(
         r"""

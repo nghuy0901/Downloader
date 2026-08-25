@@ -199,23 +199,23 @@
     if (matches) discardStoredPreview();
   }
 
-  async function restoreStoredPreview() {
-    const stored = readStoredPreview();
-    if (!stored) return;
+  async function restoreStoredPreview(stored = readStoredPreview()) {
+    if (!stored) return false;
     if (stored.state === "starting") {
       const deadline = Math.min(
         stored.startedAt + previewDiscoveryWindowMs, Date.now() + previewDiscoveryWindowMs
       );
       if (Date.now() >= deadline) {
         removeStoredPreview(stored);
-        return;
+        return false;
       }
       beginPreviewRecovery(stored.url, true);
       const requestId = ++state.previewRequest;
       await discoverCurrentPreview(stored, requestId, deadline);
-      return;
+      return true;
     }
     await restoreKnownPreview(stored);
+    return true;
   }
 
   function beginPreviewRecovery(url, submitting) {
@@ -392,7 +392,10 @@
       state.previewId = snapshot.preview_id;
       if (!storePreview(snapshot.preview_id, url, marker)) {
         const latest = readStoredPreview();
-        if (latest && latest.previewId) await restoreKnownPreview(latest);
+        state.previewId = null;
+        if (!await restoreStoredPreview(latest)) {
+          resetPreviewSession({ focusUrl: true, clearUrl: false });
+        }
         return;
       }
       setNotice(el["download-notice"], "");
