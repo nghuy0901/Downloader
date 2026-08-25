@@ -4,6 +4,8 @@
   const helpers = globalThis.DownloadUI;
   const previewStorageKey = "local-video-downloader.preview.v1";
   const previewDiscoveryWindowMs = 12000;
+  let previewStorageReadable = true;
+  let previewStorageWritable = true;
   const platformNames = { youtube: "YouTube", instagram: "Instagram", tiktok: "TikTok" };
   const errorNames = {
     unsupported_url: "Liên kết này không thuộc TikTok, video Instagram hoặc YouTube.",
@@ -45,6 +47,7 @@
     previewFinalizing: false,
     previewConfirming: false,
     confirmedDuplicateId: null,
+    confirmedDuplicateDeadline: null,
     drag: null,
     displayedProgress: 0,
     lastFocus: null,
@@ -121,8 +124,10 @@
     try {
       raw = window.localStorage.getItem(previewStorageKey);
     } catch (_) {
+      previewStorageReadable = false;
       return null;
     }
+    previewStorageReadable = true;
     if (raw === null) return null;
     try {
       const stored = JSON.parse(raw);
@@ -154,7 +159,10 @@
   function writeStoredPreview(stored) {
     try {
       window.localStorage.setItem(previewStorageKey, JSON.stringify(stored));
-    } catch (_) { /* Preview remains usable when browser storage is unavailable. */ }
+      previewStorageWritable = true;
+    } catch (_) {
+      previewStorageWritable = false;
+    }
   }
 
   function discardStoredPreview() {
@@ -168,6 +176,11 @@
       && first.url === second.url && first.startedAt === second.startedAt
       && Boolean(first.allowDuplicate) === Boolean(second.allowDuplicate)
       && (first.confirmedDuplicateId || "") === (second.confirmedDuplicateId || "");
+  }
+
+  function sameLiveStartingPreview(first, second) {
+    return sameStartingPreview(first, second)
+      && Date.now() < second.startedAt + previewDiscoveryWindowMs;
   }
 
   function storeStartingPreview(url, replacePreviewId, allowDuplicate) {
@@ -184,8 +197,12 @@
 
   function storePreview(previewId, url, expectedMarker) {
     const stored = readStoredPreview();
-    if (stored && stored.previewId && stored.previewId !== previewId) return false;
-    if (stored && stored.state === "starting" && !sameStartingPreview(stored, expectedMarker)) return false;
+    if (stored && stored.previewId && stored.previewId !== previewId
+        && (!expectedMarker || !expectedMarker.recoverKnownDuplicate
+            || stored.previewId !== expectedMarker.confirmedDuplicateId)) return false;
+    if (expectedMarker && !stored && previewStorageReadable && previewStorageWritable) return false;
+    if (stored && stored.state === "starting"
+        && !sameLiveStartingPreview(stored, expectedMarker)) return false;
     writeStoredPreview({ previewId, url });
     return true;
   }
@@ -209,6 +226,8 @@
         removeStoredPreview(stored);
         return false;
       }
+      state.confirmedDuplicateId = stored.allowDuplicate ? stored.confirmedDuplicateId : null;
+      state.confirmedDuplicateDeadline = stored.allowDuplicate ? deadline : null;
       beginPreviewRecovery(stored.url, true);
       const requestId = ++state.previewRequest;
       if (deferDiscovery) scheduleCurrentDiscovery(stored, requestId, deadline);
@@ -216,6 +235,22 @@
       return true;
     }
     await restoreKnownPreview(stored);
+    return true;
+  }
+
+  async function handoffStoredPreview(expectedMarker, deferDiscovery = false, currentPreviewId = null) {
+    const latest = readStoredPreview();
+    if (!previewStorageReadable || (!latest && !previewStorageWritable)) return false;
+    if (currentPreviewId && latest && latest.previewId === currentPreviewId) return false;
+    if (expectedMarker && expectedMarker.recoverKnownDuplicate && latest
+        && latest.previewId === expectedMarker.confirmedDuplicateId) return false;
+    const unchanged = expectedMarker
+      ? sameStartingPreview(latest, expectedMarker)
+      : latest === null;
+    if (unchanged) return false;
+    if (!await restoreStoredPreview(latest, deferDiscovery)) {
+      resetPreviewSession({ focusUrl: true, clearUrl: false });
+    }
     return true;
   }
 
@@ -271,7 +306,13 @@
       const url = typeof snapshot.url === "string" && snapshot.url.trim()
         ? snapshot.url.trim() : state.previewUrl;
       if (!previewId) throw new Error("Current preview has no identifier");
+      if (marker && marker.recoverKnownDuplicate && Date.now() >= deadline) {
+        if (await handoffStoredPreview(marker, true)) return;
+        abandonPreviewStart(fallbackError);
+        return;
+      }
       if (snapshot.stage === "duplicate" && marker && marker.allowDuplicate) {
+        if (await handoffStoredPreview(marker, true)) return;
         if (Date.now() < deadline) {
           setNotice(el["download-notice"], "Đang tìm lại phiên tải đã xác nhận…", "error");
           scheduleCurrentDiscovery(marker, requestId, deadline, fallbackError);
@@ -281,9 +322,10 @@
         }
         return;
       }
+      if (await handoffStoredPreview(marker, true, previewId)) return;
       if (!storePreview(previewId, url, marker)) {
-        const latest = readStoredPreview();
-        if (!await restoreStoredPreview(latest, true)) {
+        if (!await handoffStoredPreview(marker, true, previewId)) {
+          removeStoredPreview(marker);
           resetPreviewSession({ focusUrl: true, clearUrl: false });
         }
         return;
@@ -297,11 +339,7 @@
       await renderPreviewSnapshot(snapshot, previewId, requestId);
     } catch (error) {
       if (requestId !== state.previewRequest || state.previewId) return;
-      const latest = readStoredPreview();
-      if (!marker && latest && latest.previewId) {
-        await restoreKnownPreview(latest);
-        return;
-      }
+      if (await handoffStoredPreview(marker, true)) return;
       if (Date.now() < deadline) {
         setNotice(el["download-notice"], "Đang tìm lại phiên xem trước…", "error");
         scheduleCurrentDiscovery(marker, requestId, deadline, fallbackError);
@@ -322,6 +360,8 @@
   function abandonPreviewStart(error) {
     state.previewSubmitting = false;
     state.previewStage = null;
+    state.confirmedDuplicateId = null;
+    state.confirmedDuplicateDeadline = null;
     el["preview-panel"].hidden = true;
     el["job-card"].hidden = true;
     setNotice(
@@ -379,7 +419,12 @@
     state.previewUrl = url;
     state.previewSubmitting = true;
     state.previewFinalizing = false;
-    if (!allowDuplicate) state.confirmedDuplicateId = null;
+    if (allowDuplicate) {
+      state.confirmedDuplicateDeadline = (marker ? marker.startedAt : Date.now()) + previewDiscoveryWindowMs;
+    } else {
+      state.confirmedDuplicateId = null;
+      state.confirmedDuplicateDeadline = null;
+    }
     state.displayedProgress = 0;
     el["preview-panel"].hidden = true;
     updateDownloadButton();
@@ -511,7 +556,27 @@
 
   async function confirmDuplicate(snapshot, previewId, requestId) {
     stopPreviewPolling();
-    if (state.previewConfirming || state.confirmedDuplicateId === previewId) return;
+    if (state.previewConfirming) return;
+    if (state.confirmedDuplicateId === previewId) {
+      const deadline = state.confirmedDuplicateDeadline;
+      beginPreviewRecovery(state.previewUrl, true);
+      const recoveryRequestId = ++state.previewRequest;
+      if (Number.isFinite(deadline) && Date.now() < deadline) {
+        const marker = {
+          state: "starting",
+          url: state.previewUrl,
+          startedAt: deadline - previewDiscoveryWindowMs,
+          allowDuplicate: true,
+          confirmedDuplicateId: previewId,
+          recoverKnownDuplicate: true,
+        };
+        setNotice(el["download-notice"], "Đang tìm lại phiên tải đã xác nhận…", "error");
+        scheduleCurrentDiscovery(marker, recoveryRequestId, deadline);
+      } else {
+        abandonPreviewStart();
+      }
+      return;
+    }
     state.previewConfirming = true;
     state.confirmedDuplicateId = previewId;
     const confirmed = window.confirm(helpers.duplicateConfirmationMessage(snapshot.location));
@@ -816,6 +881,7 @@
     state.previewFinalizing = false;
     state.previewConfirming = false;
     state.confirmedDuplicateId = null;
+    state.confirmedDuplicateDeadline = null;
     state.drag = null;
     state.displayedProgress = 0;
     el["preview-panel"].hidden = true;

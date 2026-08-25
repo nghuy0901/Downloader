@@ -1191,6 +1191,550 @@ def test_current_reconciliation_reschedules_for_newer_starting_marker() -> None:
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="Node is unavailable")
+def test_current_error_hands_off_to_newer_known_preview() -> None:
+    result = run_ui_mutation_scenario(
+        r"""
+(async () => {
+  const key = 'local-video-downloader.preview.v1';
+  const marker = { state: 'starting', url: 'https://youtu.be/old', startedAt: 1000 };
+  const storage = memoryStorage({ [key]: JSON.stringify(marker) });
+  let resolveCurrent = null;
+  const current = new Promise(resolve => { resolveCurrent = resolve; });
+  const app = await boot(async (path) => {
+    if (path.startsWith('/api/videos?')) return response({ items: [], total: 0, counts: { bank: 0, used: 0 } });
+    if (path === '/api/previews/current') return current;
+    if (path === '/api/previews/new%2Fid') return response({ ...ready('new/id'), url: 'https://youtu.be/new' });
+    throw new Error(`Unexpected request ${path}`);
+  }, { storage, now: () => 1000 });
+  storage.setItem(key, JSON.stringify({ previewId: 'new/id', url: 'https://youtu.be/new' }));
+  resolveCurrent(apiError('preview_not_found', 404));
+  for (let index = 0; index < 32; index += 1) await Promise.resolve();
+  process.stdout.write(JSON.stringify({
+    stored: JSON.parse(storage.snapshot()[key]),
+    requests: app.requests.filter(request => request.path.startsWith('/api/previews')).map(request => `${request.method} ${request.path}`),
+    source: app.elements['preview-video'].getAttribute('src'),
+    panelHidden: app.elements['preview-panel'].hidden,
+    inputDisabled: app.elements['download-url'].disabled,
+    timerCount: app.timers.size,
+  }));
+})();
+"""
+    )
+
+    assert result == {
+        "stored": {"previewId": "new/id", "url": "https://youtu.be/new"},
+        "requests": ["GET /api/previews/current", "GET /api/previews/new%2Fid"],
+        "source": "/api/previews/new%2Fid/stream",
+        "panelHidden": False,
+        "inputDisabled": True,
+        "timerCount": 0,
+    }
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node is unavailable")
+def test_current_error_hands_off_to_newer_marker_deadline() -> None:
+    result = run_ui_mutation_scenario(
+        r"""
+(async () => {
+  const key = 'local-video-downloader.preview.v1';
+  const oldMarker = { state: 'starting', url: 'https://youtu.be/old', startedAt: 1000 };
+  const storage = memoryStorage({ [key]: JSON.stringify(oldMarker) });
+  let now = 1000;
+  let resolveCurrent = null;
+  let currentCalls = 0;
+  const current = new Promise(resolve => { resolveCurrent = resolve; });
+  const app = await boot(async (path) => {
+    if (path.startsWith('/api/videos?')) return response({ items: [], total: 0, counts: { bank: 0, used: 0 } });
+    if (path === '/api/previews/current') {
+      currentCalls += 1;
+      return currentCalls === 1 ? current : apiError('preview_not_found', 404);
+    }
+    throw new Error(`Unexpected request ${path}`);
+  }, { storage, now: () => now });
+  now = 5000;
+  const newMarker = { state: 'starting', url: 'https://youtu.be/new', startedAt: now };
+  storage.setItem(key, JSON.stringify(newMarker));
+  resolveCurrent(apiError('preview_not_found', 404));
+  for (let index = 0; index < 32; index += 1) await Promise.resolve();
+  const timerAfterHandoff = app.timers.size;
+  now = 13001;
+  await app.runNextTimer();
+  const timerAfterOldDeadline = app.timers.size;
+  now = 17001;
+  await app.runNextTimer();
+  process.stdout.write(JSON.stringify({
+    storage: storage.snapshot(),
+    requests: app.requests.filter(request => request.path.startsWith('/api/previews')).map(request => `${request.method} ${request.path}`),
+    currentCalls,
+    timerAfterHandoff,
+    timerAfterOldDeadline,
+    timerAfterNewDeadline: app.timers.size,
+    inputDisabled: app.elements['download-url'].disabled,
+    panelHidden: app.elements['preview-panel'].hidden,
+  }));
+})();
+"""
+    )
+
+    assert result == {
+        "storage": {},
+        "requests": [
+            "GET /api/previews/current",
+            "GET /api/previews/current",
+            "GET /api/previews/current",
+        ],
+        "currentCalls": 3,
+        "timerAfterHandoff": 1,
+        "timerAfterOldDeadline": 1,
+        "timerAfterNewDeadline": 0,
+        "inputDisabled": False,
+        "panelHidden": True,
+    }
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node is unavailable")
+@pytest.mark.parametrize("replacement", [None, "not-json"])
+def test_current_error_unlocks_when_expected_marker_disappears(replacement: str | None) -> None:
+    replacement_js = "storage.removeItem(key);" if replacement is None else "storage.setItem(key, 'not-json');"
+    result = run_ui_mutation_scenario(
+        f"""
+(async () => {{
+  const key = 'local-video-downloader.preview.v1';
+  const marker = {{ state: 'starting', url: 'https://youtu.be/old', startedAt: 1000 }};
+  const storage = memoryStorage({{ [key]: JSON.stringify(marker) }});
+  let resolveCurrent = null;
+  const current = new Promise(resolve => {{ resolveCurrent = resolve; }});
+  const app = await boot(async (path) => {{
+    if (path.startsWith('/api/videos?')) return response({{ items: [], total: 0, counts: {{ bank: 0, used: 0 }} }});
+    if (path === '/api/previews/current') return current;
+    throw new Error(`Unexpected request ${{path}}`);
+  }}, {{ storage, now: () => 1000 }});
+  {replacement_js}
+  resolveCurrent(apiError('preview_not_found', 404));
+  for (let index = 0; index < 32; index += 1) await Promise.resolve();
+  process.stdout.write(JSON.stringify({{
+    storage: storage.snapshot(),
+    requests: app.requests.filter(request => request.path.startsWith('/api/previews')).map(request => `${{request.method}} ${{request.path}}`),
+    timerCount: app.timers.size,
+    inputDisabled: app.elements['download-url'].disabled,
+    panelHidden: app.elements['preview-panel'].hidden,
+  }}));
+}})();
+"""
+    )
+
+    assert result == {
+        "storage": {},
+        "requests": ["GET /api/previews/current"],
+        "timerCount": 0,
+        "inputDisabled": False,
+        "panelHidden": True,
+    }
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node is unavailable")
+@pytest.mark.parametrize("replacement", ["removed", "corrupt", "expired"])
+def test_current_success_does_not_resurrect_invalid_expected_marker(replacement: str) -> None:
+    replacement_js = {
+        "removed": "storage.removeItem(key);",
+        "corrupt": "storage.setItem(key, 'not-json');",
+        "expired": "now = 13001;",
+    }[replacement]
+    result = run_ui_mutation_scenario(
+        f"""
+(async () => {{
+  const key = 'local-video-downloader.preview.v1';
+  const marker = {{ state: 'starting', url: 'https://youtu.be/old', startedAt: 1000 }};
+  const storage = memoryStorage({{ [key]: JSON.stringify(marker) }});
+  let now = 1000;
+  let resolveCurrent = null;
+  const current = new Promise(resolve => {{ resolveCurrent = resolve; }});
+  const app = await boot(async (path) => {{
+    if (path.startsWith('/api/videos?')) return response({{ items: [], total: 0, counts: {{ bank: 0, used: 0 }} }});
+    if (path === '/api/previews/current') return current;
+    throw new Error(`Unexpected request ${{path}}`);
+  }}, {{ storage, now: () => now }});
+  {replacement_js}
+  resolveCurrent(response({{ ...ready('old/id'), url: 'https://youtu.be/old' }}));
+  for (let index = 0; index < 32; index += 1) await Promise.resolve();
+  process.stdout.write(JSON.stringify({{
+    storage: storage.snapshot(),
+    requests: app.requests.filter(request => request.path.startsWith('/api/previews')).map(request => `${{request.method}} ${{request.path}}`),
+    source: app.elements['preview-video'].getAttribute('src'),
+    timerCount: app.timers.size,
+    inputDisabled: app.elements['download-url'].disabled,
+    panelHidden: app.elements['preview-panel'].hidden,
+  }}));
+}})();
+"""
+    )
+
+    assert result == {
+        "storage": {},
+        "requests": ["GET /api/previews/current"],
+        "source": None,
+        "timerCount": 0,
+        "inputDisabled": False,
+        "panelHidden": True,
+    }
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node is unavailable")
+def test_confirmed_duplicate_discovery_hands_off_newer_known_preview() -> None:
+    result = run_ui_mutation_scenario(
+        r"""
+(async () => {
+  const key = 'local-video-downloader.preview.v1';
+  const marker = {
+    state: 'starting',
+    url: 'https://youtu.be/duplicate',
+    startedAt: 1000,
+    allowDuplicate: true,
+    confirmedDuplicateId: 'duplicate/id',
+  };
+  const storage = memoryStorage({ [key]: JSON.stringify(marker) });
+  let resolveCurrent = null;
+  let confirms = 0;
+  const current = new Promise(resolve => { resolveCurrent = resolve; });
+  const app = await boot(async (path) => {
+    if (path.startsWith('/api/videos?')) return response({ items: [], total: 0, counts: { bank: 0, used: 0 } });
+    if (path === '/api/previews/current') return current;
+    if (path === '/api/previews/new%2Fid') return response({ ...ready('new/id'), url: 'https://youtu.be/new' });
+    throw new Error(`Unexpected request ${path}`);
+  }, {
+    storage,
+    now: () => 1000,
+    confirm() { confirms += 1; return true; },
+  });
+  storage.setItem(key, JSON.stringify({ previewId: 'new/id', url: 'https://youtu.be/new' }));
+  resolveCurrent(response({
+    stage: 'duplicate',
+    preview_id: 'duplicate/id',
+    url: 'https://youtu.be/duplicate',
+    location: 'bank',
+  }));
+  for (let index = 0; index < 32; index += 1) await Promise.resolve();
+  process.stdout.write(JSON.stringify({
+    stored: JSON.parse(storage.snapshot()[key]),
+    requests: app.requests.filter(request => request.path.startsWith('/api/previews')).map(request => `${request.method} ${request.path}`),
+    confirms,
+    source: app.elements['preview-video'].getAttribute('src'),
+    timerCount: app.timers.size,
+    panelHidden: app.elements['preview-panel'].hidden,
+  }));
+})();
+"""
+    )
+
+    assert result == {
+        "stored": {"previewId": "new/id", "url": "https://youtu.be/new"},
+        "requests": ["GET /api/previews/current", "GET /api/previews/new%2Fid"],
+        "confirms": 0,
+        "source": "/api/previews/new%2Fid/stream",
+        "timerCount": 0,
+        "panelHidden": False,
+    }
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node is unavailable")
+def test_confirmed_duplicate_discovery_hands_off_same_known_preview_id() -> None:
+    result = run_ui_mutation_scenario(
+        r"""
+(async () => {
+  const key = 'local-video-downloader.preview.v1';
+  const marker = {
+    state: 'starting',
+    url: 'https://youtu.be/duplicate',
+    startedAt: 1000,
+    allowDuplicate: true,
+    confirmedDuplicateId: 'duplicate/id',
+  };
+  const storage = memoryStorage({ [key]: JSON.stringify(marker) });
+  let resolveCurrent = null;
+  let confirms = 0;
+  const current = new Promise(resolve => { resolveCurrent = resolve; });
+  const app = await boot(async (path) => {
+    if (path.startsWith('/api/videos?')) return response({ items: [], total: 0, counts: { bank: 0, used: 0 } });
+    if (path === '/api/previews/current') return current;
+    if (path === '/api/previews/duplicate%2Fid') {
+      return response({ ...ready('duplicate/id'), url: 'https://youtu.be/duplicate' });
+    }
+    throw new Error(`Unexpected request ${path}`);
+  }, {
+    storage,
+    now: () => 1000,
+    confirm() { confirms += 1; return true; },
+  });
+  storage.setItem(key, JSON.stringify({ previewId: 'duplicate/id', url: 'https://youtu.be/duplicate' }));
+  resolveCurrent(response({
+    stage: 'duplicate',
+    preview_id: 'duplicate/id',
+    url: 'https://youtu.be/duplicate',
+    location: 'bank',
+  }));
+  for (let index = 0; index < 32; index += 1) await Promise.resolve();
+  process.stdout.write(JSON.stringify({
+    stored: JSON.parse(storage.snapshot()[key]),
+    requests: app.requests.filter(request => request.path.startsWith('/api/previews')).map(request => `${request.method} ${request.path}`),
+    confirms,
+    source: app.elements['preview-video'].getAttribute('src'),
+    timerCount: app.timers.size,
+    panelHidden: app.elements['preview-panel'].hidden,
+  }));
+})();
+"""
+    )
+
+    assert result == {
+        "stored": {"previewId": "duplicate/id", "url": "https://youtu.be/duplicate"},
+        "requests": [
+            "GET /api/previews/current",
+            "GET /api/previews/duplicate%2Fid",
+        ],
+        "confirms": 0,
+        "source": "/api/previews/duplicate%2Fid/stream",
+        "timerCount": 0,
+        "panelHidden": False,
+    }
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node is unavailable")
+def test_confirmed_duplicate_known_get_rediscovery_stays_bounded() -> None:
+    result = run_ui_mutation_scenario(
+        r"""
+(async () => {
+  const key = 'local-video-downloader.preview.v1';
+  const storage = memoryStorage();
+  let confirms = 0;
+  let postCount = 0;
+  let currentCalls = 0;
+  let resolveFirstCurrent = null;
+  const firstCurrent = new Promise(resolve => { resolveFirstCurrent = resolve; });
+  const duplicate = {
+    stage: 'duplicate',
+    preview_id: 'duplicate/id',
+    url: 'https://youtu.be/duplicate',
+    location: 'bank',
+  };
+  const app = await boot(async (path) => {
+    if (path.startsWith('/api/videos?')) return response({ items: [], total: 0, counts: { bank: 0, used: 0 } });
+    if (path === '/api/previews') {
+      postCount += 1;
+      if (postCount === 1) return response(duplicate, 202);
+      throw new Error('confirmed response lost');
+    }
+    if (path === '/api/previews/current') {
+      currentCalls += 1;
+      if (currentCalls === 1) return firstCurrent;
+      return response({ ...ready('new/id'), url: 'https://youtu.be/duplicate' });
+    }
+    if (path === '/api/previews/duplicate%2Fid') return response(duplicate);
+    throw new Error(`Unexpected request ${path}`);
+  }, {
+    storage,
+    now: () => 1000,
+    confirm() { confirms += 1; return true; },
+  });
+  const submission = app.submit('https://youtu.be/duplicate');
+  for (let index = 0; index < 16; index += 1) await Promise.resolve();
+  storage.setItem(key, JSON.stringify({ previewId: 'duplicate/id', url: 'https://youtu.be/duplicate' }));
+  resolveFirstCurrent(response(duplicate));
+  await submission;
+  const timerAfterDuplicateGet = app.timers.size;
+  await app.runNextTimer();
+  process.stdout.write(JSON.stringify({
+    confirms,
+    postCount,
+    currentCalls,
+    stored: JSON.parse(storage.snapshot()[key]),
+    requests: app.requests.filter(request => request.path.startsWith('/api/previews')).map(request => `${request.method} ${request.path}`),
+    timerAfterDuplicateGet,
+    timerAfterRecovery: app.timers.size,
+    source: app.elements['preview-video'].getAttribute('src'),
+    panelHidden: app.elements['preview-panel'].hidden,
+    inputDisabled: app.elements['download-url'].disabled,
+  }));
+})();
+"""
+    )
+
+    assert result == {
+        "confirms": 1,
+        "postCount": 2,
+        "currentCalls": 2,
+        "stored": {"previewId": "new/id", "url": "https://youtu.be/duplicate"},
+        "requests": [
+            "POST /api/previews",
+            "POST /api/previews",
+            "GET /api/previews/current",
+            "GET /api/previews/duplicate%2Fid",
+            "GET /api/previews/current",
+        ],
+        "timerAfterDuplicateGet": 1,
+        "timerAfterRecovery": 0,
+        "source": "/api/previews/new%2Fid/stream",
+        "panelHidden": False,
+        "inputDisabled": True,
+    }
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node is unavailable")
+def test_confirmed_duplicate_known_get_ignores_late_current_result() -> None:
+    result = run_ui_mutation_scenario(
+        r"""
+(async () => {
+  const key = 'local-video-downloader.preview.v1';
+  const storage = memoryStorage();
+  let now = 1000;
+  let confirms = 0;
+  let postCount = 0;
+  let currentCalls = 0;
+  let resolveFirstCurrent = null;
+  const firstCurrent = new Promise(resolve => { resolveFirstCurrent = resolve; });
+  const duplicate = {
+    stage: 'duplicate',
+    preview_id: 'duplicate/id',
+    url: 'https://youtu.be/duplicate',
+    location: 'bank',
+  };
+  const app = await boot(async (path) => {
+    if (path.startsWith('/api/videos?')) return response({ items: [], total: 0, counts: { bank: 0, used: 0 } });
+    if (path === '/api/previews') {
+      postCount += 1;
+      if (postCount === 1) return response(duplicate, 202);
+      throw new Error('confirmed response lost');
+    }
+    if (path === '/api/previews/current') {
+      currentCalls += 1;
+      if (currentCalls === 1) return firstCurrent;
+      return response({ ...ready('late/id'), url: 'https://youtu.be/duplicate' });
+    }
+    if (path === '/api/previews/duplicate%2Fid') return response(duplicate);
+    throw new Error(`Unexpected request ${path}`);
+  }, {
+    storage,
+    now: () => now,
+    confirm() { confirms += 1; return true; },
+  });
+  const submission = app.submit('https://youtu.be/duplicate');
+  for (let index = 0; index < 16; index += 1) await Promise.resolve();
+  storage.setItem(key, JSON.stringify({ previewId: 'duplicate/id', url: 'https://youtu.be/duplicate' }));
+  resolveFirstCurrent(response(duplicate));
+  await submission;
+  now = 13001;
+  await app.runNextTimer();
+  process.stdout.write(JSON.stringify({
+    confirms,
+    postCount,
+    currentCalls,
+    stored: JSON.parse(storage.snapshot()[key]),
+    requests: app.requests.filter(request => request.path.startsWith('/api/previews')).map(request => `${request.method} ${request.path}`),
+    timerCount: app.timers.size,
+    source: app.elements['preview-video'].getAttribute('src'),
+    panelHidden: app.elements['preview-panel'].hidden,
+    inputDisabled: app.elements['download-url'].disabled,
+  }));
+})();
+"""
+    )
+
+    assert result == {
+        "confirms": 1,
+        "postCount": 2,
+        "currentCalls": 2,
+        "stored": {"previewId": "duplicate/id", "url": "https://youtu.be/duplicate"},
+        "requests": [
+            "POST /api/previews",
+            "POST /api/previews",
+            "GET /api/previews/current",
+            "GET /api/previews/duplicate%2Fid",
+            "GET /api/previews/current",
+        ],
+        "timerCount": 0,
+        "source": None,
+        "panelHidden": True,
+        "inputDisabled": False,
+    }
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node is unavailable")
+def test_confirmed_duplicate_late_current_restores_newer_owner() -> None:
+    result = run_ui_mutation_scenario(
+        r"""
+(async () => {
+  const key = 'local-video-downloader.preview.v1';
+  const storage = memoryStorage();
+  let now = 1000;
+  let postCount = 0;
+  let currentCalls = 0;
+  let resolveFirstCurrent = null;
+  const firstCurrent = new Promise(resolve => { resolveFirstCurrent = resolve; });
+  const duplicate = {
+    stage: 'duplicate',
+    preview_id: 'duplicate/id',
+    url: 'https://youtu.be/duplicate',
+    location: 'bank',
+  };
+  const app = await boot(async (path) => {
+    if (path.startsWith('/api/videos?')) return response({ items: [], total: 0, counts: { bank: 0, used: 0 } });
+    if (path === '/api/previews') {
+      postCount += 1;
+      if (postCount === 1) return response(duplicate, 202);
+      throw new Error('confirmed response lost');
+    }
+    if (path === '/api/previews/current') {
+      currentCalls += 1;
+      if (currentCalls === 1) return firstCurrent;
+      return response({ ...ready('late/id'), url: 'https://youtu.be/duplicate' });
+    }
+    if (path === '/api/previews/duplicate%2Fid') return response(duplicate);
+    if (path === '/api/previews/new%2Fid') return response({ ...ready('new/id'), url: 'https://youtu.be/new' });
+    throw new Error(`Unexpected request ${path}`);
+  }, {
+    storage,
+    now: () => now,
+    confirm: () => true,
+  });
+  const submission = app.submit('https://youtu.be/duplicate');
+  for (let index = 0; index < 16; index += 1) await Promise.resolve();
+  storage.setItem(key, JSON.stringify({ previewId: 'duplicate/id', url: 'https://youtu.be/duplicate' }));
+  resolveFirstCurrent(response(duplicate));
+  await submission;
+  now = 13001;
+  storage.setItem(key, JSON.stringify({ previewId: 'new/id', url: 'https://youtu.be/new' }));
+  await app.runNextTimer();
+  process.stdout.write(JSON.stringify({
+    currentCalls,
+    stored: JSON.parse(storage.snapshot()[key]),
+    requests: app.requests.filter(request => request.path.startsWith('/api/previews')).map(request => `${request.method} ${request.path}`),
+    timerCount: app.timers.size,
+    source: app.elements['preview-video'].getAttribute('src'),
+    panelHidden: app.elements['preview-panel'].hidden,
+    inputDisabled: app.elements['download-url'].disabled,
+  }));
+})();
+"""
+    )
+
+    assert result == {
+        "currentCalls": 2,
+        "stored": {"previewId": "new/id", "url": "https://youtu.be/new"},
+        "requests": [
+            "POST /api/previews",
+            "POST /api/previews",
+            "GET /api/previews/current",
+            "GET /api/previews/duplicate%2Fid",
+            "GET /api/previews/current",
+            "GET /api/previews/new%2Fid",
+        ],
+        "timerCount": 0,
+        "source": "/api/previews/new%2Fid/stream",
+        "panelHidden": False,
+        "inputDisabled": True,
+    }
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node is unavailable")
 def test_ambiguous_post_error_discovers_and_adopts_current_preview() -> None:
     result = run_ui_mutation_scenario(
         r"""
@@ -1332,6 +1876,43 @@ def test_preview_remains_usable_when_browser_storage_throws() -> None:
     assert result == {
         "source": "/api/previews/blocked%2Fid/stream",
         "previewRequests": ["POST /api/previews", "DELETE /api/previews/blocked%2Fid"],
+        "panelHidden": True,
+        "inputDisabled": False,
+    }
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node is unavailable")
+def test_preview_remains_usable_when_browser_storage_is_read_only() -> None:
+    result = run_ui_mutation_scenario(
+        r"""
+(async () => {
+  const storage = {
+    getItem() { return null; },
+    setItem() { throw new Error('storage read only'); },
+    removeItem() {},
+  };
+  const app = await boot(async (path, options) => {
+    if (path.startsWith('/api/videos?')) return response({ items: [], total: 0, counts: { bank: 0, used: 0 } });
+    if (path === '/api/previews' && options.method === 'POST') return response(ready('readonly/id'), 202);
+    if (path === '/api/previews/readonly%2Fid' && options.method === 'DELETE') return response({ stage: 'cancelled' });
+    throw new Error(`Unexpected request ${options.method || 'GET'} ${path}`);
+  }, { storage });
+  await app.submit('https://youtu.be/readonly');
+  const source = app.elements['preview-video'].getAttribute('src');
+  await app.click('preview-cancel');
+  process.stdout.write(JSON.stringify({
+    source,
+    previewRequests: app.requests.filter(request => request.path.startsWith('/api/previews')).map(request => `${request.method} ${request.path}`),
+    panelHidden: app.elements['preview-panel'].hidden,
+    inputDisabled: app.elements['download-url'].disabled,
+  }));
+})();
+"""
+    )
+
+    assert result == {
+        "source": "/api/previews/readonly%2Fid/stream",
+        "previewRequests": ["POST /api/previews", "DELETE /api/previews/readonly%2Fid"],
         "panelHidden": True,
         "inputDisabled": False,
     }
