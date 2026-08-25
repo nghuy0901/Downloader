@@ -633,7 +633,12 @@ yt-dlp --skip-download --no-playlist --no-warnings --print '%(id)s|%(extractor_k
 
 Đối chứng chỉ thêm `--impersonate chrome`. Thứ tự vòng 1 và 3 là
 `baseline -> impersonate`; vòng 2 là `impersonate -> baseline`. Dưới đây là output
-nguyên văn từng lần gọi, không gộp các error signature trước khi đánh giá.
+nguyên văn từng lần gọi, không gộp các error signature trước khi đánh giá. Bốn
+success records reference raw transcript Git-tracked tại
+`docs/task12-tiktok-impersonation-success-stdout-2026-08-25.log`, được khôi phục
+trực tiếp từ tool chunks `2f44bb` và `5e53ef`. Ba title dài trong raw stdout thực
+sự kết thúc bằng ba ký tự ASCII `.` (`U+002E U+002E U+002E`); không có nội dung
+editorial nào bị thay bằng ellipsis.
 
 #### Candidate 1 - `6748451240264420610`
 
@@ -650,7 +655,7 @@ round=3 mode=impersonate exit=1 error=ERROR: [TikTok] 6748451240264420610: Unabl
 
 ```text
 round=1 mode=baseline exit=1 error=ERROR: [TikTok] 7059698374567611694: Unable to extract universal data for rehydration; please report this issue on  https://github.com/yt-dlp/yt-dlp/issues?q= , filling out the appropriate issue template. Confirm you are on the latest version using  yt-dlp -U
-round=1 mode=impersonate exit=0 output=7059698374567611694|TikTok|TikTok video #7059698374567611694
+round=1 mode=impersonate exit=0 stdout_ref=docs/task12-tiktok-impersonation-success-stdout-2026-08-25.log record=candidate-2-round-1-impersonate
 round=2 mode=impersonate exit=1 error=ERROR: [TikTok] 7059698374567611694: Unable to extract universal data for rehydration; please report this issue on  https://github.com/yt-dlp/yt-dlp/issues?q= , filling out the appropriate issue template. Confirm you are on the latest version using  yt-dlp -U
 round=2 mode=baseline exit=1 error=ERROR: [TikTok] 7059698374567611694: Unable to extract universal data for rehydration; please report this issue on  https://github.com/yt-dlp/yt-dlp/issues?q= , filling out the appropriate issue template. Confirm you are on the latest version using  yt-dlp -U
 round=3 mode=baseline exit=1 error=ERROR: [TikTok] 7059698374567611694: Unable to extract universal data for rehydration; please report this issue on  https://github.com/yt-dlp/yt-dlp/issues?q= , filling out the appropriate issue template. Confirm you are on the latest version using  yt-dlp -U
@@ -671,12 +676,12 @@ round=3 mode=impersonate exit=1 error=ERROR: [TikTok] 7139980461132074283: Unabl
 #### Candidate 4 - `7675417576897252639`
 
 ```text
-round=1 mode=baseline exit=0 output=7675417576897252639|TikTok|If Effortless was an outfit 🫶🏻😊 Copy the URL https://liketk.it/6l0RC ...
+round=1 mode=baseline exit=0 stdout_ref=docs/task12-tiktok-impersonation-success-stdout-2026-08-25.log record=candidate-4-round-1-baseline
 round=1 mode=impersonate exit=1 error=ERROR: [TikTok] 7675417576897252639: Unable to extract universal data for rehydration; please report this issue on  https://github.com/yt-dlp/yt-dlp/issues?q= , filling out the appropriate issue template. Confirm you are on the latest version using  yt-dlp -U
 round=2 mode=impersonate exit=1 error=ERROR: [TikTok] 7675417576897252639: Unable to extract universal data for rehydration; please report this issue on  https://github.com/yt-dlp/yt-dlp/issues?q= , filling out the appropriate issue template. Confirm you are on the latest version using  yt-dlp -U
 round=2 mode=baseline exit=1 error=ERROR: [TikTok] 7675417576897252639: Unable to extract universal data for rehydration; please report this issue on  https://github.com/yt-dlp/yt-dlp/issues?q= , filling out the appropriate issue template. Confirm you are on the latest version using  yt-dlp -U
 round=3 mode=baseline exit=1 error=ERROR: [TikTok] 7675417576897252639: Unable to extract universal data for rehydration; please report this issue on  https://github.com/yt-dlp/yt-dlp/issues?q= , filling out the appropriate issue template. Confirm you are on the latest version using  yt-dlp -U
-round=3 mode=impersonate exit=0 output=7675417576897252639|TikTok|If Effortless was an outfit 🫶🏻😊 Copy the URL https://liketk.it/6l0RC ...
+round=3 mode=impersonate exit=0 stdout_ref=docs/task12-tiktok-impersonation-success-stdout-2026-08-25.log record=candidate-4-round-3-impersonate
 ```
 
 #### Candidate 5 - `7674666675052104982`
@@ -687,7 +692,7 @@ round=1 mode=impersonate exit=1 error=ERROR: [TikTok] 7674666675052104982: Unabl
 round=2 mode=impersonate exit=1 error=ERROR: [TikTok] 7674666675052104982: Unable to extract universal data for rehydration; please report this issue on  https://github.com/yt-dlp/yt-dlp/issues?q= , filling out the appropriate issue template. Confirm you are on the latest version using  yt-dlp -U
 round=2 mode=baseline exit=1 error=ERROR: [TikTok] 7674666675052104982: Unable to extract universal data for rehydration; please report this issue on  https://github.com/yt-dlp/yt-dlp/issues?q= , filling out the appropriate issue template. Confirm you are on the latest version using  yt-dlp -U
 round=3 mode=baseline exit=1 error=ERROR: [TikTok] 7674666675052104982: Unable to extract universal data for rehydration; please report this issue on  https://github.com/yt-dlp/yt-dlp/issues?q= , filling out the appropriate issue template. Confirm you are on the latest version using  yt-dlp -U
-round=3 mode=impersonate exit=0 output=7674666675052104982|TikTok|The 1st silverware of the season goes the way of Arsenal 🏆 Your 2026 ...
+round=3 mode=impersonate exit=0 stdout_ref=docs/task12-tiktok-impersonation-success-stdout-2026-08-25.log record=candidate-5-round-3-impersonate
 ```
 
 ### Decision gate và kết luận

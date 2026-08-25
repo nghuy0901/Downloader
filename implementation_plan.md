@@ -2996,9 +2996,11 @@ row (`bank=2`, `used=1`), ba file managed giữ nguyên và temp trống.
 
 Điều kiện 1 PASS, điều kiện 2 FAIL, điều kiện 3 không có regression trên một
 baseline ổn định, và điều kiện 4 không được chạy vì không có qualifying candidate.
-Exact 30 outputs nằm trong `docs/live-smoke-2026-08-24.md`. Success đơn lẻ xuất hiện
-ở cả baseline và impersonate, nên bằng chứng phù hợp external response challenge
-biến động, không chứng minh tác dụng ổn định của option.
+Exact 30 call records nằm trong `docs/live-smoke-2026-08-24.md`; bốn complete
+success stdout records được giữ nguyên tại Git-tracked raw transcript
+`docs/task12-tiktok-impersonation-success-stdout-2026-08-25.log`. Success đơn lẻ
+xuất hiện ở cả baseline và impersonate, nên bằng chứng phù hợp external response
+challenge biến động, không chứng minh tác dụng ổn định của option.
 
 - [x] **Step 1: Cố định baseline và bảo vệ thư viện production**
 

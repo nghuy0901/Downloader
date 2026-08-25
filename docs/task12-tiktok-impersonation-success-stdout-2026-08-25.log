@@ -1,0 +1,23 @@
+# Source: raw Codex exec output chunks 2f44bb and 5e53ef from the Task 12 probe run.
+# PROBE_OUTPUT text is copied exactly as delivered; CRLF transport delimiters are omitted.
+# The trailing "..." in the three long TikTok titles is literal stdout: three U+002E characters.
+
+# record=candidate-2-round-1-impersonate
+PROBE_BEGIN|round=1|mode=impersonate|url=https://www.tiktok.com/@pokemonlife22/video/7059698374567611694
+PROBE_OUTPUT|7059698374567611694|TikTok|TikTok video #7059698374567611694
+PROBE_END|round=1|mode=impersonate|exit=0|url=https://www.tiktok.com/@pokemonlife22/video/7059698374567611694
+
+# record=candidate-4-round-1-baseline
+PROBE_BEGIN|round=1|mode=baseline|url=https://www.tiktok.com/@zee_styledit_/video/7675417576897252639
+PROBE_OUTPUT|7675417576897252639|TikTok|If Effortless was an outfit 🫶🏻😊 Copy the URL https://liketk.it/6l0RC ...
+PROBE_END|round=1|mode=baseline|exit=0|url=https://www.tiktok.com/@zee_styledit_/video/7675417576897252639
+
+# record=candidate-4-round-3-impersonate
+PROBE_BEGIN|round=3|mode=impersonate|url=https://www.tiktok.com/@zee_styledit_/video/7675417576897252639
+PROBE_OUTPUT|7675417576897252639|TikTok|If Effortless was an outfit 🫶🏻😊 Copy the URL https://liketk.it/6l0RC ...
+PROBE_END|round=3|mode=impersonate|exit=0|url=https://www.tiktok.com/@zee_styledit_/video/7675417576897252639
+
+# record=candidate-5-round-3-impersonate
+PROBE_BEGIN|round=3|mode=impersonate|url=https://www.tiktok.com/@tntsportsfootball/video/7674666675052104982
+PROBE_OUTPUT|7674666675052104982|TikTok|The 1st silverware of the season goes the way of Arsenal 🏆 Your 2026 ...
+PROBE_END|round=3|mode=impersonate|exit=0|url=https://www.tiktok.com/@tntsportsfootball/video/7674666675052104982
