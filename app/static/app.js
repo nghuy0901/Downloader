@@ -199,7 +199,7 @@
     if (matches) discardStoredPreview();
   }
 
-  async function restoreStoredPreview(stored = readStoredPreview()) {
+  async function restoreStoredPreview(stored = readStoredPreview(), deferDiscovery = false) {
     if (!stored) return false;
     if (stored.state === "starting") {
       const deadline = Math.min(
@@ -211,7 +211,8 @@
       }
       beginPreviewRecovery(stored.url, true);
       const requestId = ++state.previewRequest;
-      await discoverCurrentPreview(stored, requestId, deadline);
+      if (deferDiscovery) scheduleCurrentDiscovery(stored, requestId, deadline);
+      else await discoverCurrentPreview(stored, requestId, deadline);
       return true;
     }
     await restoreKnownPreview(stored);
@@ -282,7 +283,9 @@
       }
       if (!storePreview(previewId, url, marker)) {
         const latest = readStoredPreview();
-        if (latest && latest.previewId) await restoreKnownPreview(latest);
+        if (!await restoreStoredPreview(latest, true)) {
+          resetPreviewSession({ focusUrl: true, clearUrl: false });
+        }
         return;
       }
       state.previewSubmitting = false;

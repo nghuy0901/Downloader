@@ -1105,6 +1105,92 @@ def test_valid_post_response_reconciles_newer_tab_starting_marker() -> None:
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="Node is unavailable")
+def test_current_reconciliation_reschedules_for_newer_starting_marker() -> None:
+    result = run_ui_mutation_scenario(
+        r"""
+(async () => {
+  const key = 'local-video-downloader.preview.v1';
+  const storage = memoryStorage();
+  let resolveFirstPost = null;
+  let resolveSecondPost = null;
+  let resolveFirstCurrent = null;
+  const firstPost = new Promise(resolve => { resolveFirstPost = resolve; });
+  const secondPost = new Promise(resolve => { resolveSecondPost = resolve; });
+  const thirdPost = new Promise(() => {});
+  const firstCurrent = new Promise(resolve => { resolveFirstCurrent = resolve; });
+  const live = { ...ready('shared/id'), url: 'https://youtu.be/first' };
+  let currentCalls = 0;
+  const first = await boot(async (path) => {
+    if (path.startsWith('/api/videos?')) return response({ items: [], total: 0, counts: { bank: 0, used: 0 } });
+    if (path === '/api/previews') return firstPost;
+    if (path === '/api/previews/current') {
+      currentCalls += 1;
+      return currentCalls === 1 ? firstCurrent : response(live);
+    }
+    throw new Error(`Unexpected first request ${path}`);
+  }, { storage, now: () => 1000 });
+  let secondPostCount = 0;
+  const second = await boot(async (path) => {
+    if (path.startsWith('/api/videos?')) return response({ items: [], total: 0, counts: { bank: 0, used: 0 } });
+    if (path === '/api/previews') {
+      secondPostCount += 1;
+      return secondPostCount === 1 ? secondPost : thirdPost;
+    }
+    throw new Error(`Unexpected second request ${path}`);
+  }, { storage, now: () => 1001 });
+
+  const firstSubmit = first.submit('https://youtu.be/first');
+  const secondSubmit = second.submit('https://youtu.be/second');
+  resolveFirstPost(response(live, 202));
+  for (let index = 0; index < 8; index += 1) await Promise.resolve();
+  resolveSecondPost(apiError('unsupported_url', 422));
+  await secondSubmit;
+  second.submit('https://youtu.be/third');
+  const thirdMarker = JSON.parse(storage.snapshot()[key]);
+  resolveFirstCurrent(response(live));
+  await firstSubmit;
+  const timerBeforeRetry = first.timers.size;
+  await first.runNextTimer();
+
+  process.stdout.write(JSON.stringify({
+    thirdMarker,
+    stored: JSON.parse(storage.snapshot()[key]),
+    firstRequests: first.requests.filter(request => request.path.startsWith('/api/previews')).map(request => `${request.method} ${request.path}`),
+    secondRequests: second.requests.filter(request => request.path.startsWith('/api/previews')).map(request => `${request.method} ${request.path}`),
+    currentCalls,
+    timerBeforeRetry,
+    timerAfterRetry: first.timers.size,
+    source: first.elements['preview-video'].getAttribute('src'),
+    panelHidden: first.elements['preview-panel'].hidden,
+    inputDisabled: first.elements['download-url'].disabled,
+  }));
+})();
+"""
+    )
+
+    assert result == {
+        "thirdMarker": {
+            "state": "starting",
+            "url": "https://youtu.be/third",
+            "startedAt": 1001,
+        },
+        "stored": {"previewId": "shared/id", "url": "https://youtu.be/first"},
+        "firstRequests": [
+            "POST /api/previews",
+            "GET /api/previews/current",
+            "GET /api/previews/current",
+        ],
+        "secondRequests": ["POST /api/previews", "POST /api/previews"],
+        "currentCalls": 2,
+        "timerBeforeRetry": 1,
+        "timerAfterRetry": 0,
+        "source": "/api/previews/shared%2Fid/stream",
+        "panelHidden": False,
+        "inputDisabled": True,
+    }
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node is unavailable")
 def test_ambiguous_post_error_discovers_and_adopts_current_preview() -> None:
     result = run_ui_mutation_scenario(
         r"""
