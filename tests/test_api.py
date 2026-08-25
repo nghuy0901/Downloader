@@ -779,6 +779,8 @@ class PreviewApiManager:
         self.prepare_calls: list[tuple[str, bool]] = []
         self.finalize_calls: list[tuple[str, Framing]] = []
         self.cancel_calls: list[str] = []
+        self.status_calls: list[str] = []
+        self.get_snapshot_calls = 0
         self.error: Exception | None = None
 
     def prepare(self, url: str, allow_duplicate: bool = False) -> JobSnapshot:
@@ -790,8 +792,13 @@ class PreviewApiManager:
     def status(self, preview_id: str) -> JobSnapshot:
         if self.error:
             raise self.error
+        self.status_calls.append(preview_id)
         if preview_id != self.preview_id:
             raise PreviewNotFoundError()
+        return self.snapshot
+
+    def get_snapshot(self) -> JobSnapshot | None:
+        self.get_snapshot_calls += 1
         return self.snapshot
 
     def preview_path(self, preview_id: str) -> Path:
@@ -881,6 +888,43 @@ def test_preview_api_prepares_reads_finalizes_and_cancels(tmp_path: Path) -> Non
         ]
         assert cancelled.status_code == 200
         assert app.state.manager.cancel_calls == ["preview-id"]
+
+
+@pytest.mark.parametrize("stage", ["checking", "preview_ready"])
+def test_current_preview_returns_complete_latest_snapshot_without_route_collision(
+    tmp_path: Path, stage: str
+) -> None:
+    app = preview_api_app(tmp_path)
+    with TestClient(app) as client:
+        app.state.manager.snapshot = JobSnapshot(
+            stage=stage,
+            url="https://youtu.be/current",
+            preview_id="current-id",
+            progress_percent=12.5,
+            title="Current preview",
+            width=1920,
+            height=1080,
+        )
+
+        response = client.get("/api/previews/current")
+
+        assert response.status_code == 200
+        assert response.json() == asdict(app.state.manager.snapshot)
+        assert app.state.manager.get_snapshot_calls == 1
+        assert app.state.manager.status_calls == []
+
+
+def test_current_preview_returns_stable_404_when_no_snapshot_exists(tmp_path: Path) -> None:
+    app = preview_api_app(tmp_path)
+    with TestClient(app) as client:
+        app.state.manager.snapshot = None
+
+        response = client.get("/api/previews/current")
+
+        assert response.status_code == 404
+        assert response.json()["detail"]["code"] == "preview_not_found"
+        assert app.state.manager.get_snapshot_calls == 1
+        assert app.state.manager.status_calls == []
 
 
 def test_preview_api_rejects_unsupported_or_extra_prepare_request_fields(tmp_path: Path) -> None:

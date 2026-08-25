@@ -3,6 +3,7 @@
 
   const helpers = globalThis.DownloadUI;
   const previewStorageKey = "local-video-downloader.preview.v1";
+  const previewDiscoveryWindowMs = 12000;
   const platformNames = { youtube: "YouTube", instagram: "Instagram", tiktok: "TikTok" };
   const errorNames = {
     unsupported_url: "Liên kết này không thuộc TikTok, Instagram Reel hoặc YouTube.",
@@ -125,35 +126,101 @@
     if (raw === null) return null;
     try {
       const stored = JSON.parse(raw);
-      const valid = stored && !Array.isArray(stored)
-        && typeof stored.previewId === "string" && stored.previewId.trim()
-        && typeof stored.url === "string" && stored.url.trim();
-      if (!valid) {
-        clearStoredPreview();
-        return null;
+      if (stored && !Array.isArray(stored) && typeof stored.url === "string" && stored.url.trim()) {
+        if (typeof stored.previewId === "string" && stored.previewId.trim()) {
+          return { previewId: stored.previewId.trim(), url: stored.url.trim() };
+        }
+        const startedAt = Number(stored.startedAt);
+        if (stored.state === "starting" && Number.isFinite(startedAt) && startedAt >= 0
+            && startedAt <= Date.now() + previewDiscoveryWindowMs) {
+          return { state: "starting", url: stored.url.trim(), startedAt };
+        }
       }
-      return { previewId: stored.previewId.trim(), url: stored.url.trim() };
+      discardStoredPreview();
+      return null;
     } catch (_) {
-      clearStoredPreview();
+      discardStoredPreview();
       return null;
     }
   }
 
-  function storePreview(previewId, url) {
+  function writeStoredPreview(stored) {
     try {
-      window.localStorage.setItem(previewStorageKey, JSON.stringify({ previewId, url }));
+      window.localStorage.setItem(previewStorageKey, JSON.stringify(stored));
     } catch (_) { /* Preview remains usable when browser storage is unavailable. */ }
   }
 
-  function clearStoredPreview() {
+  function discardStoredPreview() {
     try {
       window.localStorage.removeItem(previewStorageKey);
     } catch (_) { /* Storage cleanup is best effort. */ }
   }
 
+  function sameStartingPreview(first, second) {
+    return first && second && first.state === "starting" && second.state === "starting"
+      && first.url === second.url && first.startedAt === second.startedAt;
+  }
+
+  function storeStartingPreview(url, replacePreviewId) {
+    const stored = readStoredPreview();
+    if (stored && stored.previewId && stored.previewId !== replacePreviewId) return null;
+    const marker = { state: "starting", url, startedAt: Date.now() };
+    writeStoredPreview(marker);
+    return marker;
+  }
+
+  function storePreview(previewId, url, expectedMarker) {
+    const stored = readStoredPreview();
+    if (stored && stored.previewId && stored.previewId !== previewId) return false;
+    if (stored && stored.state === "starting" && !sameStartingPreview(stored, expectedMarker)) return false;
+    writeStoredPreview({ previewId, url });
+    return true;
+  }
+
+  function removeStoredPreview(expected) {
+    if (!expected) return;
+    const stored = readStoredPreview();
+    const matches = typeof expected === "string"
+      ? stored && stored.previewId === expected
+      : sameStartingPreview(stored, expected);
+    if (matches) discardStoredPreview();
+  }
+
   async function restoreStoredPreview() {
     const stored = readStoredPreview();
     if (!stored) return;
+    if (stored.state === "starting") {
+      const deadline = Math.min(
+        stored.startedAt + previewDiscoveryWindowMs, Date.now() + previewDiscoveryWindowMs
+      );
+      if (Date.now() >= deadline) {
+        removeStoredPreview(stored);
+        return;
+      }
+      beginPreviewRecovery(stored.url, true);
+      const requestId = ++state.previewRequest;
+      await discoverCurrentPreview(stored, requestId, deadline);
+      return;
+    }
+    await restoreKnownPreview(stored);
+  }
+
+  function beginPreviewRecovery(url, submitting) {
+    stopPreviewPolling();
+    cleanupPreviewMedia();
+    state.previewId = null;
+    state.previewStage = null;
+    state.previewUrl = url;
+    state.previewSubmitting = submitting;
+    state.previewFinalizing = false;
+    state.displayedProgress = 0;
+    el["preview-panel"].hidden = true;
+    el["download-url"].value = url;
+    updatePredictedPlatform();
+    updateDownloadButton();
+  }
+
+  async function restoreKnownPreview(stored) {
     const requestId = ++state.previewRequest;
     state.previewId = stored.previewId;
     state.previewStage = null;
@@ -171,7 +238,7 @@
       await renderPreviewSnapshot(snapshot, stored.previewId, requestId);
     } catch (error) {
       if (!isCurrentPreview(stored.previewId, requestId)) return;
-      if (["preview_not_found", "preview_expired"].includes(error.code)) {
+      if (isTerminalPreviewError(error)) {
         setNotice(el["download-notice"], humanError(error), "error");
         resetPreviewSession({ preserveNotice: true, focusUrl: true });
       } else {
@@ -179,6 +246,65 @@
         schedulePreviewPoll(stored.previewId, requestId, 1800);
       }
     }
+  }
+
+  async function discoverCurrentPreview(marker, requestId, deadline, fallbackError) {
+    if (requestId !== state.previewRequest || state.previewId) return;
+    try {
+      const snapshot = await api("/api/previews/current");
+      if (requestId !== state.previewRequest || state.previewId) return;
+      const previewId = typeof snapshot.preview_id === "string" ? snapshot.preview_id.trim() : "";
+      const url = typeof snapshot.url === "string" && snapshot.url.trim()
+        ? snapshot.url.trim() : state.previewUrl;
+      if (!previewId) throw new Error("Current preview has no identifier");
+      if (!storePreview(previewId, url, marker)) {
+        const latest = readStoredPreview();
+        if (latest && latest.previewId) await restoreKnownPreview(latest);
+        return;
+      }
+      state.previewSubmitting = false;
+      state.previewId = previewId;
+      state.previewUrl = url;
+      el["download-url"].value = url;
+      updatePredictedPlatform();
+      setNotice(el["download-notice"], "");
+      await renderPreviewSnapshot(snapshot, previewId, requestId);
+    } catch (error) {
+      if (requestId !== state.previewRequest || state.previewId) return;
+      const latest = readStoredPreview();
+      if (!marker && latest && latest.previewId) {
+        await restoreKnownPreview(latest);
+        return;
+      }
+      if (Date.now() < deadline) {
+        setNotice(el["download-notice"], "Đang tìm lại phiên xem trước…", "error");
+        scheduleCurrentDiscovery(marker, requestId, deadline, fallbackError);
+        return;
+      }
+      removeStoredPreview(marker);
+      abandonPreviewStart(fallbackError);
+    }
+  }
+
+  function scheduleCurrentDiscovery(marker, requestId, deadline, fallbackError) {
+    stopPreviewPolling();
+    state.previewPoll = window.setTimeout(
+      () => discoverCurrentPreview(marker, requestId, deadline, fallbackError), 800
+    );
+  }
+
+  function abandonPreviewStart(error) {
+    state.previewSubmitting = false;
+    state.previewStage = null;
+    el["preview-panel"].hidden = true;
+    el["job-card"].hidden = true;
+    setNotice(
+      el["download-notice"],
+      error ? humanError(error) : "Không tìm thấy phiên xem trước đang khởi tạo. Hãy thử lại.",
+      "error"
+    );
+    updateDownloadButton();
+    el["download-url"].focus();
   }
 
   async function api(path, options) {
@@ -217,6 +343,8 @@
   }
 
   async function requestPreview(url, allowDuplicate) {
+    const replacedPreviewId = allowDuplicate ? state.previewId : null;
+    const marker = storeStartingPreview(url, replacedPreviewId);
     const requestId = ++state.previewRequest;
     stopPreviewPolling();
     cleanupPreviewMedia();
@@ -239,19 +367,25 @@
       if (requestId !== state.previewRequest) return;
       state.previewSubmitting = false;
       state.previewId = snapshot.preview_id;
-      storePreview(snapshot.preview_id, url);
+      if (!storePreview(snapshot.preview_id, url, marker)) {
+        const latest = readStoredPreview();
+        if (latest && latest.previewId) await restoreKnownPreview(latest);
+        return;
+      }
       setNotice(el["download-notice"], "");
       await renderPreviewSnapshot(snapshot, snapshot.preview_id, requestId);
     } catch (error) {
       if (requestId !== state.previewRequest) return;
-      state.previewSubmitting = false;
       state.previewId = null;
       state.previewStage = null;
-      clearStoredPreview();
       el["job-card"].hidden = true;
-      setNotice(el["download-notice"], humanError(error), "error");
-      updateDownloadButton();
-      el["download-url"].focus();
+      if (error.code === "download_busy" || !error.status || error.status >= 500) {
+        const deadline = (marker ? marker.startedAt : Date.now()) + previewDiscoveryWindowMs;
+        await discoverCurrentPreview(marker, requestId, deadline, error);
+      } else {
+        removeStoredPreview(marker);
+        abandonPreviewStart(error);
+      }
     }
   }
 
@@ -327,7 +461,7 @@
       await renderPreviewSnapshot(snapshot, previewId, requestId);
     } catch (error) {
       if (!isCurrentPreview(previewId, requestId)) return;
-      if (["preview_not_found", "preview_expired"].includes(error.code)) {
+      if (isTerminalPreviewError(error)) {
         setNotice(el["download-notice"], humanError(error), "error");
         resetPreviewSession({ preserveNotice: true, focusUrl: true });
       } else {
@@ -554,7 +688,7 @@
       if (!isCurrentPreview(previewId, requestId)) return;
       state.previewFinalizing = false;
       setNotice(el["download-notice"], humanError(error), "error");
-      if (["preview_not_found", "preview_expired"].includes(error.code)) {
+      if (isTerminalPreviewError(error)) {
         resetPreviewSession({ preserveNotice: true, focusUrl: true });
         return;
       }
@@ -575,7 +709,7 @@
     } catch (error) {
       if (!isCurrentPreview(previewId, requestId)) return;
       setNotice(el["download-notice"], humanError(error), "error");
-      if (["preview_not_found", "preview_expired"].includes(error.code)) {
+      if (isTerminalPreviewError(error)) {
         resetPreviewSession({ preserveNotice: true, focusUrl: true });
       } else {
         await reconcilePreviewAfterMutation(previewId, requestId, error);
@@ -595,7 +729,7 @@
       }
     } catch (error) {
       if (!isCurrentPreview(previewId, requestId)) return;
-      if (["preview_not_found", "preview_expired"].includes(error.code)) {
+      if (isTerminalPreviewError(error)) {
         setNotice(el["download-notice"], humanError(error), "error");
         resetPreviewSession({ preserveNotice: true, focusUrl: true });
         return;
@@ -632,10 +766,11 @@
   }
 
   function resetPreviewSession({ preserveNotice = false, focusUrl = false, clearUrl = true } = {}) {
+    const previewId = state.previewId;
     ++state.previewRequest;
     stopPreviewPolling();
     cleanupPreviewMedia();
-    clearStoredPreview();
+    removeStoredPreview(previewId);
     state.previewId = null;
     state.previewStage = null;
     state.previewUrl = "";
@@ -929,7 +1064,21 @@
   }
   function restoreFocus() { if (state.lastFocus && state.lastFocus.isConnected) state.lastFocus.focus(); state.lastFocus = null; }
 
-  function humanError(error) { return errorNames[error.code] || (error.status === 422 ? "Dữ liệu gửi lên không hợp lệ." : "Không thể kết nối với ứng dụng."); }
+  function previewErrorCode(error) {
+    if (error.code) return error.code;
+    if (error.status === 404) return "preview_not_found";
+    if (error.status === 410) return "preview_expired";
+    return null;
+  }
+
+  function isTerminalPreviewError(error) {
+    return ["preview_not_found", "preview_expired"].includes(previewErrorCode(error));
+  }
+
+  function humanError(error) {
+    return errorNames[previewErrorCode(error)]
+      || (error.status === 422 ? "Dữ liệu gửi lên không hợp lệ." : "Không thể kết nối với ứng dụng.");
+  }
 
   function formatDuration(seconds) {
     if (!Number.isFinite(Number(seconds)) || Number(seconds) < 0) return "—";

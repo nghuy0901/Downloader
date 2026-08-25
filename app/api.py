@@ -246,6 +246,13 @@ def install_routes(
         except (UnsupportedUrlError, DownloadBusyError) as error:
             raise _preview_http_error(error) from None
 
+    @app.get("/api/previews/current")
+    def current_preview() -> dict[str, object]:
+        snapshot = app.state.manager.get_snapshot()
+        if snapshot is None:
+            raise HTTPException(status_code=404, detail={"code": "preview_not_found"})
+        return asdict(snapshot)
+
     @app.get("/api/previews/{preview_id}")
     def read_preview(preview_id: str) -> dict[str, object]:
         try:
