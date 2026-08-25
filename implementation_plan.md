@@ -25,7 +25,7 @@
 > YouTube live pass nhưng TikTok live và acceptance tổng hợp ba nền tảng vẫn blocked.
 > FolderBrowserDialog và một lần đăng nhập Windows thực tế vẫn pending.
 >
-> Cập nhật lần cuối: 2026-08-25 (bổ sung Task 12)
+> Cập nhật lần cuối: 2026-08-25 (bổ sung Task 12 và lượt thử Folder picker)
 
 ## 1. Mục tiêu
 
@@ -2651,8 +2651,9 @@ nhận Docker Desktop tự khởi động sau đăng nhập, container
 `local-video-downloader-app-1` tự về `healthy` nhờ `restart: unless-stopped`, URL
 `http://127.0.0.1:34567` trả health `200` mà không chạy lệnh start/up thủ công.
 
-Nếu người dùng chưa muốn sign out/restart, ghi rõ đây là acceptance thủ công duy
-nhất còn mở; không suy diễn từ kiểm tra restart Docker Desktop đã có.
+Nếu chưa có ủy quyền sign out/restart, Step 9b vẫn mở và cần người dùng cho phép.
+Step 9a vẫn pending độc lập vì Computer Use không target được dialog; không suy
+diễn từ kiểm tra restart Docker Desktop đã có.
 
 - [x] **Step 10: Ghi bằng chứng và đánh dấu acceptance**
 
