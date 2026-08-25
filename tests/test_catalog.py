@@ -404,25 +404,27 @@ def test_concurrent_catalog_inserts_use_the_real_unique_winner(
         barrier_releases += 1
 
     barrier = threading.Barrier(2, action=record_barrier_release)
-    empty_lookup_counts: list[int] = []
 
-    def synchronize_real_empty_lookup(repo: VideoRepository) -> None:
-        original_get = repo.get_latest_blocking
-        repository_index = len(empty_lookup_counts)
-        empty_lookup_counts.append(0)
+    def synchronize_reservation_entry(repo: VideoRepository) -> None:
+        original_reserve = repo.reserve_download
 
-        def wait_after_real_empty_lookup(platform: str, video_id: str) -> VideoRecord | None:
-            record = original_get(platform, video_id)
-            if record is None:
-                empty_lookup_counts[repository_index] += 1
-                if empty_lookup_counts[repository_index] == 2:
-                    barrier.wait(timeout=5)
-            return record
+        def wait_before_reservation(
+            record: VideoRecord,
+            *,
+            allow_duplicate: bool,
+            retry_record_id: int | None = None,
+        ) -> tuple[VideoRecord, bool, str]:
+            barrier.wait(timeout=5)
+            return original_reserve(
+                record,
+                allow_duplicate=allow_duplicate,
+                retry_record_id=retry_record_id,
+            )
 
-        monkeypatch.setattr(repo, "get_latest_blocking", wait_after_real_empty_lookup)
+        monkeypatch.setattr(repo, "reserve_download", wait_before_reservation)
 
     for repo in repositories:
-        synchronize_real_empty_lookup(repo)
+        synchronize_reservation_entry(repo)
 
     services = [catalog(repo) for repo in repositories]
     with ThreadPoolExecutor(max_workers=2) as executor:
@@ -431,7 +433,6 @@ def test_concurrent_catalog_inserts_use_the_real_unique_winner(
         )
 
     assert sorted(result.duplicate for result in results) == [False, True]
-    assert empty_lookup_counts == [2, 2]
     assert barrier_releases == 1
     assert VideoRepository(database).list_videos()[1] == 1
     moved_path = database.path.with_name("library-moved.db")
