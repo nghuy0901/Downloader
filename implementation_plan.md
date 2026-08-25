@@ -550,10 +550,12 @@ vẫn mở; chỉ thực hiện final verification và branch handling sau khi c
    hợp nhánh sau khi working tree sạch.
 
 **Residual risk catalog đã đóng:** RED `dffe53f` chứng minh barrier cũ không được
-thực thi (`barrier_releases == 0`). GREEN `7cef8bc` đồng bộ hai service sau lookup
-rỗng thật thứ hai của mỗi repository trước `reserve_download`, đồng thời assert số
-lookup `[2, 2]`, một lần mở barrier, một winner/duplicate và đúng một row. Exact test
-đạt, stress `20/20` đạt và catalog/database đạt `67 passed`; không đổi production.
+thực thi (`barrier_releases == 0`); GREEN ban đầu `7cef8bc` làm test thật sự đồng bộ.
+Quality fix `e1e80f6` chuyển barrier đến entry của `reserve_download`, nên hai service
+hoàn tất inspect trước khi real `BEGIN IMMEDIATE` quyết định winner mà không phụ thuộc
+số lần lookup. Test assert một lần mở barrier, một winner/duplicate, đúng một row và
+database movable; exact đạt, stress `30/30` đạt, catalog/database `67 passed`, không
+đổi production.
 
 Hai khoảng trống Minor của Task 4 đã được đóng trong Task 5: có test tag-only
 rotation fallback và test pixel-level xác nhận hướng crop. Test foreground geometry
