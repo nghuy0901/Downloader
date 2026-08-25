@@ -13,8 +13,8 @@
 > Trạng thái: Đang triển khai Phase 7. Phase 0-6 đã hoàn tất và được review;
 > deployment thật đang chạy tại `127.0.0.1:34567` với thư mục
 > `C:\Workspaces\video\_downloaded`. Task 0-6 của Phase 7 đã hoàn tất và vượt qua
-> cả review đặc tả lẫn review chất lượng mã. Task 7 kết thúc tại `eeffba3`; toàn bộ
-> test hiện có đạt `452 passed, 13 skipped`. Task 8 sẵn sàng triển khai; Task 9-10
+> cả review đặc tả lẫn review chất lượng mã. Task 8 kết thúc tại `816f5dd`; toàn bộ
+> test hiện có đạt `455 passed, 13 skipped`. Task 9 sẵn sàng triển khai; Task 10
 > chưa bắt đầu.
 > Còn kiểm tra hộp chọn thư mục native và một lần đăng nhập Windows thực tế ở bước
 > nghiệm thu cuối.
@@ -474,8 +474,8 @@ Công việc chỉ được coi là hoàn thành khi:
 | 5 | Kiểm chứng framing bằng FFmpeg thật | Hoàn tất | `10bab0b`, `dae38a2`, `ea6c36a`; hai review đạt; ma trận 10/10, pixel focus và foreground geometry pass |
 | 6 | Vòng đời preview hai giai đoạn | Hoàn tất | `feca32a`, `79e03d9`, `047712f`, `4a69c1f`; review đặc tả và chất lượng đều đạt; jobs `48 passed`; targeted `106 passed, 3 skipped`; full suite `409 passed, 12 skipped` |
 | 7 | Preview API và HTTP Range an toàn | Hoàn tất | `47a7bfc`, `c123ca8`, `adec7d4`, `18e905b`, `eeffba3`; review đặc tả và chất lượng đều đạt; API `80 passed, 3 skipped`; full suite `452 passed, 13 skipped` |
-| 8 | Markup/CSS preview và crop helper | Sẵn sàng triển khai | Contract Task 7 đã ổn định và vượt qua hai review |
-| 9 | UI orchestration và xác nhận tải lại | Chưa bắt đầu | Phụ thuộc Task 7-8 |
+| 8 | Markup/CSS preview và crop helper | Hoàn tất | `e56909d`, `03eaefa`, `6f5cbfb`, `816f5dd`; review đặc tả và chất lượng đều đạt; Chromium đo đủ tỷ lệ/viewport; UI `9 passed`; full suite `455 passed, 13 skipped` |
+| 9 | UI orchestration và xác nhận tải lại | Sẵn sàng triển khai | Task 7-8 đã hoàn tất và qua hai review |
 | 10 | Regression, Docker và live smoke | Chưa bắt đầu | Chạy sau khi Task 0-9 hoàn tất |
 
 ### Cổng kiểm soát bắt buộc cho từng task
@@ -494,9 +494,10 @@ Nếu reviewer phát hiện lỗi Critical/Important, cùng implementer của ta
 chạy lại test và được review lại trước khi tiếp tục. Task kế tiếp không được chạy
 song song với task đang triển khai hoặc đang sửa sau review.
 
-**Bước tiếp theo hiện tại:** giao Task 8 cho một implementer mới. Sau khi implementer
-commit markup/CSS preview và crop helpers, thực hiện review đặc tả trước, review chất
-lượng sau; mọi finding Critical/Important phải quay lại đúng implementer Task 8 để sửa.
+**Bước tiếp theo hiện tại:** giao Task 9 cho một implementer mới. Sau khi implementer
+commit orchestration prepare/poll/preview/finalize/cancel và duplicate confirmation,
+thực hiện review đặc tả trước, review chất lượng sau; mọi finding Critical/Important
+phải quay lại đúng implementer Task 9 để sửa.
 
 ### Trình tự thực hiện phần còn lại
 
@@ -504,8 +505,8 @@ lượng sau; mọi finding Critical/Important phải quay lại đúng implemen
    recovery/backward compatibility; tracker được cập nhật bằng bằng chứng thực tế.
 2. **Task 7 - Hoàn tất:** Preview API, strict request validation và HTTP Range dùng
    chung đã qua hai review, bao gồm resource cleanup khi client disconnect.
-3. **Task 8 - Khung preview:** thêm markup/CSS responsive và helper thuần cho kéo
-   hoặc dùng bàn phím để căn crop.
+3. **Task 8 - Hoàn tất:** markup/CSS responsive và helper crop đã qua đo Chromium
+   thực cho đủ tỷ lệ, accessibility và invalid-input quality review.
 4. **Task 9 - Điều phối UI:** nối prepare/poll/preview/finalize/cancel, xác nhận link
    trùng và đồng bộ hai lớp video ở chế độ nền mờ.
 5. **Task 10 - Nghiệm thu:** chạy full regression, build/recreate Docker, smoke test
@@ -1853,7 +1854,8 @@ symlink tests thiếu quyền Windows; junction coverage tương đương vẫn 
 
 ### Task 8: Thêm UI preview responsive và helper kéo crop
 
-**Trạng thái:** Sẵn sàng triển khai. Contract Task 7 đã ổn định và qua hai review.
+**Trạng thái:** Hoàn tất tại `e56909d`, `03eaefa`, `6f5cbfb` và `816f5dd`. Review
+đặc tả và review chất lượng đều đạt; Task 9 được phép bắt đầu.
 
 **Files:**
 - Modify: `app/static/index.html`
@@ -1861,7 +1863,7 @@ symlink tests thiếu quyền Windows; junction coverage tương đương vẫn 
 - Modify: `app/static/ui_helpers.js`
 - Test: `tests/test_ui.py`
 
-- [ ] **Step 1: Viết test markup/CSS trước**
+- [x] **Step 1: Viết test markup/CSS trước**
 
 Assert `index.html` có các ID:
 
@@ -1876,7 +1878,7 @@ for element_id in (
 
 Assert CSS có `aspect-ratio`, `.is-fit`, `.is-crop`, `object-fit: cover`, `object-position`, breakpoint `520px` và `prefers-reduced-motion` vẫn còn.
 
-- [ ] **Step 2: Viết test Node cho drag/keyboard focus**
+- [x] **Step 2: Viết test Node cho drag/keyboard focus**
 
 Thêm helper tests:
 
@@ -1887,7 +1889,7 @@ assert.deepStrictEqual(h.nudgeCropFocus(0.5, 0.5, "ArrowRight", 0.02), { x: 0.52
 assert.deepStrictEqual(h.nudgeCropFocus(0.01, 0.5, "ArrowLeft", 0.02), { x: 0, y: 0.5 });
 ```
 
-- [ ] **Step 3: Chạy UI tests để thấy markup/helper chưa tồn tại**
+- [x] **Step 3: Chạy UI tests để thấy markup/helper chưa tồn tại**
 
 Run:
 
@@ -1897,7 +1899,7 @@ python -m pytest tests/test_ui.py -q
 
 Expected: FAIL ở ID preview và helper mới.
 
-- [ ] **Step 4: Thêm markup preview**
+- [x] **Step 4: Thêm markup preview**
 
 Đặt sau `job-card` và trước `download-notice`:
 
@@ -1935,7 +1937,7 @@ Expected: FAIL ở ID preview và helper mới.
 
 Select chứa đúng `original`, `16:9`, `4:5`, `2:3`, `1:1`, `9:16`; radio dùng value `fit` và `crop`.
 
-- [ ] **Step 5: Thêm CSS không che native controls**
+- [x] **Step 5: Thêm CSS không che native controls**
 
 - `preview-frame` dùng CSS variable `--preview-ratio` và `aspect-ratio`.
 - Background/video cùng `position:absolute; inset:0`.
@@ -1944,7 +1946,7 @@ Select chứa đúng `original`, `16:9`, `4:5`, `2:3`, `1:1`, `9:16`; radio dùn
 - Drag surface dùng `inset:0 0 52px` để chừa native controls, cursor `grab/grabbing`.
 - Mobile xếp controls một cột và giới hạn preview không vượt viewport.
 
-- [ ] **Step 6: Implement pure helpers**
+- [x] **Step 6: Implement pure helpers**
 
 ```javascript
 function clamp01(value) { return Math.min(1, Math.max(0, Number(value) || 0)); }
@@ -1965,7 +1967,7 @@ function nudgeCropFocus(x, y, key, step = 0.02) {
 
 Export cả ba helper.
 
-- [ ] **Step 7: Chạy UI tests**
+- [x] **Step 7: Chạy UI tests**
 
 Run:
 
@@ -1975,16 +1977,50 @@ python -m pytest tests/test_ui.py -q
 
 Expected: PASS markup, CSS và Node helper.
 
-- [ ] **Step 8: Commit**
+- [x] **Step 8: Commit**
 
 ```powershell
 git add app/static/index.html app/static/app.css app/static/ui_helpers.js tests/test_ui.py
 git commit -m "feat: add responsive crop preview controls"
 ```
 
+Commit thực tế:
+
+```text
+e56909d feat: add responsive crop preview controls
+03eaefa fix: preserve preview aspect ratio
+6f5cbfb fix: size preview from aspect ratio
+816f5dd fix: harden preview crop controls
+```
+
+- [x] **Step 9: Review đặc tả Task 8**
+
+Reviewer đo bằng Chromium thực cho panel `300/600/900px`, viewport `1400x800` và
+mobile `390x844`; các tỷ lệ `16:9`, `4:5`, `2:3`, `1:1`, `9:16` đều đúng trong sai
+số subpixel, không overflow. Controls không tràn ở panel `320-640px`; mobile một cột.
+
+- [x] **Step 10: Review chất lượng Task 8 và đóng task**
+
+Reviewer xác nhận:
+
+- Helper normalize string/NaN/Infinity/step âm và luôn trả focus hữu hạn đã clamp.
+- CSS dùng một public `--preview-aspect` và positive safe clamp cho `0`/âm.
+- Video có accessible name; drag surface có instructions, `aria-controls` và live
+  status `50%/50%` để Task 9 cập nhật.
+- Không còn Critical/Important/Minor; `app.js` không đổi.
+
+Kết quả verification cuối:
+
+```text
+tests/test_ui.py: 9 passed
+toàn bộ test suite: 455 passed, 13 skipped
+compileall: pass
+git diff --check: pass
+```
+
 ### Task 9: Nối UI vào preview API và duplicate confirmation
 
-**Trạng thái:** Chưa bắt đầu. Phụ thuộc Task 7 và Task 8.
+**Trạng thái:** Sẵn sàng triển khai. Task 7 và Task 8 đã qua đủ hai cổng review.
 
 **Files:**
 - Modify: `app/static/app.js`
