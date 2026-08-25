@@ -2,6 +2,7 @@
   "use strict";
 
   const helpers = globalThis.DownloadUI;
+  const previewStorageKey = "local-video-downloader.preview.v1";
   const platformNames = { youtube: "YouTube", instagram: "Instagram", tiktok: "TikTok" };
   const errorNames = {
     unsupported_url: "Liên kết này không thuộc TikTok, Instagram Reel hoặc YouTube.",
@@ -76,6 +77,7 @@
     el["preview-drag-surface"].addEventListener("pointermove", moveCropDrag);
     el["preview-drag-surface"].addEventListener("pointerup", endCropDrag);
     el["preview-drag-surface"].addEventListener("pointercancel", endCropDrag);
+    el["preview-drag-surface"].addEventListener("lostpointercapture", endCropDrag);
     el["preview-drag-surface"].addEventListener("keydown", nudgeCrop);
     el["preview-video"].addEventListener("loadedmetadata", updatePreviewMetadata);
     el["preview-video"].addEventListener("error", () => {
@@ -86,6 +88,7 @@
     el["preview-video"].addEventListener("seeking", alignPreviewTime);
     el["preview-video"].addEventListener("seeked", alignPreviewTime);
     el["preview-video"].addEventListener("ratechange", alignPreviewRate);
+    el["preview-video"].addEventListener("timeupdate", correctPreviewDrift);
     document.querySelectorAll("[role=tab]").forEach((tab) => {
       tab.addEventListener("click", switchTab);
       tab.addEventListener("keydown", navigateTabs);
@@ -107,8 +110,75 @@
     document.addEventListener("keydown", closeDialogOnEscape);
     window.addEventListener("beforeunload", stopPreviewPolling);
 
-    loadVideos();
     resetPreviewControls();
+    loadVideos();
+    restoreStoredPreview();
+  }
+
+  function readStoredPreview() {
+    let raw;
+    try {
+      raw = window.localStorage.getItem(previewStorageKey);
+    } catch (_) {
+      return null;
+    }
+    if (raw === null) return null;
+    try {
+      const stored = JSON.parse(raw);
+      const valid = stored && !Array.isArray(stored)
+        && typeof stored.previewId === "string" && stored.previewId.trim()
+        && typeof stored.url === "string" && stored.url.trim();
+      if (!valid) {
+        clearStoredPreview();
+        return null;
+      }
+      return { previewId: stored.previewId.trim(), url: stored.url.trim() };
+    } catch (_) {
+      clearStoredPreview();
+      return null;
+    }
+  }
+
+  function storePreview(previewId, url) {
+    try {
+      window.localStorage.setItem(previewStorageKey, JSON.stringify({ previewId, url }));
+    } catch (_) { /* Preview remains usable when browser storage is unavailable. */ }
+  }
+
+  function clearStoredPreview() {
+    try {
+      window.localStorage.removeItem(previewStorageKey);
+    } catch (_) { /* Storage cleanup is best effort. */ }
+  }
+
+  async function restoreStoredPreview() {
+    const stored = readStoredPreview();
+    if (!stored) return;
+    const requestId = ++state.previewRequest;
+    state.previewId = stored.previewId;
+    state.previewStage = null;
+    state.previewUrl = stored.url;
+    state.previewSubmitting = false;
+    state.previewFinalizing = false;
+    state.displayedProgress = 0;
+    el["download-url"].value = stored.url;
+    updatePredictedPlatform();
+    updateDownloadButton();
+    setNotice(el["download-notice"], "Đang khôi phục phiên xem trước…");
+    try {
+      const snapshot = await api(`/api/previews/${encodeURIComponent(stored.previewId)}`);
+      if (!isCurrentPreview(stored.previewId, requestId)) return;
+      await renderPreviewSnapshot(snapshot, stored.previewId, requestId);
+    } catch (error) {
+      if (!isCurrentPreview(stored.previewId, requestId)) return;
+      if (["preview_not_found", "preview_expired"].includes(error.code)) {
+        setNotice(el["download-notice"], humanError(error), "error");
+        resetPreviewSession({ preserveNotice: true, focusUrl: true });
+      } else {
+        setNotice(el["download-notice"], "Mất kết nối khi đọc tiến độ. Đang thử lại…", "error");
+        schedulePreviewPoll(stored.previewId, requestId, 1800);
+      }
+    }
   }
 
   async function api(path, options) {
@@ -169,6 +239,7 @@
       if (requestId !== state.previewRequest) return;
       state.previewSubmitting = false;
       state.previewId = snapshot.preview_id;
+      storePreview(snapshot.preview_id, url);
       setNotice(el["download-notice"], "");
       await renderPreviewSnapshot(snapshot, snapshot.preview_id, requestId);
     } catch (error) {
@@ -176,6 +247,7 @@
       state.previewSubmitting = false;
       state.previewId = null;
       state.previewStage = null;
+      clearStoredPreview();
       el["job-card"].hidden = true;
       setNotice(el["download-notice"], humanError(error), "error");
       updateDownloadButton();
@@ -219,6 +291,9 @@
       return;
     }
     if (snapshot.stage === "failed") {
+      if (!el["preview-video"].hasAttribute("src") && hasPreviewDimensions(snapshot)) {
+        attachPreviewStream(snapshot, previewId);
+      }
       const hasPreview = el["preview-video"].hasAttribute("src");
       setNotice(el["download-notice"], helpers.downloadFailureMessage(snapshot.error_code), "error");
       if (hasPreview) {
@@ -287,6 +362,16 @@
   }
 
   function showPreview(snapshot, previewId) {
+    attachPreviewStream(snapshot, previewId);
+    setPreviewControlsDisabled(false);
+    setNotice(el["download-notice"], "Video đã sẵn sàng. Hãy chọn khung rồi lưu.");
+  }
+
+  function hasPreviewDimensions(snapshot) {
+    return [snapshot.width, snapshot.height].every((value) => Number.isFinite(Number(value)) && Number(value) > 0);
+  }
+
+  function attachPreviewStream(snapshot, previewId) {
     el["job-card"].hidden = true;
     setSourceSize(snapshot.width, snapshot.height);
     const streamUrl = `/api/previews/${encodeURIComponent(previewId)}/stream`;
@@ -304,8 +389,6 @@
     }
     el["preview-panel"].hidden = false;
     updatePreviewFraming();
-    setPreviewControlsDisabled(false);
-    setNotice(el["download-notice"], "Video đã sẵn sàng. Hãy chọn khung rồi lưu.");
   }
 
   function updatePreviewMetadata() {
@@ -354,7 +437,9 @@
   }
 
   function startCropDrag(event) {
-    if (!cropIsActive()) return;
+    if (!cropIsActive()
+        || event.isPrimary === false
+        || (event.button !== undefined && event.button !== 0)) return;
     state.drag = {
       pointerId: event.pointerId,
       startX: event.clientX,
@@ -406,7 +491,7 @@
   function playPreviewBackground() {
     const foreground = el["preview-video"];
     const background = el["preview-background"];
-    background.currentTime = foreground.currentTime;
+    setPreviewTime(background, foreground.currentTime);
     background.playbackRate = foreground.playbackRate;
     const playback = background.play();
     if (playback) playback.catch(() => {});
@@ -420,9 +505,26 @@
   function alignPreviewTime() {
     const foreground = el["preview-video"];
     const background = el["preview-background"];
-    if (Math.abs(background.currentTime - foreground.currentTime) > 0.05) {
-      background.currentTime = foreground.currentTime;
+    if (helpers.shouldResyncVideoTimes(foreground.currentTime, background.currentTime, 0.05)) {
+      setPreviewTime(background, foreground.currentTime);
     }
+  }
+
+  function correctPreviewDrift() {
+    const foreground = el["preview-video"];
+    const background = el["preview-background"];
+    if (foreground.paused !== false
+        || !foreground.hasAttribute("src")
+        || !background.hasAttribute("src")) return;
+    if (helpers.shouldResyncVideoTimes(foreground.currentTime, background.currentTime, 0.08)) {
+      setPreviewTime(background, foreground.currentTime);
+    }
+  }
+
+  function setPreviewTime(video, time) {
+    try {
+      video.currentTime = time;
+    } catch (_) { /* Media can reject seeks until metadata is available. */ }
   }
 
   function alignPreviewRate() {
@@ -533,6 +635,7 @@
     ++state.previewRequest;
     stopPreviewPolling();
     cleanupPreviewMedia();
+    clearStoredPreview();
     state.previewId = null;
     state.previewStage = null;
     state.previewUrl = "";

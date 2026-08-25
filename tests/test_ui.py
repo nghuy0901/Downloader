@@ -162,6 +162,7 @@ def test_preview_markup_and_responsive_crop_styles_are_declared() -> None:
     assert re.search(r"\.preview-frame\.is-crop\s+#preview-video\s*\{[^}]*object-fit:\s*cover", css, re.DOTALL)
     assert "object-position: var(--focus-x) var(--focus-y)" in css
     assert re.search(r"#preview-drag-surface\s*\{[^}]*inset:\s*0\s+0\s+52px", css, re.DOTALL)
+    assert re.search(r"#preview-drag-surface\s*\{[^}]*touch-action:\s*none", css, re.DOTALL)
     assert "@media (max-width: 520px)" in css
     assert "@media (prefers-reduced-motion: reduce)" in css
 
@@ -299,6 +300,14 @@ const result = {{
     invalid: helpers.cropOverflow(0, 1080, 400, 400),
   }},
   focusStatus: helpers.previewFocusStatus(0.496, 0.504),
+  resync: [
+    helpers.shouldResyncVideoTimes(10, 9.8),
+    helpers.shouldResyncVideoTimes(10, 9.95),
+    helpers.shouldResyncVideoTimes(NaN, 9),
+    helpers.shouldResyncVideoTimes(10, Infinity),
+    helpers.shouldResyncVideoTimes(10, 9.95, 0.04),
+    helpers.shouldResyncVideoTimes(10, 9.95, -1),
+  ],
   finalize: {{
     original: helpers.previewFinalizePayload('original', 'crop', {{ x: 0.2, y: 0.8 }}),
     crop: helpers.previewFinalizePayload('9:16', 'crop', {{ x: 0.25, y: 0.75 }}),
@@ -345,6 +354,7 @@ process.stdout.write(JSON.stringify(result));
             "invalid": {"x": 0, "y": 0},
         },
         "focusStatus": "Vị trí cắt: ngang 50%, dọc 50%.",
+        "resync": [True, False, False, False, True, False],
         "finalize": {
             "original": {"ratio": "original", "mode": None, "focus_x": 0.2, "focus_y": 0.8},
             "crop": {"ratio": "9:16", "mode": "crop", "focus_x": 0.25, "focus_y": 0.75},
@@ -377,10 +387,11 @@ def test_app_javascript_orchestrates_preview_framing_without_legacy_download_rou
     assert 'el["preview-mode"].addEventListener("change", updatePreviewFraming)' in javascript
     assert 'el["preview-drag-surface"].addEventListener("pointerdown", startCropDrag)' in javascript
     assert 'el["preview-drag-surface"].addEventListener("pointermove", moveCropDrag)' in javascript
+    assert 'el["preview-drag-surface"].addEventListener("lostpointercapture", endCropDrag)' in javascript
     assert 'el["preview-drag-surface"].addEventListener("keydown", nudgeCrop)' in javascript
     assert "event.shiftKey ? 0.1 : 0.02" in javascript
 
-    for event_name in ("play", "pause", "seeking", "seeked", "ratechange"):
+    for event_name in ("play", "pause", "seeking", "seeked", "ratechange", "timeupdate"):
         assert f'el["preview-video"].addEventListener("{event_name}"' in javascript
     assert 'helpers.downloadFailureMessage("preview_unavailable")' in javascript
     assert "background.play()" in javascript
@@ -435,8 +446,11 @@ class FakeElement {
     this.clientHeight = 400;
     this.videoWidth = 1920;
     this.videoHeight = 1080;
-    this.currentTime = 0;
+    this._currentTime = 0;
+    this.throwOnTimeSet = false;
     this.playbackRate = 1;
+    this.paused = true;
+    this.capturedPointers = new Set();
     this.isConnected = true;
   }
   addEventListener(name, callback) { (this.listeners[name] ||= []).push(callback); }
@@ -451,13 +465,18 @@ class FakeElement {
   getAttribute(name) { return this.attributes.has(name) ? this.attributes.get(name) : null; }
   set src(value) { this.attributes.set('src', String(value)); }
   get src() { return this.attributes.get('src') || ''; }
+  set currentTime(value) {
+    if (this.throwOnTimeSet) throw new Error('media metadata unavailable');
+    this._currentTime = Number(value);
+  }
+  get currentTime() { return this._currentTime; }
   focus() { this.document.activeElement = this; }
-  pause() {}
+  pause() { this.paused = true; }
   load() {}
-  play() { return Promise.resolve(); }
-  setPointerCapture() {}
-  releasePointerCapture() {}
-  hasPointerCapture() { return false; }
+  play() { this.paused = false; return Promise.resolve(); }
+  setPointerCapture(pointerId) { this.capturedPointers.add(pointerId); }
+  releasePointerCapture(pointerId) { this.capturedPointers.delete(pointerId); }
+  hasPointerCapture(pointerId) { return this.capturedPointers.has(pointerId); }
 }
 
 function response(payload, status = 200) {
@@ -468,7 +487,17 @@ function apiError(code, status) {
   return response({ detail: { code } }, status);
 }
 
-async function boot(fetchHandler) {
+function memoryStorage(initial = {}) {
+  const values = new Map(Object.entries(initial));
+  return {
+    getItem(key) { return values.has(key) ? values.get(key) : null; },
+    setItem(key, value) { values.set(key, String(value)); },
+    removeItem(key) { values.delete(key); },
+    snapshot() { return Object.fromEntries(values); },
+  };
+}
+
+async function boot(fetchHandler, options = {}) {
   const document = {
     activeElement: null,
     listeners: {},
@@ -501,7 +530,8 @@ async function boot(fetchHandler) {
   let nextTimer = 1;
   const timers = new Map();
   const window = {
-    confirm() { return false; },
+    confirm: options.confirm || (() => false),
+    localStorage: options.storage || memoryStorage(),
     addEventListener() {},
     setTimeout(callback) { const id = nextTimer++; timers.set(id, callback); return id; },
     clearTimeout(id) { timers.delete(id); },
@@ -522,13 +552,13 @@ async function boot(fetchHandler) {
   };
   vm.runInNewContext(appSource, sandbox, { filename: 'app.js' });
   for (const callback of document.listeners.DOMContentLoaded || []) callback();
-  await Promise.resolve();
-  await Promise.resolve();
+  for (let index = 0; index < 8; index += 1) await Promise.resolve();
   return {
     elements: document.elements,
     document,
     requests,
     timers,
+    storage: window.localStorage,
     response,
     apiError,
     async submit(url) {
@@ -536,6 +566,10 @@ async function boot(fetchHandler) {
       await document.getElementById('download-form').fire('submit', { preventDefault() {} });
     },
     async click(id) { await document.getElementById(id).fire('click'); },
+    async userPlay() {
+      document.getElementById('preview-video').paused = false;
+      await document.getElementById('preview-video').fire('play');
+    },
   };
 }
 
@@ -555,6 +589,417 @@ __SCENARIO__
     )
     assert result.returncode == 0, result.stderr
     return json.loads(result.stdout)
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node is unavailable")
+@pytest.mark.parametrize("action", ["finalize", "cancel"])
+def test_reload_recovers_saved_preview_and_allows_terminal_action(action: str) -> None:
+    action_request = (
+        "await second.click('preview-save');"
+        if action == "finalize"
+        else "await second.click('preview-cancel');"
+    )
+    action_response = (
+        "if (path.endsWith('/finalize')) return response({ ...ready('saved/id'), stage: 'completed' }, 202);"
+        if action == "finalize"
+        else "if (path === '/api/previews/saved%2Fid' && options.method === 'DELETE') return response({ stage: 'cancelled' });"
+    )
+    result = run_ui_mutation_scenario(
+        f"""
+(async () => {{
+  const key = 'local-video-downloader.preview.v1';
+  const storage = memoryStorage();
+  const first = await boot(async (path, options) => {{
+    if (path.startsWith('/api/videos?')) return response({{ items: [], total: 0, counts: {{ bank: 0, used: 0 }} }});
+    if (path === '/api/previews') return response(ready('saved/id'), 202);
+    throw new Error(`Unexpected first request ${{options.method || 'GET'}} ${{path}}`);
+  }}, {{ storage }});
+  await first.submit('https://youtu.be/saved');
+  const savedBeforeReload = storage.snapshot()[key] || null;
+
+  const second = await boot(async (path, options) => {{
+    if (path.startsWith('/api/videos?')) return response({{ items: [], total: 0, counts: {{ bank: 0, used: 0 }} }});
+    if (path === '/api/previews/saved%2Fid' && !options.method) return response(ready('saved/id'));
+    {action_response}
+    throw new Error(`Unexpected second request ${{options.method || 'GET'}} ${{path}}`);
+  }}, {{ storage }});
+  const sourceAfterReload = second.elements['preview-video'].getAttribute('src');
+  {action_request}
+  process.stdout.write(JSON.stringify({{
+    savedBeforeReload: savedBeforeReload ? JSON.parse(savedBeforeReload) : null,
+    recoveryRequests: second.requests.filter(request => request.path.startsWith('/api/previews')).map(request => `${{request.method}} ${{request.path}}`),
+    sourceAfterReload,
+    storageAfter: storage.snapshot(),
+    panelHidden: second.elements['preview-panel'].hidden,
+    inputDisabled: second.elements['download-url'].disabled,
+    focusedUrl: second.document.activeElement === second.elements['download-url'],
+  }}));
+}})();
+"""
+    )
+
+    expected_action = (
+        "POST /api/previews/saved%2Fid/finalize"
+        if action == "finalize"
+        else "DELETE /api/previews/saved%2Fid"
+    )
+    assert result == {
+        "savedBeforeReload": {"previewId": "saved/id", "url": "https://youtu.be/saved"},
+        "recoveryRequests": ["GET /api/previews/saved%2Fid", expected_action],
+        "sourceAfterReload": "/api/previews/saved%2Fid/stream",
+        "storageAfter": {},
+        "panelHidden": True,
+        "inputDisabled": False,
+        "focusedUrl": True,
+    }
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node is unavailable")
+@pytest.mark.parametrize(
+    "stored",
+    ["not-json", "[]", '{"previewId":"","url":"https://youtu.be/a"}', '{"previewId":"id","url":"   "}'],
+)
+def test_reload_discards_corrupt_preview_storage(stored: str) -> None:
+    result = run_ui_mutation_scenario(
+        f"""
+(async () => {{
+  const key = 'local-video-downloader.preview.v1';
+  const storage = memoryStorage({{ [key]: {json.dumps(stored)} }});
+  const app = await boot(async (path, options) => {{
+    if (path.startsWith('/api/videos?')) return response({{ items: [], total: 0, counts: {{ bank: 0, used: 0 }} }});
+    throw new Error(`Unexpected request ${{options.method || 'GET'}} ${{path}}`);
+  }}, {{ storage }});
+  process.stdout.write(JSON.stringify({{
+    storage: storage.snapshot(),
+    previewRequests: app.requests.filter(request => request.path.startsWith('/api/previews')).length,
+    inputDisabled: app.elements['download-url'].disabled,
+    panelHidden: app.elements['preview-panel'].hidden,
+  }}));
+}})();
+"""
+    )
+
+    assert result == {
+        "storage": {},
+        "previewRequests": 0,
+        "inputDisabled": False,
+        "panelHidden": True,
+    }
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node is unavailable")
+@pytest.mark.parametrize(
+    ("code", "status", "message"),
+    [
+        ("preview_not_found", 404, "Phiên xem trước không còn tồn tại."),
+        ("preview_expired", 410, "Phiên xem trước đã hết hạn. Hãy dán lại liên kết."),
+    ],
+)
+def test_reload_terminal_preview_error_clears_storage_and_unlocks(
+    code: str, status: int, message: str
+) -> None:
+    result = run_ui_mutation_scenario(
+        f"""
+(async () => {{
+  const key = 'local-video-downloader.preview.v1';
+  const storage = memoryStorage({{ [key]: JSON.stringify({{ previewId: 'stale/id', url: 'https://youtu.be/stale' }}) }});
+  const app = await boot(async (path) => {{
+    if (path.startsWith('/api/videos?')) return response({{ items: [], total: 0, counts: {{ bank: 0, used: 0 }} }});
+    if (path === '/api/previews/stale%2Fid') return apiError({json.dumps(code)}, {status});
+    throw new Error(`Unexpected request ${{path}}`);
+  }}, {{ storage }});
+  process.stdout.write(JSON.stringify({{
+    storage: storage.snapshot(),
+    notice: app.elements['download-notice'].textContent,
+    panelHidden: app.elements['preview-panel'].hidden,
+    inputDisabled: app.elements['download-url'].disabled,
+    focusedUrl: app.document.activeElement === app.elements['download-url'],
+    source: app.elements['preview-video'].getAttribute('src'),
+    timerCount: app.timers.size,
+  }}));
+}})();
+"""
+    )
+
+    assert result == {
+        "storage": {},
+        "notice": message,
+        "panelHidden": True,
+        "inputDisabled": False,
+        "focusedUrl": True,
+        "source": None,
+        "timerCount": 0,
+    }
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node is unavailable")
+def test_reload_transient_error_keeps_storage_and_schedules_poll() -> None:
+    result = run_ui_mutation_scenario(
+        r"""
+(async () => {
+  const key = 'local-video-downloader.preview.v1';
+  const stored = JSON.stringify({ previewId: 'retry/id', url: 'https://youtu.be/retry' });
+  const storage = memoryStorage({ [key]: stored });
+  const app = await boot(async (path) => {
+    if (path.startsWith('/api/videos?')) return response({ items: [], total: 0, counts: { bank: 0, used: 0 } });
+    if (path === '/api/previews/retry%2Fid') throw new Error('network unavailable');
+    throw new Error(`Unexpected request ${path}`);
+  }, { storage });
+  process.stdout.write(JSON.stringify({
+    stored: storage.snapshot()[key] || null,
+    timerCount: app.timers.size,
+    inputDisabled: app.elements['download-url'].disabled,
+  }));
+})();
+"""
+    )
+
+    assert result == {
+        "stored": '{"previewId":"retry/id","url":"https://youtu.be/retry"}',
+        "timerCount": 1,
+        "inputDisabled": True,
+    }
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node is unavailable")
+def test_preview_remains_usable_when_browser_storage_throws() -> None:
+    result = run_ui_mutation_scenario(
+        r"""
+(async () => {
+  const storage = {
+    getItem() { throw new Error('storage blocked'); },
+    setItem() { throw new Error('storage blocked'); },
+    removeItem() { throw new Error('storage blocked'); },
+  };
+  const app = await boot(async (path, options) => {
+    if (path.startsWith('/api/videos?')) return response({ items: [], total: 0, counts: { bank: 0, used: 0 } });
+    if (path === '/api/previews' && options.method === 'POST') return response(ready('blocked/id'), 202);
+    if (path === '/api/previews/blocked%2Fid' && options.method === 'DELETE') return response({ stage: 'cancelled' });
+    throw new Error(`Unexpected request ${options.method || 'GET'} ${path}`);
+  }, { storage });
+  await app.submit('https://youtu.be/blocked');
+  const source = app.elements['preview-video'].getAttribute('src');
+  await app.click('preview-cancel');
+  process.stdout.write(JSON.stringify({
+    source,
+    previewRequests: app.requests.filter(request => request.path.startsWith('/api/previews')).map(request => `${request.method} ${request.path}`),
+    panelHidden: app.elements['preview-panel'].hidden,
+    inputDisabled: app.elements['download-url'].disabled,
+  }));
+})();
+"""
+    )
+
+    assert result == {
+        "source": "/api/previews/blocked%2Fid/stream",
+        "previewRequests": ["POST /api/previews", "DELETE /api/previews/blocked%2Fid"],
+        "panelHidden": True,
+        "inputDisabled": False,
+    }
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node is unavailable")
+@pytest.mark.parametrize("stage", ["failed", "processing"])
+def test_reload_resumes_retryable_failed_or_processing_preview(stage: str) -> None:
+    snapshot = (
+        "{ ...ready('resume/id'), stage: 'failed', error_code: 'network' }"
+        if stage == "failed"
+        else "{ ...ready('resume/id'), stage: 'processing' }"
+    )
+    result = run_ui_mutation_scenario(
+        f"""
+(async () => {{
+  const key = 'local-video-downloader.preview.v1';
+  const storage = memoryStorage({{ [key]: JSON.stringify({{ previewId: 'resume/id', url: 'https://youtu.be/resume' }}) }});
+  const app = await boot(async (path) => {{
+    if (path.startsWith('/api/videos?')) return response({{ items: [], total: 0, counts: {{ bank: 0, used: 0 }} }});
+    if (path === '/api/previews/resume%2Fid') return response({snapshot});
+    throw new Error(`Unexpected request ${{path}}`);
+  }}, {{ storage }});
+  process.stdout.write(JSON.stringify({{
+    panelHidden: app.elements['preview-panel'].hidden,
+    source: app.elements['preview-video'].getAttribute('src'),
+    saveDisabled: app.elements['preview-save'].disabled,
+    timerCount: app.timers.size,
+  }}));
+}})();
+"""
+    )
+
+    if stage == "failed":
+        assert result == {
+            "panelHidden": False,
+            "source": "/api/previews/resume%2Fid/stream",
+            "saveDisabled": False,
+            "timerCount": 0,
+        }
+    else:
+        assert result["timerCount"] == 1
+        assert result["saveDisabled"] is True
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node is unavailable")
+def test_timeupdate_corrects_only_playing_preview_drift_above_threshold() -> None:
+    result = run_ui_mutation_scenario(
+        r"""
+(async () => {
+  const app = await boot(async (path) => {
+    if (path.startsWith('/api/videos?')) return response({ items: [], total: 0, counts: { bank: 0, used: 0 } });
+    if (path === '/api/previews') return response(ready('drift/id'), 202);
+    throw new Error(`Unexpected request ${path}`);
+  });
+  await app.submit('https://youtu.be/drift');
+  const foreground = app.elements['preview-video'];
+  const background = app.elements['preview-background'];
+
+  foreground.paused = false;
+  foreground.currentTime = 10;
+  background.currentTime = 9.7;
+  await foreground.fire('timeupdate');
+  const corrected = background.currentTime;
+
+  background.currentTime = 9.95;
+  await foreground.fire('timeupdate');
+  const belowThreshold = background.currentTime;
+
+  foreground.paused = true;
+  background.currentTime = 8;
+  await foreground.fire('timeupdate');
+  const paused = background.currentTime;
+
+  foreground.paused = false;
+  background.throwOnTimeSet = true;
+  let invalidStateCaught = true;
+  try { await foreground.fire('timeupdate'); } catch (_) { invalidStateCaught = false; }
+
+  process.stdout.write(JSON.stringify({ corrected, belowThreshold, paused, invalidStateCaught }));
+})();
+"""
+    )
+
+    assert result == {
+        "corrected": 10,
+        "belowThreshold": 9.95,
+        "paused": 8,
+        "invalidStateCaught": True,
+    }
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node is unavailable")
+def test_crop_pointer_guards_and_capture_lifecycle() -> None:
+    result = run_ui_mutation_scenario(
+        r"""
+(async () => {
+  const app = await boot(async (path) => {
+    if (path.startsWith('/api/videos?')) return response({ items: [], total: 0, counts: { bank: 0, used: 0 } });
+    if (path === '/api/previews') return response(ready('pointer/id'), 202);
+    throw new Error(`Unexpected request ${path}`);
+  });
+  await app.submit('https://youtu.be/pointer');
+  app.elements['preview-ratio'].value = '1:1';
+  await app.elements['preview-ratio'].fire('change');
+  app.elements['preview-mode-fit'].checked = false;
+  app.elements['preview-mode-crop'].checked = true;
+  await app.elements['preview-mode'].fire('change');
+  const surface = app.elements['preview-drag-surface'];
+  let ignoredPrevented = 0;
+
+  await surface.fire('pointerdown', { pointerId: 1, button: 2, isPrimary: true, preventDefault() { ignoredPrevented += 1; } });
+  const rightCaptured = surface.hasPointerCapture(1);
+  await surface.fire('pointerdown', { pointerId: 2, button: 0, isPrimary: false, preventDefault() { ignoredPrevented += 1; } });
+  const secondaryCaptured = surface.hasPointerCapture(2);
+
+  await surface.fire('pointerdown', { pointerId: 3, button: 0, isPrimary: true, clientX: 10, clientY: 10 });
+  const touchCaptured = surface.hasPointerCapture(3);
+  const grabbingDuringTouch = surface.classList.contains('is-grabbing');
+  const focusBeforeLost = app.elements['preview-frame'].style.values['--focus-x'];
+  surface.capturedPointers.delete(3);
+  await surface.fire('lostpointercapture', { pointerId: 3 });
+  await surface.fire('pointermove', { pointerId: 3, clientX: 200, clientY: 10 });
+  const focusAfterLost = app.elements['preview-frame'].style.values['--focus-x'];
+  const grabbingAfterLost = surface.classList.contains('is-grabbing');
+
+  await surface.fire('pointerdown', { pointerId: 4, button: 0, isPrimary: true, clientX: 10, clientY: 10 });
+  const normalCaptured = surface.hasPointerCapture(4);
+  await surface.fire('pointerup', { pointerId: 4 });
+  process.stdout.write(JSON.stringify({
+    rightCaptured, secondaryCaptured, touchCaptured, grabbingDuringTouch,
+    focusBeforeLost, focusAfterLost, grabbingAfterLost,
+    normalCaptured, capturedAfterUp: surface.hasPointerCapture(4), ignoredPrevented,
+  }));
+})();
+"""
+    )
+
+    assert result == {
+        "rightCaptured": False,
+        "secondaryCaptured": False,
+        "touchCaptured": True,
+        "grabbingDuringTouch": True,
+        "focusBeforeLost": "50%",
+        "focusAfterLost": "50%",
+        "grabbingAfterLost": False,
+        "normalCaptured": True,
+        "capturedAfterUp": False,
+        "ignoredPrevented": 0,
+    }
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node is unavailable")
+@pytest.mark.parametrize("accepted", [False, True])
+def test_duplicate_confirmation_controls_second_request_and_stream(accepted: bool) -> None:
+    result = run_ui_mutation_scenario(
+        f"""
+(async () => {{
+  const key = 'local-video-downloader.preview.v1';
+  const storage = memoryStorage();
+  let app = null;
+  let sourceAtConfirm = 'not-called';
+  let confirms = 0;
+  let postCount = 0;
+  app = await boot(async (path) => {{
+    if (path.startsWith('/api/videos?')) return response({{ items: [], total: 0, counts: {{ bank: 0, used: 0 }} }});
+    if (path === '/api/previews') {{
+      postCount += 1;
+      if (postCount === 1) return response({{ stage: 'duplicate', preview_id: 'duplicate/id', location: 'bank' }}, 202);
+      return response(ready('new/id'), 202);
+    }}
+    throw new Error(`Unexpected request ${{path}}`);
+  }}, {{
+    storage,
+    confirm() {{
+      confirms += 1;
+      sourceAtConfirm = app.elements['preview-video'].getAttribute('src');
+      return {str(accepted).lower()};
+    }},
+  }});
+  await app.submit('https://youtu.be/duplicate');
+  process.stdout.write(JSON.stringify({{
+    confirms,
+    sourceAtConfirm,
+    postBodies: app.requests.filter(request => request.path === '/api/previews').map(request => JSON.parse(request.body)),
+    finalSource: app.elements['preview-video'].getAttribute('src'),
+    storage: storage.snapshot()[key] ? JSON.parse(storage.snapshot()[key]) : null,
+    inputDisabled: app.elements['download-url'].disabled,
+  }}));
+}})();
+"""
+    )
+
+    expected_bodies = [{"url": "https://youtu.be/duplicate", "allow_duplicate": False}]
+    if accepted:
+        expected_bodies.append({"url": "https://youtu.be/duplicate", "allow_duplicate": True})
+    assert result["confirms"] == 1
+    assert result["sourceAtConfirm"] is None
+    assert result["postBodies"] == expected_bodies
+    if accepted:
+        assert result["finalSource"] == "/api/previews/new%2Fid/stream"
+        assert result["storage"] == {"previewId": "new/id", "url": "https://youtu.be/duplicate"}
+        assert result["inputDisabled"] is True
+    else:
+        assert result["finalSource"] is None
+        assert result["storage"] is None
+        assert result["inputDisabled"] is False
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="Node is unavailable")

@@ -208,6 +208,7 @@ input[type="url"], input[type="search"], select {
   z-index: 1;
   inset: 0 0 52px;
   cursor: grab;
+  touch-action: none;
 }
 #preview-drag-surface:active { cursor: grabbing; }
 #preview-drag-surface:focus-visible { outline: 3px solid var(--vermillion); outline-offset: -5px; }

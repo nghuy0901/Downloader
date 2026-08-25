@@ -157,6 +157,12 @@
     return `Vị trí cắt: ngang ${Math.round(clamp01(x) * 100)}%, dọc ${Math.round(clamp01(y) * 100)}%.`;
   }
 
+  function shouldResyncVideoTimes(foregroundTime, backgroundTime, threshold = 0.08) {
+    const values = [foregroundTime, backgroundTime, threshold].map(Number);
+    if (!values.every(Number.isFinite) || values[2] <= 0) return false;
+    return Math.abs(values[0] - values[1]) > values[2];
+  }
+
   function previewFinalizePayload(ratio, mode, focus) {
     const safeRatio = ratio === "original" || previewAspects[ratio] ? ratio : "original";
     return {
@@ -201,6 +207,7 @@
     nudgeCropFocus,
     previewAspectRatio,
     previewFocusStatus,
+    shouldResyncVideoTimes,
     previewFinalizePayload,
   };
 });
