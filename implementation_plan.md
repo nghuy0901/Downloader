@@ -544,7 +544,7 @@ FFmpeg 7.1.5.
 
 - `app/platforms.py`: chỉ xác thực hình thức URL và chuẩn hóa Instagram `/p/`.
 - `app/downloader.py`: xác nhận metadata là một video đơn có video stream; Task 12
-  có thể thêm browser impersonation riêng cho request TikTok sau decision gate.
+  giữ nguyên file sau khi decision gate FAIL.
 - `app/database.py`: migration `copy_number`, lịch sử theo danh tính nguồn và cấp số bản sao.
 - `app/catalog.py`: tách kiểm tra metadata/lịch sử khỏi thời điểm tạo record tải.
 - `app/media.py`: mô hình framing, phép tính crop/canvas và filter graph FFmpeg.
