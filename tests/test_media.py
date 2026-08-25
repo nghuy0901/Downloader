@@ -204,7 +204,9 @@ def patterned_ffmpeg_source(tmp_path_factory: pytest.TempPathFactory) -> Path:
     ("ratio", "expected"),
     [
         ("16:9", (1920, 1080)),
+        ("4:3", (1440, 1080)),
         ("4:5", (1080, 1350)),
+        ("3:4", (1080, 1440)),
         ("2:3", (1080, 1620)),
         ("1:1", (1080, 1080)),
         ("9:16", (1080, 1920)),
@@ -218,6 +220,8 @@ def test_frame_cap_returns_all_supported_caps(ratio: str, expected: tuple[int, i
 def test_framing_validates_original_and_framed_modes() -> None:
     Framing().validate()
     Framing(ratio="16:9", mode="fit").validate()
+    Framing(ratio="4:3", mode="fit").validate()
+    Framing(ratio="3:4", mode="crop", focus_x=0.0, focus_y=1.0).validate()
     Framing(ratio="9:16", mode="crop", focus_x=0.0, focus_y=1.0).validate()
 
 
@@ -245,6 +249,8 @@ def test_framing_rejects_invalid_ratio_mode_and_focus(framing: Framing) -> None:
     [
         (1920, 1080, "1:1", (1080, 1080)),
         (1080, 1920, "16:9", (1920, 1080)),
+        (800, 600, "4:3", (800, 600)),
+        (600, 800, "3:4", (600, 800)),
         (320, 240, "9:16", (306, 544)),
         (1080, 1350, "4:5", (1080, 1350)),
     ],
@@ -695,8 +701,12 @@ def test_real_ffmpeg_frames_rotated_video_in_display_orientation(
     [
         ("16:9", "fit", (704, 396)),
         ("16:9", "crop", (576, 324)),
+        ("4:3", "fit", (600, 450)),
+        ("4:3", "crop", (528, 396)),
         ("4:5", "fit", (600, 750)),
         ("4:5", "crop", (320, 400)),
+        ("3:4", "fit", (600, 800)),
+        ("3:4", "crop", (300, 400)),
         ("2:3", "fit", (600, 900)),
         ("2:3", "crop", (264, 396)),
         ("1:1", "fit", (600, 600)),
@@ -830,7 +840,9 @@ def test_real_ffmpeg_fit_preserves_foreground_geometry(
     ("ratio", "source_size", "expected_size"),
     [
         ("16:9", (32, 18), (32, 18)),
+        ("4:3", (8, 6), (8, 6)),
         ("4:5", (8, 10), (8, 10)),
+        ("3:4", (6, 8), (6, 8)),
         ("2:3", (4, 6), (4, 6)),
         ("1:1", (2, 2), (2, 2)),
         ("9:16", (18, 32), (18, 32)),
