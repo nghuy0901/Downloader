@@ -12,10 +12,19 @@
 
 > Trạng thái: Đang triển khai Phase 7. Phase 0-6 đã hoàn tất và được review;
 > deployment thật đang chạy tại `127.0.0.1:34567` với thư mục
-> `C:\Workspaces\video\_downloaded`. Task 0-6 của Phase 7 đã hoàn tất và vượt qua
-> cả review đặc tả lẫn review chất lượng mã. Task 8 kết thúc tại `816f5dd`; toàn bộ
-> test hiện có đạt `455 passed, 13 skipped`. Task 9 sẵn sàng triển khai; Task 10
-> chưa bắt đầu.
+> `C:\Workspaces\video\_downloaded`. Task 0-8 của Phase 7 đã hoàn tất và vượt qua
+> cả review đặc tả lẫn review chất lượng mã. Task 9 đã có đầy đủ orchestration UI
+> tại `fac4f1b`, `681c1d8`, `cd8b4cc`, `e558bef` và `67b4427`. Bản sửa cuối cho
+> tình huống server đã tạo preview nhưng trình duyệt mất phản hồi POST đã pass
+> full suite `503 passed, 13 skipped`. Hai finding Important của re-review đặc tả
+> đã được đúng implementer sửa tại `12aa10c`; full suite mới đạt `508 passed,
+> 13 skipped`. Re-review đặc tả đã đạt; review chất lượng phát hiện một race
+> Important khi hai tab ghi đè starting marker. Bản sửa `27f9bbf` đóng race ban
+> đầu nhưng quality re-review phát hiện biến thể marker bị thay lần nữa trong lúc
+> discovery. `ac7ee0c` đóng success path nhưng quality re-review còn phát hiện error
+> path vẫn retry marker cũ khi storage đã có handle mới hơn. Logic reconcile đã
+> được hợp nhất tại `a53f884`; full suite đạt `523 passed, 13 skipped`. Review đặc
+> tả và chất lượng cuối đều đạt; Task 9 hoàn tất. Task 10 là bước tiếp theo.
 > Còn kiểm tra hộp chọn thư mục native và một lần đăng nhập Windows thực tế ở bước
 > nghiệm thu cuối.
 >
@@ -475,8 +484,8 @@ Công việc chỉ được coi là hoàn thành khi:
 | 6 | Vòng đời preview hai giai đoạn | Hoàn tất | `feca32a`, `79e03d9`, `047712f`, `4a69c1f`; review đặc tả và chất lượng đều đạt; jobs `48 passed`; targeted `106 passed, 3 skipped`; full suite `409 passed, 12 skipped` |
 | 7 | Preview API và HTTP Range an toàn | Hoàn tất | `47a7bfc`, `c123ca8`, `adec7d4`, `18e905b`, `eeffba3`; review đặc tả và chất lượng đều đạt; API `80 passed, 3 skipped`; full suite `452 passed, 13 skipped` |
 | 8 | Markup/CSS preview và crop helper | Hoàn tất | `e56909d`, `03eaefa`, `6f5cbfb`, `816f5dd`; review đặc tả và chất lượng đều đạt; Chromium đo đủ tỷ lệ/viewport; UI `9 passed`; full suite `455 passed, 13 skipped` |
-| 9 | UI orchestration và xác nhận tải lại | Sẵn sàng triển khai | Task 7-8 đã hoàn tất và qua hai review |
-| 10 | Regression, Docker và live smoke | Chưa bắt đầu | Chạy sau khi Task 0-9 hoàn tất |
+| 9 | UI orchestration và xác nhận tải lại | Hoàn tất | `fac4f1b`, `681c1d8`, `cd8b4cc`, `e558bef`, `67b4427`, `12aa10c`, `27f9bbf`, `ac7ee0c`, `a53f884`; hai review đạt; full suite `523 passed, 13 skipped` |
+| 10 | Regression, Docker và live smoke | Sẵn sàng triển khai | Task 0-9 đã hoàn tất và qua đủ hai review |
 
 ### Cổng kiểm soát bắt buộc cho từng task
 
@@ -494,10 +503,9 @@ Nếu reviewer phát hiện lỗi Critical/Important, cùng implementer của ta
 chạy lại test và được review lại trước khi tiếp tục. Task kế tiếp không được chạy
 song song với task đang triển khai hoặc đang sửa sau review.
 
-**Bước tiếp theo hiện tại:** giao Task 9 cho một implementer mới. Sau khi implementer
-commit orchestration prepare/poll/preview/finalize/cancel và duplicate confirmation,
-thực hiện review đặc tả trước, review chất lượng sau; mọi finding Critical/Important
-phải quay lại đúng implementer Task 9 để sửa.
+**Bước tiếp theo hiện tại:** commit riêng thay đổi tracker Task 9, sau đó giao Task
+10 cho một implementer mới. Task 10 bắt đầu bằng cập nhật README/live-smoke rồi
+chạy full regression, Docker build/recreate và smoke test trên thư viện thật.
 
 ### Trình tự thực hiện phần còn lại
 
@@ -507,8 +515,10 @@ phải quay lại đúng implementer Task 9 để sửa.
    chung đã qua hai review, bao gồm resource cleanup khi client disconnect.
 3. **Task 8 - Hoàn tất:** markup/CSS responsive và helper crop đã qua đo Chromium
    thực cho đủ tỷ lệ, accessibility và invalid-input quality review.
-4. **Task 9 - Điều phối UI:** nối prepare/poll/preview/finalize/cancel, xác nhận link
-   trùng và đồng bộ hai lớp video ở chế độ nền mờ.
+4. **Task 9 - Hoàn tất:** orchestration prepare/poll/preview/finalize/cancel,
+   duplicate confirmation, đồng bộ hai lớp video, crop pointer/keyboard và reload
+   recovery đã qua review. Success/error ownership, duplicate, deadline và storage
+   reconciliation được hợp nhất tại `a53f884`; hai review cuối đều đạt.
 5. **Task 10 - Nghiệm thu:** chạy full regression, build/recreate Docker, smoke test
    ba nền tảng, probe file thật và cập nhật bằng chứng.
 6. **Đóng nhánh:** review toàn repository, chạy verification cuối và chọn cách tích
@@ -572,9 +582,10 @@ xuất hiện trong working tree.
 Run:
 
 ```powershell
-python -m pytest
-python -m compileall -q app tests
-python -m pip check
+.venv\Scripts\python.exe -m pytest
+.venv\Scripts\python.exe -m compileall -q app tests
+.venv\Scripts\python.exe -m pip check
+node --check app/static/app.js
 git diff --check
 ```
 
@@ -2020,14 +2031,19 @@ git diff --check: pass
 
 ### Task 9: Nối UI vào preview API và duplicate confirmation
 
-**Trạng thái:** Sẵn sàng triển khai. Task 7 và Task 8 đã qua đủ hai cổng review.
+**Trạng thái:** Hoàn tất. Recovery phiên preview mồ côi đã
+commit tại `67b4427`; hai Important đặc tả đã sửa tại `12aa10c` và review đặc tả
+đã đạt. Các race cross-tab trong supported flow đã được hợp nhất tại `a53f884`;
+review chất lượng cuối phê duyệt, không còn Critical/Important.
 
 **Files:**
+- Modify: `app/api.py`
 - Modify: `app/static/app.js`
 - Modify: `app/static/ui_helpers.js`
+- Test: `tests/test_api.py`
 - Test: `tests/test_ui.py`
 
-- [ ] **Step 1: Viết helper test cho thông báo duplicate mới**
+- [x] **Step 1: Viết helper test cho thông báo duplicate mới**
 
 Thay assertion chặn cũ bằng:
 
@@ -2040,7 +2056,7 @@ assert.strictEqual(
 
 Thêm `previewStageLabel` cho `checking`, `downloading`, `preview_ready`, `processing`, `completed`, `failed`, `cancelled`.
 
-- [ ] **Step 2: Chạy UI tests để thấy copy cũ vẫn nói chặn tải**
+- [x] **Step 2: Chạy UI tests để thấy copy cũ vẫn nói chặn tải**
 
 Run:
 
@@ -2050,7 +2066,7 @@ python -m pytest tests/test_ui.py -q
 
 Expected: FAIL tại message/helper mới.
 
-- [ ] **Step 3: Thêm state preview**
+- [x] **Step 3: Thêm state preview**
 
 Trong `app.js`:
 
@@ -2065,7 +2081,7 @@ drag: null,
 
 Khi submit, gọi `POST /api/previews` với `{url, allow_duplicate:false}` và poll `GET /api/previews/{id}`.
 
-- [ ] **Step 4: Implement duplicate confirmation**
+- [x] **Step 4: Implement duplicate confirmation**
 
 Khi stage `duplicate`:
 
@@ -2080,7 +2096,7 @@ if (confirmed) {
 
 Không tải media trước lần xác nhận; nút submit bị disable trong lúc request/poll.
 
-- [ ] **Step 5: Hiện và đồng bộ video preview**
+- [x] **Step 5: Hiện và đồng bộ video preview**
 
 Khi `preview_ready`:
 
@@ -2092,7 +2108,7 @@ el["preview-background"].src = source;
 
 Đồng bộ background muted theo `play`, `pause`, `seeking`, `ratechange` của foreground. Chỉ gọi `background.play()` sau sự kiện play của người dùng; bỏ qua promise rejection do autoplay policy.
 
-- [ ] **Step 6: Implement ratio/mode/focus preview**
+- [x] **Step 6: Implement ratio/mode/focus preview**
 
 - Original: `is-original`, ratio lấy từ `videoWidth/videoHeight`, ẩn mode và drag.
 - Fit: `is-fit`, hiện background, focus về `0.5/0.5`.
@@ -2100,7 +2116,7 @@ el["preview-background"].src = source;
 - Pointer down lưu focus ban đầu và tọa độ; pointer move gọi `cropFocusFromDrag` với overflow pixel tính từ tỷ lệ nguồn/khung.
 - Arrow keys gọi `nudgeCropFocus`; `Shift+Arrow` dùng bước `0.1`.
 
-- [ ] **Step 7: Implement finalize và cancel**
+- [x] **Step 7: Implement finalize và cancel**
 
 Save gửi:
 
@@ -2115,7 +2131,7 @@ Save gửi:
 
 Sau đó poll cùng preview ID đến `completed`; refresh library và reset UI. Cancel gọi `DELETE /api/previews/{id}`, dừng cả hai video, revoke state và đưa focus về URL input.
 
-- [ ] **Step 8: Map lỗi mới sang tiếng Việt**
+- [x] **Step 8: Map lỗi mới sang tiếng Việt**
 
 Thêm tối thiểu:
 
@@ -2129,7 +2145,7 @@ single_video_required: "Liên kết phải là một bài công khai chứa đú
 
 Sửa nhãn input thành “TikTok, Instagram video hoặc YouTube”.
 
-- [ ] **Step 9: Chạy UI/API regression**
+- [x] **Step 9: Chạy UI/API regression**
 
 Run:
 
@@ -2139,16 +2155,333 @@ python -m pytest tests/test_ui.py tests/test_api.py -q
 
 Expected: PASS; helper cũ cho Bank/Used, tabs, player và Settings vẫn đạt.
 
-- [ ] **Step 10: Commit**
+- [x] **Step 10: Commit chức năng chính và các vòng sửa review**
 
 ```powershell
 git add app/static/app.js app/static/ui_helpers.js tests/test_ui.py
 git commit -m "feat: connect preview framing workflow to the UI"
 ```
 
+Commit thực tế:
+
+```text
+fac4f1b feat: connect preview framing workflow to the UI
+681c1d8 fix: reconcile ambiguous preview mutations
+cd8b4cc fix: preserve terminal preview notices
+e558bef fix: harden preview recovery and controls
+```
+
+Đã xác minh trước finding cuối:
+
+```text
+toàn bộ test suite: 485 passed, 13 skipped
+compileall: pass
+Node syntax: pass
+git diff --check: pass
+```
+
+- [x] **Step 11: Tái hiện và viết test cho cửa sổ mất phản hồi POST**
+
+Tái hiện chính xác luồng:
+
+1. `POST /api/previews` đã tạo phiên trên server nhưng response bị trì hoãn hoặc
+   mất trước khi browser nhận `preview_id`.
+2. Trang reload khi storage mới chỉ có URL hoặc chưa có ID.
+3. Lần submit tiếp theo nhận `download_busy` vì server vẫn giữ phiên hoạt động.
+4. UI phải tìm lại đúng phiên server, tiếp tục poll và cho finalize/cancel thay vì
+   bị khóa cho đến khi phiên hết hạn hoặc container restart.
+
+Test Node phải cover:
+
+```text
+- reload sau khi POST đã mutate server nhưng response chưa tới client;
+- discovery rồi finalize;
+- discovery rồi cancel;
+- POST lỗi mạng/5xx nhưng server có current preview;
+- download_busy từ tab khác không xóa recovery handle dùng chung;
+- response discovery cũ không ghi đè preview mới hơn;
+- finalize/cancel của preview cũ không xóa storage của preview mới;
+- marker hỏng, quá hạn hoặc không tìm thấy phiên được dọn có giới hạn thời gian.
+```
+
+- [x] **Step 12: Thêm endpoint discovery và marker trước POST**
+
+Backend thêm route tĩnh trước route động:
+
+```text
+GET /api/previews/current
+```
+
+Contract:
+
+- Trả snapshot đầy đủ của phiên đang được manager giữ, kể cả `checking`,
+  `downloading`, `preview_ready` hoặc `processing`.
+- Trả `404` với `detail.code=preview_not_found` khi không có phiên.
+- Không nhận ID/path từ client và không va chạm với `GET /api/previews/{id}`.
+
+Frontend:
+
+- Ghi marker `{state:"starting", url, startedAt}` vào `localStorage` trước POST.
+- Khi reload, POST lỗi không rõ kết quả hoặc nhận `download_busy`, gọi
+  `/api/previews/current` trong cửa sổ tối đa 12 giây để nhận lại session.
+- Sau khi biết ID, thay marker bằng `{previewId, url}` và tiếp tục flow cũ.
+- Xóa storage theo compare-and-remove; tab/response cũ không được xóa handle mới.
+- HTTP `404`/`410` phải được coi là terminal ngay cả khi response thiếu error code.
+
+- [x] **Step 13: Chạy focused regression cho bản sửa response-loss**
+
+Kết quả hiện tại:
+
+```text
+tests/test_ui.py: 54 passed
+tests/test_api.py + tests/test_ui.py + tests/test_health.py: 138 passed, 3 skipped
+tests/test_jobs.py + tests/test_startup_recovery.py: 69 passed, 1 skipped
+```
+
+Ba API skip và một startup skip phụ thuộc khả năng tạo symlink/junction của môi
+trường Windows; coverage junction tương đương vẫn chạy.
+
+- [x] **Step 14: Chạy full verification và commit bản sửa cuối**
+
+Run:
+
+```powershell
+.venv\Scripts\python.exe -m pytest
+.venv\Scripts\python.exe -m compileall -q app tests
+.venv\Scripts\python.exe -m pip check
+node --check app/static/app.js
+git diff --check
+git status --short
+```
+
+Kết quả thực tế:
+
+```text
+toàn bộ test suite: 503 passed, 13 skipped
+compileall: pass
+pip check: pass
+Node syntax: pass
+git diff --check: pass
+```
+
+Commit chỉ chứa bốn file `app/api.py`, `app/static/app.js`, `tests/test_api.py`,
+`tests/test_ui.py`:
+
+Sau đó:
+
+```powershell
+git add app/api.py app/static/app.js tests/test_api.py tests/test_ui.py
+git commit -m "fix: recover previews after lost create responses"
+```
+
+Commit thực tế: `67b442791bc7ed23168a32317db7f16af29cc1fa`.
+
+- [x] **Step 15: Re-review đặc tả Task 9 sau `67b4427`**
+
+Reviewer phải xác nhận:
+
+- Không khôi phục endpoint download cũ và không tạo pipeline thứ hai.
+- Duplicate vẫn chỉ tải media sau đúng một lần xác nhận.
+- `/api/previews/current` chỉ lộ phiên singleton hiện có trên localhost và không
+  làm thay đổi contract finalize/cancel/stream.
+- Recovery không nhận nhầm response stale, không poll vô hạn và vẫn giữ được
+  terminal notice.
+- Preview thật, ratio/mode/focus, pointer, keyboard và media sync vẫn đúng đặc tả.
+
+Kết quả: chưa phê duyệt do hai Important:
+
+```text
+1. GET /api/previews/current dùng snapshot legacy nên có thể trả 200 cho phiên đã
+   expiry hoặc đã cleanup, thay vì preview_not_found.
+2. Recovery sau khi đã xác nhận duplicate không giữ intent allow_duplicate; nếu
+   response POST bị mất và discovery thấy snapshot duplicate cũ, UI hỏi lần hai.
+```
+
+Minor cần xử lý cùng vòng sửa nếu xác minh đúng: keyboard chỉ đổi trục có overflow;
+khóa drag khi finalizing/processing; copy UI dùng “Instagram video” thay vì chỉ
+“Instagram Reel”.
+
+- [x] **Step 16: Sửa finding review bằng TDD và commit**
+
+Thực hiện tuần tự:
+
+1. Viết test jobs/API chứng minh current snapshot stale sau expiry/cleanup, chạy RED,
+   sửa manager/API tại nguồn và chạy GREEN.
+2. Viết test Node chứng minh lost response sau POST xác nhận tạo hai hộp confirm,
+   chạy RED, lưu/recover duplicate intent an toàn và chạy GREEN.
+3. Viết test cho ba Minor đã xác minh, sửa tối thiểu, không mở rộng UI/API contract.
+4. Chạy focused tests, full suite, compileall, pip check, Node syntax và diff check.
+5. Commit code/tests riêng; không trộn `implementation_plan.md`.
+
+Kết quả thực tế:
+
+```text
+12aa10c fix: harden preview recovery and crop controls
+toàn bộ test suite: 508 passed, 13 skipped
+compileall: pass
+pip check: pass
+Node syntax: pass
+git diff --check: pass
+```
+
+Hai Important đã được sửa tại nguồn; ba Minor cũng được đóng: keyboard chỉ đổi
+trục có overflow, crop bị khóa trong lúc finalize/processing và copy UI dùng
+“Instagram video”. Commit không chứa tracker.
+
+- [x] **Step 17: Re-review đặc tả Task 9 lần cuối**
+
+Reviewer phải kiểm lại cả hai finding trên commit fix mới và toàn bộ Task 9. Nếu
+còn Critical/Important, trả lại đúng implementer và lặp Step 16-17.
+
+Kết quả: phê duyệt `12aa10c`, không còn Critical/Important/Minor. Focused
+UI/API/jobs pass, 10 test trọng tâm đạt và diff check sạch.
+
+- [x] **Step 18: Re-review chất lượng Task 9 trên `12aa10c`**
+
+Reviewer chạy ít nhất focused UI/API tests và kiểm tra race nhiều tab/shared
+storage.
+
+Kết quả: chưa phê duyệt do một Important. Khi Tab B ghi đè starting marker của
+Tab A trước khi POST của A trả `202`, A có thể gán `state.previewId` rồi bị
+`storePreview()` từ chối, dẫn tới input vẫn khóa nhưng không render/poll phiên nào.
+
+- [x] **Step 19: Sửa starting-marker race giữa hai tab bằng TDD**
+
+Test Node phải tạo hai app context dùng chung memory storage và deferred POST:
+
+1. Tab A ghi marker A và gửi POST.
+2. Tab B ghi marker B trước khi response A hoàn tất.
+3. Server trả phiên singleton hợp lệ cho A; Tab B có thể nhận `download_busy` hoặc
+   discovery cùng phiên.
+4. Cả hai tab không được rơi vào trạng thái `previewId` có giá trị nhưng panel ẩn,
+   input khóa và không có poll timer.
+
+Fix tối thiểu dùng ownership token duy nhất cho từng attempt và reconcile marker
+conflict về storage/current server. Nếu `storePreview()` từ chối response hợp lệ,
+phải xóa state cục bộ không dùng được rồi restore/adopt phiên đang thắng; không
+được làm hỏng one-confirm duplicate và stale-response guards.
+
+Sau GREEN, chạy full suite/compile/pip/Node/diff và commit code/tests riêng.
+
+Kết quả thực tế:
+
+```text
+27f9bbf fix: reconcile cross-tab preview starts
+tests/test_ui.py: 58 passed
+toàn bộ test suite: 509 passed, 13 skipped
+compileall, pip check, Node syntax, diff check: pass
+```
+
+Regression RED tái hiện Tab A chỉ gửi POST rồi giữ panel ẩn/source rỗng. Fix GREEN
+clear local preview ID không dùng được và reuse restore/discovery của marker thắng;
+commit chỉ chứa `app/static/app.js` và `tests/test_ui.py`.
+
+- [x] **Step 20: Quality re-review trên `27f9bbf`**
+
+Reviewer kiểm lại race mới, toàn bộ multi-tab/reload/duplicate recovery và regression
+cũ.
+
+Kết quả: race gốc đã đóng, nhưng chưa phê duyệt do một Important biến thể. Tab A
+đang discovery marker B; Tab B ghi marker C trước khi `/current` của A trả về;
+`storePreview()` từ chối marker C nhưng nhánh chỉ restore khi latest đã có
+`previewId`, khiến A vẫn có thể bị khóa mà không render/poll.
+
+- [x] **Step 21: Sửa marker replacement trong lúc discovery bằng TDD**
+
+Regression phải dùng hai tab/shared storage và điều khiển thứ tự promise:
+
+1. Tab A nhận create response hợp lệ rồi bắt đầu reconcile marker B qua `/current`.
+2. Attempt B thất bại; Tab B submit lại và ghi marker C trước khi `/current` của A
+   resolve.
+3. Khi A nhận current snapshot, storage conflict phải được reconcile qua chính
+   latest entry C hoặc fallback reset/unlock; không được giữ input disabled mà
+   không có panel/timer.
+
+Minimal fix tái sử dụng `restoreStoredPreview(latest)` cho mọi latest entry hợp lệ,
+không chỉ `{previewId}`; nếu storage rỗng/hỏng thì abandon/reset rõ ràng. Guard phải
+ngăn recursion/poll vô hạn và giữ nguyên duplicate-confirm/stale-response behavior.
+
+Kết quả thực tế:
+
+```text
+ac7ee0c fix: continue cross-tab preview recovery
+tests/test_ui.py: 59 passed
+toàn bộ test suite: 510 passed, 13 skipped
+compileall, pip check, Node syntax, diff check: pass
+```
+
+Fix thêm chế độ deferred cho restore hiện có; conflict reconcile mọi latest entry
+hợp lệ, starting marker lên đúng một bounded timer, preview ID restore ngay và
+storage rỗng/hỏng reset/unlock. Commit chỉ chứa `app/static/app.js` và
+`tests/test_ui.py`.
+
+- [x] **Step 22: Quality re-review trên `ac7ee0c`**
+
+Reviewer chạy regression mới cùng toàn bộ multi-tab/reload/duplicate tests.
+
+Kết quả: success-path marker replacement đã đóng nhưng chưa phê duyệt do một
+Important error-path. Khi đang discover marker B, storage đổi sang preview ID hoặc
+marker C mới hơn nhưng `/current` trả lỗi, code vẫn retry marker B đến deadline rồi
+unlock, bỏ qua shared handle hợp lệ đang nằm trong storage.
+
+- [x] **Step 23: Hợp nhất reconcile latest entry cho success/error path**
+
+Viết hai regression RED:
+
+1. Marker B đang discovery, storage đổi sang `{previewId:"new/id"}`, `/current`
+   lỗi; UI phải handoff ngay sang `GET /api/previews/new%2Fid` và render/poll nó.
+2. Marker B đang discovery, storage đổi sang marker C, `/current` lỗi; UI phải dùng
+   deadline/timer của C, không retry B hoặc abandon theo deadline B.
+
+Thêm case storage rỗng/hỏng để xác nhận fallback unlock. Root fix phải đưa kiểm tra
+“latest valid entry khác expected marker” vào một đường reconcile dùng chung trước
+cả success-conflict lẫn catch retry/abandon; chỉ retry khi storage vẫn đúng attempt
+đang xử lý. Tránh helper/abstraction lớn hơn mức cần thiết.
+
+Kết quả thực tế:
+
+```text
+a53f884 fix: consolidate cross-tab preview recovery
+targeted regressions: 3 passed
+focused ownership/current/duplicate/storage/stale: 33 passed
+tests/test_ui.py: 72 passed
+toàn bộ test suite: 523 passed, 13 skipped
+compileall, pip check, Node syntax, diff check: pass
+```
+
+Commit đóng cả same-ID duplicate handoff, late same-owner result, newer owner trước
+deadline và storage read/write capability; chỉ chứa code/test của Task 9.
+
+- [x] **Step 24: Quality re-review cuối và đóng Task 9**
+
+Reviewer chạy toàn bộ family tests: create-response loss, duplicate-confirm,
+current success/error, marker replacement, known preview handoff, corrupt/expiry,
+stale response và finalize/cancel. Mọi finding Critical/Important phải quay lại đúng
+implementer. Khi không còn finding:
+
+Kết quả: phê duyệt `a53f884`, không còn Critical/Important. Hai residual Minor
+được ghi rõ ngoài acceptance:
+
+```text
+- Hai tab đồng thời có thể nhận named-preview response cũ nếu tab kia thay owner
+  đúng lúc; sản phẩm hỗ trợ một active browser flow cho một local user.
+- localStorage đọc được nhưng từ chối mọi write là chế độ bất đối xứng ngoài phạm
+  vi đảm bảo; normal storage và fully unavailable storage đều đã có coverage.
+```
+
+Supported boundary: một active browser flow, reload/response-loss bình thường,
+backend singleton preview và localStorage best-effort.
+
+```text
+- ghi SHA cuối và số full-suite thực tế vào bảng theo dõi;
+- đánh dấu Task 9 Hoàn tất;
+- commit riêng thay đổi implementation_plan.md;
+- chỉ sau đó mới giao Task 10 cho implementer mới.
+```
+
 ### Task 10: Regression, Docker và live smoke trên thư viện thật
 
-**Trạng thái:** Chưa bắt đầu. Chỉ chạy sau khi Task 0-9 hoàn tất và qua đủ hai cổng review.
+**Trạng thái:** Sẵn sàng triển khai. Task 0-9 đã hoàn tất và qua đủ hai cổng review.
 
 **Files:**
 - Modify: `README.md`
@@ -2170,9 +2503,10 @@ README phải nói rõ:
 Run:
 
 ```powershell
-python -m pytest
-python -m compileall -q app tests
-python -m pip check
+.venv\Scripts\python.exe -m pytest
+.venv\Scripts\python.exe -m compileall -q app tests
+.venv\Scripts\python.exe -m pip check
+node --check app/static/app.js
 git diff --check
 ```
 
@@ -2183,8 +2517,8 @@ Expected: tất cả tests PASS; chỉ các skip phụ thuộc FFmpeg/Node/Docke
 Run:
 
 ```powershell
-python -m pytest tests/test_docker_system.py tests/test_docker_bind_mount.py -q
-docker compose build
+.venv\Scripts\python.exe -m pytest tests/test_docker_system.py tests/test_docker_bind_mount.py -q
+docker compose -p local-video-downloader build app
 ```
 
 Expected: Docker tests PASS và image build không lỗi.
@@ -2194,11 +2528,24 @@ Expected: Docker tests PASS và image build không lỗi.
 Run:
 
 ```powershell
-docker compose up -d --build
-docker compose ps
+docker compose -p local-video-downloader up -d --build --wait --wait-timeout 120
+docker compose -p local-video-downloader ps
+docker compose -p local-video-downloader config
 ```
 
 Expected: `local-video-downloader-app-1` healthy, bind `127.0.0.1:34567->8000`, mount `C:\Workspaces\video\_downloaded` và restart policy `unless-stopped`.
+
+Xác minh thêm từ container thay vì chỉ tin Compose config:
+
+```powershell
+docker inspect local-video-downloader-app-1 --format '{{json .HostConfig.Binds}}'
+docker inspect local-video-downloader-app-1 --format '{{.HostConfig.RestartPolicy.Name}}'
+docker port local-video-downloader-app-1
+Invoke-RestMethod http://127.0.0.1:34567/health
+```
+
+Expected: bind host trỏ đúng thư mục thật vào `/library`, restart policy là
+`unless-stopped`, chỉ expose `127.0.0.1:34567` và health trả `status=ok`.
 
 - [ ] **Step 5: Live smoke Instagram `/p/`**
 
@@ -2258,11 +2605,27 @@ Tại `http://127.0.0.1:34567`:
 - Keyboard: Tab tới drag surface, Arrow/Shift+Arrow đổi focus, Escape vẫn đóng dialogs cũ.
 - Console: không có error/warning do code ứng dụng.
 
-- [ ] **Step 9: Ghi bằng chứng và đánh dấu acceptance**
+- [ ] **Step 9: Đóng hai kiểm tra thủ công còn mở của setup/Windows**
+
+**Folder picker:** chạy một bản sao tạm của project với `setup.ps1 -SkipDocker
+-SkipBrowser`, không dùng `-LibraryRoot`, để hộp `FolderBrowserDialog` thật xuất
+hiện. Người dùng chọn một thư mục test rỗng; xác nhận script nhận đúng path, tạo
+`.env` trong bản sao tạm và không thay đổi deployment production. Dọn bản sao/thư
+mục test sau khi đã ghi bằng chứng.
+
+**Đăng nhập Windows:** chỉ thực hiện khi người dùng đồng ý sign out/restart. Xác
+nhận Docker Desktop tự khởi động sau đăng nhập, container
+`local-video-downloader-app-1` tự về `healthy` nhờ `restart: unless-stopped`, URL
+`http://127.0.0.1:34567` trả health `200` mà không chạy lệnh start/up thủ công.
+
+Nếu người dùng chưa muốn sign out/restart, ghi rõ đây là acceptance thủ công duy
+nhất còn mở; không suy diễn từ kiểm tra restart Docker Desktop đã có.
+
+- [ ] **Step 10: Ghi bằng chứng và đánh dấu acceptance**
 
 Cập nhật `docs/live-smoke-2026-08-24.md` với URL, preview state, hai record ID/copy number, file path, ffprobe output tóm tắt, Bank/Used move và container health. Đánh dấu các checkbox Phase 7 trong mục 3 và mục này dựa trên bằng chứng thực tế, không dựa trên cấu hình dự kiến.
 
-- [ ] **Step 10: Final verification commit**
+- [ ] **Step 11: Commit tài liệu nghiệm thu**
 
 ```powershell
 git add README.md docs/live-smoke-2026-08-24.md implementation_plan.md
@@ -2271,3 +2634,46 @@ git status --short
 ```
 
 Expected: commit tài liệu thành công và working tree sạch.
+
+- [ ] **Step 12: Review đặc tả và chất lượng toàn repository**
+
+Sau khi Task 10 implementer tự review và commit, chạy hai cổng theo đúng thứ tự:
+
+1. Review đặc tả đối chiếu từng mục trong design, tiêu chí nghiệm thu và phạm vi
+   không hỗ trợ; không chấp nhận thiếu Instagram `/p/`, preview thật, framing,
+   duplicate confirmation hoặc localhost-only.
+2. Review chất lượng toàn repository tập trung vào data loss, path containment,
+   preview cleanup, race singleton/multi-tab, Docker rollback/recreate và thiếu test.
+
+Critical/Important phải quay lại đúng implementer Task 10, sửa và re-review. Minor
+được ghi rõ vào tracker nếu không ảnh hưởng nghiệm thu và không nên mở rộng scope.
+
+- [ ] **Step 13: Verification-before-completion trên commit cuối**
+
+Chạy mới hoàn toàn, không dùng kết quả từ trước commit tài liệu hoặc review fix:
+
+```powershell
+.venv\Scripts\python.exe -m pytest
+.venv\Scripts\python.exe -m compileall -q app tests
+.venv\Scripts\python.exe -m pip check
+node --check app/static/app.js
+docker compose -p local-video-downloader build app
+docker compose -p local-video-downloader up -d --wait --wait-timeout 120
+Invoke-RestMethod http://127.0.0.1:34567/health
+git diff --check
+git status --short --branch
+```
+
+Expected: test/build/health/checks đều thành công; deployment thật hoạt động tại
+`127.0.0.1:34567`; working tree sạch; mọi checkbox chỉ được đánh dấu bằng bằng
+chứng mới từ chính commit cuối.
+
+- [ ] **Step 14: Hoàn tất nhánh phát triển**
+
+Sau khi mọi kiểm tra đạt, dùng workflow `superpowers:finishing-a-development-branch`:
+
+1. Xác định base branch và trạng thái worktree.
+2. Trình bày bốn lựa chọn: merge local, push/PR, giữ nguyên nhánh hoặc discard.
+3. Không merge, push, xóa nhánh hoặc xóa worktree khi chưa có lựa chọn rõ ràng từ
+   người dùng.
+4. Nếu merge local, chạy lại test trên kết quả merge trước khi dọn worktree.
