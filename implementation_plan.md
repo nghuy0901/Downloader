@@ -3431,5 +3431,14 @@ riêng vẫn cần người dùng cho phép sign out/restart.
   - Media commit `cce6f62`: cap `1440x1080` / `1080x1440`, fit/crop và FFmpeg integration pass.
   - API commit `7c12cf9`: bốn tổ hợp tỷ lệ/mode mới pass, validation cũ giữ nguyên.
   - UI commit `9a243df`: options, preview aspect và finalize payload pass; toàn bộ UI tests pass.
-- [ ] Full regression và Docker verification pass.
-- [ ] Localhost được rebuild và sẵn sàng cho người dùng test.
+- [x] Full regression và Docker verification pass.
+  - Targeted media/API/UI regression pass.
+  - Full suite: `545 passed, 13 skipped, 1 warning` trong `154.42s`.
+  - `compileall`, `pip check`, JavaScript syntax và `git diff --check` đều pass.
+  - Docker system/bind-mount tests: `2 passed`.
+- [x] Localhost được rebuild và sẵn sàng cho người dùng test.
+  - Image: `sha256:3561fa208d4bea594765a80b91de952c0ac4e1eee479409a6c8484ae837171ab`.
+  - Health: `{"status":"ok"}`; chỉ publish `127.0.0.1:34567 -> 8000`.
+  - Bind mount giữ nguyên `C:/Workspaces/video/_downloaded -> /library`.
+  - Browser smoke xác nhận đủ options và CSS aspect `4:3 -> 1.3333333333333333`, `3:4 -> 0.75`; mode controls vẫn hiện.
+  - Không prepare/finalize trong smoke; thư viện giữ nguyên `3` record (`Bank=2`, `Used=1`).
