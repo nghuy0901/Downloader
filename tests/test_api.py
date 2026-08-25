@@ -870,6 +870,26 @@ def test_preview_finalize_rejects_invalid_framing_before_manager_lookup(
         assert app.state.manager.finalize_calls == []
 
 
+@pytest.mark.parametrize(
+    ("ratio", "mode"),
+    [("4:3", "fit"), ("4:3", "crop"), ("3:4", "fit"), ("3:4", "crop")],
+)
+def test_preview_finalize_accepts_four_three_and_three_four(
+    tmp_path: Path, ratio: str, mode: str
+) -> None:
+    app = preview_api_app(tmp_path)
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/previews/preview-id/finalize",
+            json={"ratio": ratio, "mode": mode, "focus_x": 0.25, "focus_y": 0.75},
+        )
+
+        assert response.status_code == 202
+        assert app.state.manager.finalize_calls == [
+            ("preview-id", Framing(ratio, mode, 0.25, 0.75))
+        ]
+
+
 def test_preview_api_prepares_reads_finalizes_and_cancels(tmp_path: Path) -> None:
     app = preview_api_app(tmp_path)
     with TestClient(app) as client:

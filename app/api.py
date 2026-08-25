@@ -68,7 +68,7 @@ class PreviewRequest(BaseModel):
 class FinalizeRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    ratio: Literal["original", "16:9", "4:5", "2:3", "1:1", "9:16"]
+    ratio: Literal["original", "16:9", "4:3", "4:5", "3:4", "2:3", "1:1", "9:16"]
     mode: Literal["fit", "crop"] | None = None
     focus_x: StrictFloat = 0.5
     focus_y: StrictFloat = 0.5
