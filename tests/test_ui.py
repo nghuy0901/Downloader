@@ -727,10 +727,21 @@ def test_transient_reconcile_failure_schedules_same_preview_poll() -> None:
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="Node is unavailable")
-@pytest.mark.parametrize("reconciled", ["missing", "preview_ready", "processing"])
-def test_cancel_ambiguous_response_reconciles_server_state(reconciled: str) -> None:
+@pytest.mark.parametrize(
+    ("reconciled", "terminal_message"),
+    [
+        ("missing", "Phiên xem trước không còn tồn tại."),
+        ("expired", "Phiên xem trước đã hết hạn. Hãy dán lại liên kết."),
+        ("preview_ready", None),
+        ("processing", None),
+    ],
+)
+def test_cancel_ambiguous_response_reconciles_server_state(
+    reconciled: str, terminal_message: str | None
+) -> None:
     reconcile_response = {
         "missing": "return apiError('preview_not_found', 404);",
+        "expired": "return apiError('preview_expired', 410);",
         "preview_ready": "return response(ready('preview/id'));",
         "processing": "return response({ ...ready('preview/id'), stage: 'processing' });",
     }[reconciled]
@@ -755,6 +766,9 @@ def test_cancel_ambiguous_response_reconciles_server_state(reconciled: str) -> N
     focusedUrl: app.document.activeElement === app.elements['download-url'],
     timerCount: app.timers.size,
     stage: app.elements['job-stage'].textContent,
+    notice: app.elements['download-notice'].textContent,
+    foregroundSource: app.elements['preview-video'].getAttribute('src'),
+    backgroundSource: app.elements['preview-background'].getAttribute('src'),
   }}));
 }})();
 """
@@ -764,7 +778,7 @@ def test_cancel_ambiguous_response_reconciles_server_state(reconciled: str) -> N
         "DELETE /api/previews/preview%2Fid",
         "GET /api/previews/preview%2Fid",
     ]
-    if reconciled == "missing":
+    if terminal_message is not None:
         assert result | {"requests": []} == {
             "requests": [],
             "panelHidden": True,
@@ -774,6 +788,9 @@ def test_cancel_ambiguous_response_reconciles_server_state(reconciled: str) -> N
             "focusedUrl": True,
             "timerCount": 0,
             "stage": "",
+            "notice": terminal_message,
+            "foregroundSource": None,
+            "backgroundSource": None,
         }
     elif reconciled == "preview_ready":
         assert result["panelHidden"] is False

@@ -456,7 +456,7 @@
         resetPreviewSession({ preserveNotice: true, focusUrl: true });
         return;
       }
-      await reconcilePreviewAfterMutation(previewId, requestId, "finalize", error);
+      await reconcilePreviewAfterMutation(previewId, requestId, error);
     }
   }
 
@@ -476,12 +476,12 @@
       if (["preview_not_found", "preview_expired"].includes(error.code)) {
         resetPreviewSession({ preserveNotice: true, focusUrl: true });
       } else {
-        await reconcilePreviewAfterMutation(previewId, requestId, "cancel", error);
+        await reconcilePreviewAfterMutation(previewId, requestId, error);
       }
     }
   }
 
-  async function reconcilePreviewAfterMutation(previewId, requestId, context, mutationError) {
+  async function reconcilePreviewAfterMutation(previewId, requestId, mutationError) {
     if (!isCurrentPreview(previewId, requestId)) return;
     try {
       const snapshot = await api(`/api/previews/${encodeURIComponent(previewId)}`);
@@ -494,12 +494,8 @@
     } catch (error) {
       if (!isCurrentPreview(previewId, requestId)) return;
       if (["preview_not_found", "preview_expired"].includes(error.code)) {
-        if (context === "finalize") {
-          setNotice(el["download-notice"], humanError(error), "error");
-          resetPreviewSession({ preserveNotice: true, focusUrl: true });
-        } else {
-          resetPreviewSession({ focusUrl: true });
-        }
+        setNotice(el["download-notice"], humanError(error), "error");
+        resetPreviewSession({ preserveNotice: true, focusUrl: true });
         return;
       }
       schedulePreviewPoll(previewId, requestId, 900);
