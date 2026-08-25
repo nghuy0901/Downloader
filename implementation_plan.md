@@ -549,10 +549,11 @@ vẫn mở; chỉ thực hiện final verification và branch handling sau khi c
 8. **Đóng nhánh:** review toàn repository, chạy verification cuối và chọn cách tích
    hợp nhánh sau khi working tree sạch.
 
-**Residual risk đã ghi nhận:** test catalog tại `tests/test_catalog.py` cho race
-insert hiện không còn ép đúng barrier sau khi flow chuyển sang `reserve_download`.
-Repository vẫn có test concurrency nguyên tử và đã qua stress 20 lần, nên đây là
-finding Minor; có thể siết lại khi task sau chạm vào cùng test hoặc trong regression cuối.
+**Residual risk catalog đã đóng:** RED `dffe53f` chứng minh barrier cũ không được
+thực thi (`barrier_releases == 0`). GREEN `7cef8bc` đồng bộ hai service sau lookup
+rỗng thật thứ hai của mỗi repository trước `reserve_download`, đồng thời assert số
+lookup `[2, 2]`, một lần mở barrier, một winner/duplicate và đúng một row. Exact test
+đạt, stress `20/20` đạt và catalog/database đạt `67 passed`; không đổi production.
 
 Hai khoảng trống Minor của Task 4 đã được đóng trong Task 5: có test tag-only
 rotation fallback và test pixel-level xác nhận hướng crop. Test foreground geometry
