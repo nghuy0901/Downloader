@@ -397,7 +397,13 @@ def test_concurrent_catalog_inserts_use_the_real_unique_winner(
     database = Database(tmp_path / ".downloader" / "library.db")
     database.initialize()
     repositories = [VideoRepository(database), VideoRepository(database)]
-    barrier = threading.Barrier(2)
+    barrier_releases = 0
+
+    def record_barrier_release() -> None:
+        nonlocal barrier_releases
+        barrier_releases += 1
+
+    barrier = threading.Barrier(2, action=record_barrier_release)
 
     def synchronize_real_empty_lookup(repo: VideoRepository) -> None:
         original_get = repo.get_by_platform_video_id
@@ -423,6 +429,7 @@ def test_concurrent_catalog_inserts_use_the_real_unique_winner(
         )
 
     assert sorted(result.duplicate for result in results) == [False, True]
+    assert barrier_releases == 1
     assert VideoRepository(database).list_videos()[1] == 1
     moved_path = database.path.with_name("library-moved.db")
     database.path.replace(moved_path)
