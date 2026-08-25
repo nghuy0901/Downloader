@@ -431,3 +431,111 @@ Hai path trên được đọc trực tiếp từ SQLite theo ID/copy number, kh
 - Không có ủy quyền sign out/restart Windows trong lượt này. Acceptance Docker
   Desktop tự mở sau một lần đăng nhập Windows mới vẫn **pending**; bằng chứng
   restart Docker Desktop trước đó không được dùng thay thế.
+
+## Task 11 - Chẩn đoán live TikTok và YouTube công khai (2026-08-25)
+
+Trạng thái: **DONE_WITH_CONCERNS**. Phân loại chính xác theo decision gate của
+Task 11: **URL-specific**. Không đổi code, dependency hoặc downloader option vì ít
+nhất một TikTok và cả ba YouTube đạt metadata ở cả direct yt-dlp lẫn Python app
+boundary. YouTube đạt live preview/play/cancel; TikTok không đạt lại live preview
+do response challenge biến động từ nền tảng.
+
+### Baseline và bảo vệ thư viện production
+
+- Worktree sạch tại `e835f66`; branch `feature/local-video-downloader`.
+- Compose project cố định `local-video-downloader`; container healthy tại
+  `127.0.0.1:34567`, bind
+  `C:/Workspaces/video/_downloaded:/library:rw`.
+- Host `.venv` và container đều dùng `yt-dlp 2026.08.19`; container dùng Python
+  `3.13.15`, FFmpeg/FFprobe `7.1.5-0`, `curl-cffi 0.16.0`, không có proxy, plugin
+  hoặc JS runtime.
+- Database trước probe: SHA-256
+  `7d912d7220cebc1b5aff906fec77c3867b579dc1d6a532c102af8c83ad2eb57a`,
+  đúng `3` row (`bank=2`, `used=1`).
+- Mọi metadata probe không download. Mọi preview terminal đều được cancel; không
+  finalize, không tạo record hoặc file thư viện mới; `.downloader/tmp` trống sau
+  các lượt.
+
+### Ma trận ba ranh giới
+
+Direct command dùng cùng một biến thể metadata-only cho mọi URL:
+
+```text
+python -m yt_dlp --no-playlist --skip-download \
+  --print '%(extractor)s|%(id)s|%(title)s|%(duration)s|%(width)sx%(height)s' URL
+```
+
+Python app boundary gọi `app.downloader.extract_metadata(URL)`. Metadata options
+production là `noplaylist=true`, `quiet=true`, `no_warnings=true`. Preview download
+reuse chính `download_info` và cookie jar tạm của cùng metadata session; download
+options thêm format selector giới hạn 1080-class, outtmpl và progress/postprocessor
+hooks. Không có cookie/login từ người dùng, proxy, header tùy biến hoặc extractor
+arg không chính thức.
+
+| Nền tảng/URL | Direct yt-dlp | Python app boundary | `POST /api/previews` |
+| --- | --- | --- | --- |
+| TikTok `6748451240264420610` | exit `1`: `Unable to extract universal data for rehydration` | `MetadataExtractionError <- DownloadError`, cùng signature | `failed` ở `checking` sau 1.303s; log: `Unexpected response from webpage request`; cancel |
+| TikTok `7059698374567611694` | exit `0`: `576x1024`, 6s | success: TikTok id/title/duration/dimensions hợp lệ | `failed` ở `checking` sau 1.045s; `Unable to extract universal data for rehydration`; cancel |
+| TikTok `7139980461132074283` | exit `1`: `Unable to extract universal data for rehydration` | exit failure: `Your IP address is blocked from accessing this post` | `failed` ở `checking` sau 0.531s; `Unable to extract universal data for rehydration`; cancel |
+| TikTok `7675417576897252639` | exit `1`: `Unable to extract universal data for rehydration` | `MetadataExtractionError <- DownloadError`, cùng signature | `failed` ở `checking` sau 0.535s; cùng signature; cancel |
+| TikTok `7674666675052104982` | exit `1`: `Unable to extract universal data for rehydration` | `MetadataExtractionError <- DownloadError`, cùng signature | `failed` ở `checking` sau 0.540s; cùng signature; cancel |
+| YouTube `BGQWPY4IigY` | exit `0`: `720x1280`, 14s | success | `preview_ready` sau 13.160s, `720x1280`; cancel |
+| YouTube `18NGQq7p3LY` | exit `0`: metadata `2160x2964`, 3s | success | `preview_ready` sau 4.653s, normalized `1080x1482`; cancel |
+| YouTube `dQw4w9WgXcQ` | exit `0`: metadata `3840x2160`, 213s | success | `preview_ready` sau 56.145s, normalized `1920x1080`; cancel |
+
+API trả message ổn định, không lộ extractor detail:
+`error_code=general`, `The download failed. Retry the video or update yt-dlp.`
+Container log được dùng để xác định signature gốc ở metadata stage; mọi failed
+session có `record_id=null`.
+
+### Verbose extractor evidence và quyết định dependency
+
+TikTok `7059698374567611694` đã từng đạt direct và app metadata, nhưng verbose
+probe sau đó fail với chuỗi chính xác:
+
+```text
+[TikTok] Downloading webpage
+[debug] [TikTok] Webpage size: 1462 bytes
+[debug] [TikTok] Impersonation target: chrome-146:macos-26
+[TikTok] Solving JS challenge using native Python implementation
+[TikTok] Downloading webpage with challenge cookie
+[debug] [TikTok] Webpage size: 44063 bytes
+ERROR: Unable to extract universal data for rehydration
+```
+
+YouTube `18NGQq7p3LY` verbose probe đạt metadata dù ghi:
+
+```text
+[debug] JS runtimes: none
+[debug] [youtube] [jsc] JS Challenge Providers: bun (unavailable),
+deno (unavailable), node (unavailable), quickjs (unavailable)
+WARNING: No supported JavaScript runtime could be found ... some formats may be missing
+[youtube] Downloading visionos player API JSON
+[youtube] Downloading m3u8 information
+```
+
+Không chạy `pip index versions yt-dlp` hoặc disposable upgrade vì Step 4 không
+được kích hoạt: matrix không phải toàn bộ URL cùng platform đều fail direct+app.
+Không có bằng chứng newer release cần thiết hoặc option mismatch; `pyproject.toml`
+và `requirements.lock` vẫn cùng pin `yt-dlp==2026.8.19`.
+
+### Live acceptance
+
+- YouTube `https://www.youtube.com/shorts/18NGQq7p3LY`: production UI đạt
+  `preview_ready`; video thật `readyState=4`, `error=null`, duration `3.366893`,
+  `1080x1482`. Native controls qua phím Space làm `currentTime` tăng từ `0` lên
+  `0.887185` giây; API cancel trả `stage=cancelled`, `record_id=null`.
+- TikTok `https://www.tiktok.com/@pokemonlife22/video/7059698374567611694`:
+  live acceptance attempt fail ở metadata với
+  `Unable to extract universal data for rehydration`; UI hiện lỗi tải, backend
+  session được cancel, `record_id=null`. Vì không đạt `preview_ready`, không thể
+  tuyên bố player/play pass cho TikTok trên image hiện tại.
+- Database sau toàn bộ probe/acceptance vẫn SHA-256
+  `7d912d7220cebc1b5aff906fec77c3867b579dc1d6a532c102af8c83ad2eb57a`,
+  đúng `3` row (`bank=2`, `used=1`); `.downloader/tmp` trống và ba managed video
+  production giữ nguyên.
+
+Không thêm cookie, login, proxy, retry loop, random header, dịch vụ tải phụ,
+private content hoặc playlist support. Task 11 không đánh dấu TikTok live pass;
+external constraint còn lại là TikTok trả challenge/rehydration response không ổn
+định giữa các request credential-free từ cùng container/IP.
