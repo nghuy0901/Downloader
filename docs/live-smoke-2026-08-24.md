@@ -25,7 +25,11 @@ Trạng thái: **DONE_WITH_CONCERNS**.
 
 ## URL công khai đã thử
 
-Không vượt quá giới hạn candidate đã được duyệt: ba URL `_TESTS` ban đầu cho TikTok, sau đó thêm đúng hai URL mới từ một tìm kiếm web tập trung; Instagram dùng ba candidate `_TESTS`; YouTube dùng hai candidate `_TESTS`.
+Trong lượt smoke lịch sử 2026-08-24/Task 10, không vượt quá giới hạn candidate đã
+được duyệt: ba URL `_TESTS` ban đầu cho TikTok, sau đó thêm đúng hai URL mới từ một
+tìm kiếm web tập trung; Instagram dùng ba candidate `_TESTS`; YouTube dùng hai
+candidate `_TESTS`. Ma trận Task 11 ngày 2026-08-25 bổ sung YouTube candidate thứ
+ba `https://www.youtube.com/watch?v=dQw4w9WgXcQ`.
 
 ### TikTok
 
@@ -434,12 +438,17 @@ Hai path trên được đọc trực tiếp từ SQLite theo ID/copy number, kh
 
 ## Task 11 - Chẩn đoán live TikTok và YouTube công khai (2026-08-25)
 
-Trạng thái evidence: **BLOCKED**. Phân loại chính xác theo kết quả live của Task 11:
-**IP/bot/JS challenge**. Một TikTok từng đạt metadata ở direct yt-dlp và Python app
-boundary, nhưng chính URL đó fail challenge ở các request sau; cả năm TikTok đều
-fail API preview và không candidate nào đạt preview/play/cancel. YouTube đạt live
-preview/play/cancel. Không đổi code, dependency hoặc downloader option vì lỗi còn
-lại nằm ở response challenge biến động từ nền tảng.
+Trạng thái Task 11: **Hoàn tất với external blocker**. Phân loại chính xác theo kết
+quả live: **IP/bot/JS challenge**. Một TikTok từng đạt metadata ở direct yt-dlp và
+Python app boundary, nhưng chính URL đó fail challenge ở các request sau; cả năm
+TikTok đều fail API preview và không candidate nào đạt preview/play/cancel. YouTube
+đạt live preview/play/cancel. Không đổi code, dependency hoặc downloader option vì
+lỗi còn lại nằm ở response challenge biến động từ nền tảng. TikTok live acceptance
+và acceptance tổng hợp ba nền tảng vẫn **BLOCKED**, không được đánh dấu pass.
+
+Controller spec re-review: **APPROVED**. Controller quality review: **APPROVED**
+với một Minor về historical candidate count; câu mô tả lượt 2026-08-24/Task 10 đã
+được phân biệt rõ với ma trận ba YouTube candidate của Task 11.
 
 ### Baseline và bảo vệ thư viện production
 

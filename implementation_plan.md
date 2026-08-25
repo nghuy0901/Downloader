@@ -16,10 +16,10 @@
 > `531 passed, 13 skipped`; Docker tests/build/recreate, health, localhost allow và
 > hostile Host `400` đều đạt. Deployment thật vẫn healthy tại `127.0.0.1:34567`,
 > mount `C:\Workspaces\video\_downloaded`, restart `unless-stopped`. Task 10 hoàn
-> tất với external/manual concerns. Task 11 đang sửa sau review đặc tả: YouTube
-> live pass, nhưng cả năm TikTok fail API preview và candidate từng đạt metadata
-> cũng bị challenge ở request sau. Phân loại đúng là `IP/bot/JS challenge`; không
-> có bằng chứng để đổi code/dependency. Quality review vẫn pending.
+> tất với external/manual concerns. Task 11 hoàn tất với external blocker: spec
+> re-review và quality review đều APPROVED; phân loại `IP/bot/JS challenge`, không
+> có bằng chứng để đổi code/dependency. YouTube live pass nhưng TikTok live và
+> acceptance tổng hợp ba nền tảng vẫn blocked.
 > FolderBrowserDialog và một lần đăng nhập Windows thực tế vẫn pending.
 >
 > Cập nhật lần cuối: 2026-08-25
@@ -480,7 +480,7 @@ Công việc chỉ được coi là hoàn thành khi:
 | 8 | Markup/CSS preview và crop helper | Hoàn tất | `e56909d`, `03eaefa`, `6f5cbfb`, `816f5dd`; review đặc tả và chất lượng đều đạt; Chromium đo đủ tỷ lệ/viewport; UI `9 passed`; full suite `455 passed, 13 skipped` |
 | 9 | UI orchestration và xác nhận tải lại | Hoàn tất | `fac4f1b`, `681c1d8`, `cd8b4cc`, `e558bef`, `67b4427`, `12aa10c`, `27f9bbf`, `ac7ee0c`, `a53f884`; hai review đạt; full suite `523 passed, 13 skipped` |
 | 10 | Regression, Docker và live smoke | Hoàn tất với concerns | `0e2b2c2`, `7710f94`, `f240b14`, `465f148`, `f817f20`; reviews đạt; final `531 passed, 13 skipped`; external/manual acceptance còn mở |
-| 11 | Khôi phục live TikTok/YouTube công khai | Đang sửa sau review đặc tả | 2 Important docs/tracker từ spec review `638de9f` đang sửa; phân loại `IP/bot/JS challenge`; quality review pending |
+| 11 | Khôi phục live TikTok/YouTube công khai | Hoàn tất với external blocker | Spec re-review APPROVED; quality review APPROVED, Minor historical count đã sửa; phân loại `IP/bot/JS challenge`; Step 8/TikTok live vẫn blocked |
 
 ### Cổng kiểm soát bắt buộc cho từng task
 
@@ -498,10 +498,10 @@ Nếu reviewer phát hiện lỗi Critical/Important, cùng implementer của ta
 chạy lại test và được review lại trước khi tiếp tục. Task kế tiếp không được chạy
 song song với task đang triển khai hoặc đang sửa sau review.
 
-**Bước tiếp theo hiện tại:** re-review đặc tả Task 11 sau commit sửa hai Important;
-chỉ khi spec review đạt mới chạy quality review và Step 10. Không tuyên bố Task 11
-hoàn tất vì TikTok chưa đạt live preview/play trên image hiện tại; hai acceptance
-Windows vẫn cần người dùng.
+**Bước tiếp theo hiện tại:** Task 11 đã đóng với external blocker sau khi spec và
+quality review đều APPROVED. Không tuyên bố acceptance tổng hợp ba nền tảng pass vì
+TikTok chưa đạt live preview/play trên image hiện tại; hai acceptance Windows vẫn
+cần người dùng.
 
 ### Trình tự thực hiện phần còn lại
 
@@ -518,9 +518,9 @@ Windows vẫn cần người dùng.
 5. **Task 10 - Hoàn tất với concerns:** production/live, probe, security fix,
    reviews và verification cuối đã đạt; external platform và manual Windows
    acceptance được để mở trung thực.
-6. **Task 11 - Đang sửa sau review đặc tả:** matrix ba boundary cho đủ tám URL đã
-   chạy; phân loại `IP/bot/JS challenge`, YouTube live pass, TikTok live bị external
-   blocker. Hai Important docs/tracker đang sửa; quality review chưa chạy.
+6. **Task 11 - Hoàn tất với external blocker:** matrix ba boundary cho đủ tám URL
+   đã chạy; phân loại `IP/bot/JS challenge`, YouTube live pass, TikTok live blocked.
+   Spec re-review và quality review đều APPROVED; Minor historical count đã sửa.
 7. **Đóng nhánh:** review toàn repository, chạy verification cuối và chọn cách tích
    hợp nhánh sau khi working tree sạch.
 
@@ -2755,10 +2755,10 @@ Sau khi mọi kiểm tra đạt, dùng workflow `superpowers:finishing-a-develop
 
 ### Task 11: Khôi phục live TikTok và YouTube công khai
 
-**Trạng thái:** Đang sửa sau review đặc tả ngày 2026-08-25. Phân loại chính xác:
+**Trạng thái:** Hoàn tất với external blocker ngày 2026-08-25. Phân loại chính xác:
 **IP/bot/JS challenge**. Không có production change; YouTube đạt live acceptance,
 nhưng cả năm TikTok fail API preview và không candidate nào đạt live
-preview/play/cancel. Quality review vẫn pending.
+preview/play/cancel. Step 8 và acceptance tổng hợp ba nền tảng vẫn blocked.
 
 **Files có thể thay đổi nếu root cause yêu cầu:**
 - Modify: `pyproject.toml`
@@ -2917,22 +2917,24 @@ Kết quả: YouTube `18NGQq7p3LY` đạt `preview_ready`, video `readyState=4`,
 `7059698374567611694` fail lại ở metadata với rehydration signature và được
 cancel; Step 8 giữ unchecked, không tuyên bố pass.
 
-- [ ] **Step 9: Review đặc tả rồi review chất lượng**
+- [x] **Step 9: Review đặc tả rồi review chất lượng**
 
 Implementer commit xong mới review đặc tả trước. Critical/Important quay lại đúng
 implementer, sửa và re-review; chỉ sau spec approval mới chạy quality review.
 
-Task 11 implementer không thực hiện controller spec/quality review theo phân công;
-spec review trên `638de9f` trả 2 Important: classification sai và tracker đóng sớm.
-Commit hiện tại sửa hai finding; spec re-review và quality review vẫn pending.
+Kết quả: spec review trên `638de9f` trả 2 Important: classification sai và tracker
+đóng sớm. Commit `0c06d0e` sửa hai finding; controller spec re-review **APPROVED**.
+Controller quality review **APPROVED** với một Minor về historical YouTube candidate
+count; Minor được sửa trong commit docs cuối của Task 11.
 
-- [ ] **Step 10: Cập nhật tracker và quyết định tiếp tục**
+- [x] **Step 10: Cập nhật tracker và quyết định tiếp tục**
 
 Ghi URL, version, verbose signature, app stage, preview/play/cancel, DB hash/row
 count và review verdict vào `docs/live-smoke-2026-08-24.md` cùng tracker. Nếu kết
 luận external blocker, không đánh dấu acceptance pass và không thêm workaround ngoài
 scope; giữ nhánh để thử lại khi platform/upstream thay đổi.
 
-Pending: chỉ hoàn tất Step 10 sau khi spec re-review đạt và quality review kết thúc.
-Tracker hiện ghi trạng thái sửa review, exact evidence và external constraint nhưng
-không tuyên bố review verdict hoàn tất.
+Kết quả: tracker và live-smoke ghi exact evidence, classification
+`IP/bot/JS challenge`, hai review APPROVED và trạng thái Task 11 hoàn tất với
+external blocker. Step 8/TikTok live vẫn unchecked; không tuyên bố acceptance tổng
+hợp ba nền tảng pass.
