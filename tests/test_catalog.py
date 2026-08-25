@@ -404,20 +404,22 @@ def test_concurrent_catalog_inserts_use_the_real_unique_winner(
         barrier_releases += 1
 
     barrier = threading.Barrier(2, action=record_barrier_release)
+    empty_lookup_counts: list[int] = []
 
     def synchronize_real_empty_lookup(repo: VideoRepository) -> None:
-        original_get = repo.get_by_platform_video_id
-        observed_absence = False
+        original_get = repo.get_latest_blocking
+        repository_index = len(empty_lookup_counts)
+        empty_lookup_counts.append(0)
 
         def wait_after_real_empty_lookup(platform: str, video_id: str) -> VideoRecord | None:
-            nonlocal observed_absence
             record = original_get(platform, video_id)
-            if record is None and not observed_absence:
-                observed_absence = True
-                barrier.wait(timeout=5)
+            if record is None:
+                empty_lookup_counts[repository_index] += 1
+                if empty_lookup_counts[repository_index] == 2:
+                    barrier.wait(timeout=5)
             return record
 
-        monkeypatch.setattr(repo, "get_by_platform_video_id", wait_after_real_empty_lookup)
+        monkeypatch.setattr(repo, "get_latest_blocking", wait_after_real_empty_lookup)
 
     for repo in repositories:
         synchronize_real_empty_lookup(repo)
@@ -429,6 +431,7 @@ def test_concurrent_catalog_inserts_use_the_real_unique_winner(
         )
 
     assert sorted(result.duplicate for result in results) == [False, True]
+    assert empty_lookup_counts == [2, 2]
     assert barrier_releases == 1
     assert VideoRepository(database).list_videos()[1] == 1
     moved_path = database.path.with_name("library-moved.db")
