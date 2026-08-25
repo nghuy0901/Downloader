@@ -18,10 +18,10 @@
 > mount `C:\Workspaces\video\_downloaded`, restart `unless-stopped`. Task 10 hoàn
 > tất với external/manual concerns. Task 11 hoàn tất với external blocker: spec
 > re-review và quality review đều APPROVED; phân loại `IP/bot/JS challenge`, không
-> có bằng chứng để đổi code/dependency tại thời điểm review. Task 12 đã chạy đủ
-> paired probe cho browser impersonation chính thức của `yt-dlp`/`curl-cffi` và
-> đang review-ready với external blocker: không candidate nào đạt impersonate
-> metadata success `>=2/3`, nên decision gate fail và production không đổi.
+> có bằng chứng để đổi code/dependency tại thời điểm review. Task 12 hoàn tất với
+> external blocker sau khi chạy đủ paired probe cho browser impersonation chính
+> thức của `yt-dlp`/`curl-cffi`: không candidate nào đạt impersonate metadata
+> success `>=2/3`, decision gate fail, production không đổi và hai review APPROVED.
 > YouTube live pass nhưng TikTok live và acceptance tổng hợp ba nền tảng vẫn blocked.
 > FolderBrowserDialog và một lần đăng nhập Windows thực tế vẫn pending.
 >
@@ -484,7 +484,7 @@ Công việc chỉ được coi là hoàn thành khi:
 | 9 | UI orchestration và xác nhận tải lại | Hoàn tất | `fac4f1b`, `681c1d8`, `cd8b4cc`, `e558bef`, `67b4427`, `12aa10c`, `27f9bbf`, `ac7ee0c`, `a53f884`; hai review đạt; full suite `523 passed, 13 skipped` |
 | 10 | Regression, Docker và live smoke | Hoàn tất với concerns | `0e2b2c2`, `7710f94`, `f240b14`, `465f148`, `f817f20`; reviews đạt; final `531 passed, 13 skipped`; external/manual acceptance còn mở |
 | 11 | Khôi phục live TikTok/YouTube công khai | Hoàn tất với external blocker | Spec re-review APPROVED; quality review APPROVED, Minor historical count đã sửa; phân loại `IP/bot/JS challenge`; Step 8/TikTok live vẫn blocked |
-| 12 | Kiểm chứng TikTok browser impersonation | Review-ready với external blocker | Đủ 30/30 paired metadata probes; impersonate success tối đa `1/3`, decision gate FAIL; production/tests không đổi, chờ controller reviews |
+| 12 | Kiểm chứng TikTok browser impersonation | Hoàn tất với external blocker | `7b23db1`, `a0b9a17`; đủ 30/30 paired probes, decision gate FAIL, không đổi production/tests; spec re-review và quality review APPROVED |
 
 ### Cổng kiểm soát bắt buộc cho từng task
 
@@ -502,10 +502,9 @@ Nếu reviewer phát hiện lỗi Critical/Important, cùng implementer của ta
 chạy lại test và được review lại trước khi tiếp tục. Task kế tiếp không được chạy
 song song với task đang triển khai hoặc đang sửa sau review.
 
-**Bước tiếp theo hiện tại:** controller chạy spec review rồi quality review cho kết
-luận no-change của Task 12. Không tuyên bố acceptance tổng hợp ba nền tảng pass cho
-đến khi TikTok đạt live preview/play trên image hiện tại; hai acceptance Windows
-vẫn cần người dùng.
+**Bước tiếp theo hiện tại:** Task 12 đã đóng sau spec re-review và quality review
+APPROVED. TikTok live, acceptance tổng hợp ba nền tảng và hai acceptance Windows
+vẫn mở; chỉ còn final verification và branch handling khi phù hợp.
 
 ### Trình tự thực hiện phần còn lại
 
@@ -525,9 +524,9 @@ vẫn cần người dùng.
 6. **Task 11 - Hoàn tất với external blocker:** matrix ba boundary cho đủ tám URL
    đã chạy; phân loại `IP/bot/JS challenge`, YouTube live pass, TikTok live blocked.
    Spec re-review và quality review đều APPROVED; Minor historical count đã sửa.
-7. **Task 12 - Review-ready với external blocker:** ma trận đủ 30/30 paired probe
-   cho thấy browser impersonation không đạt ngưỡng lặp lại; không có production
-   change, behavior test hoặc media/live branch. Chờ controller spec/quality review.
+7. **Task 12 - Hoàn tất với external blocker:** ma trận đủ 30/30 paired probe cho
+   thấy browser impersonation không đạt ngưỡng lặp lại; không có production change,
+   behavior test hoặc media/live branch. Spec re-review và quality review APPROVED.
 8. **Đóng nhánh:** review toàn repository, chạy verification cuối và chọn cách tích
    hợp nhánh sau khi working tree sạch.
 
@@ -2949,11 +2948,12 @@ hợp ba nền tảng pass.
 
 ### Task 12: Kiểm chứng và áp dụng browser impersonation riêng cho TikTok
 
-**Trạng thái:** Review-ready với external blocker. Đã chạy đủ 30/30 paired metadata
+**Trạng thái:** Hoàn tất với external blocker. Đã chạy đủ 30/30 paired metadata
 probe trên cùng container/image. Không candidate nào đạt impersonate success
 `>=2/3`, nên decision gate FAIL trước production/TDD branch. `app/downloader.py`,
 `tests/test_downloader.py`, dependency locks và live deployment behavior không đổi.
-Controller spec/quality review chưa chạy theo phân công.
+Spec re-review và quality review đều APPROVED sau commit evidence `7b23db1` và raw
+stdout correction `a0b9a17`.
 
 **Mục tiêu:** Xác định bằng bằng chứng lặp lại liệu browser impersonation chính thức
 của `yt-dlp` có khôi phục TikTok public metadata và preview hay không. Chỉ khi đạt
@@ -3344,7 +3344,7 @@ git add docs/live-smoke-2026-08-24.md implementation_plan.md
 git commit -m "docs: record TikTok impersonation verification"
 ```
 
-- [ ] **Step 11: Review đặc tả rồi review chất lượng**
+- [x] **Step 11: Review đặc tả rồi review chất lượng**
 
 Thực hiện tuần tự theo Subagent-Driven Development:
 
@@ -3359,7 +3359,12 @@ Thực hiện tuần tự theo Subagent-Driven Development:
 5. Critical/Important quality finding quay lại cùng implementer rồi re-review.
 6. Minor chỉ để lại khi không ảnh hưởng acceptance và được ghi rõ trong tracker.
 
-- [ ] **Step 12: Chốt trạng thái Task 12 và điều kiện đóng nhánh**
+Kết quả: spec review chạy trước và phát hiện một Important vì ba title stdout dài
+trông như bị cắt bằng `...`. Implementer khôi phục raw stdout từ tool chunks cũ,
+commit Git-tracked raw log tại `a0b9a17`, rồi spec re-review APPROVED. Quality
+review sau đó APPROVED, không có finding.
+
+- [x] **Step 12: Chốt trạng thái Task 12 và điều kiện đóng nhánh**
 
 Task 12 chỉ được đánh dấu một trong hai trạng thái trung thực:
 
@@ -3370,6 +3375,11 @@ Hoàn tất với external blocker -> decision gate không đạt hoặc live ap
                                  production không đổi/được revert bằng commit thường,
                                  reviews APPROVED cho kết luận no-change.
 ```
+
+Kết quả cuối: **Hoàn tất với external blocker**. Decision gate FAIL, production,
+tests và dependencies không đổi; exact probe evidence và raw stdout đã được hai
+review phê duyệt. Task 11 Step 8, TikTok live và acceptance tổng hợp ba nền tảng
+vẫn để mở.
 
 Không dùng `git reset --hard`, không amend và không xóa bằng chứng probe. Chỉ sau
 Task 12, hai review và verification cuối mới quay lại Task 10 Step 14 để dùng

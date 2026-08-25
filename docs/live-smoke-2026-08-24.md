@@ -553,13 +553,20 @@ external constraint còn lại là TikTok trả challenge/rehydration response k
 
 ## Task 12 - Kiểm chứng TikTok browser impersonation (2026-08-25)
 
-Trạng thái Task 12: **review-ready với external blocker**. Paired probe chỉ thay
-đúng một biến `--impersonate chrome` đã chạy đủ 5 URL x 3 vòng x 2 mode trên cùng
+Trạng thái Task 12: **Hoàn tất với external blocker**. Paired probe chỉ thay đúng
+một biến `--impersonate chrome` đã chạy đủ 5 URL x 3 vòng x 2 mode trên cùng
 container/image. Decision gate **FAIL**: cả năm candidate đều baseline-fail ít
 nhất `2/3`, nhưng không candidate nào impersonate-success ít nhất `2/3` (mỗi URL
 chỉ đạt `0/3` hoặc `1/3`). Vì không có qualifying candidate, media download gate
 không được chạy. Theo nhánh dừng, production downloader và behavior tests không
 đổi; TikTok public vẫn là external `IP/bot/JS challenge` blocker.
+
+Evidence được commit tại `7b23db1`. Spec review phát hiện một Important về ba title
+stdout dài trông như bị editorial truncate; raw stdout được khôi phục từ tool chunks
+`2f44bb` và `5e53ef`, giữ trong Git-tracked log và commit tại `a0b9a17`. Spec
+re-review sau fix **APPROVED**; quality review chạy sau đó **APPROVED**, không có
+finding. Task 11 Step 8, TikTok live smoke hiện tại và acceptance tổng hợp ba nền
+tảng vẫn không được đánh dấu pass.
 
 ### Runtime, target và invariant trước probe
 
