@@ -24,9 +24,10 @@
 > discovery. `ac7ee0c` đóng success path nhưng quality re-review còn phát hiện error
 > path vẫn retry marker cũ khi storage đã có handle mới hơn. Logic reconcile đã
 > được hợp nhất tại `a53f884`; full suite đạt `523 passed, 13 skipped`. Review đặc
-> tả và chất lượng cuối đều đạt; Task 9 hoàn tất. Task 10 là bước tiếp theo.
-> Còn kiểm tra hộp chọn thư mục native và một lần đăng nhập Windows thực tế ở bước
-> nghiệm thu cuối.
+> tả và chất lượng cuối đều đạt; Task 9 hoàn tất. Task 10 đã chạy production/live,
+> review đặc tả đạt trên `0e2b2c2`; 2 Important và 4 Minor của quality review đã
+> được xử lý trong docs fix scoped và đang chờ quality re-review. Final verification,
+> hộp chọn thư mục native và một lần đăng nhập Windows thực tế vẫn pending.
 >
 > Cập nhật lần cuối: 2026-08-25
 
@@ -485,7 +486,7 @@ Công việc chỉ được coi là hoàn thành khi:
 | 7 | Preview API và HTTP Range an toàn | Hoàn tất | `47a7bfc`, `c123ca8`, `adec7d4`, `18e905b`, `eeffba3`; review đặc tả và chất lượng đều đạt; API `80 passed, 3 skipped`; full suite `452 passed, 13 skipped` |
 | 8 | Markup/CSS preview và crop helper | Hoàn tất | `e56909d`, `03eaefa`, `6f5cbfb`, `816f5dd`; review đặc tả và chất lượng đều đạt; Chromium đo đủ tỷ lệ/viewport; UI `9 passed`; full suite `455 passed, 13 skipped` |
 | 9 | UI orchestration và xác nhận tải lại | Hoàn tất | `fac4f1b`, `681c1d8`, `cd8b4cc`, `e558bef`, `67b4427`, `12aa10c`, `27f9bbf`, `ac7ee0c`, `a53f884`; hai review đạt; full suite `523 passed, 13 skipped` |
-| 10 | Regression, Docker và live smoke | Hoàn tất với concerns | `523 passed, 13 skipped`; Docker live `2 passed`; production `/p/` tạo record 2/copy 1 và record 3/copy 2; TikTok/YouTube bị external challenge; hai acceptance Windows còn mở |
+| 10 | Regression, Docker và live smoke | Đang quality re-review | Review đặc tả đã đạt trên `0e2b2c2`; 2 Important và 4 Minor của quality review đã được xử lý trong scoped docs fix; approval và final verification vẫn pending |
 
 ### Cổng kiểm soát bắt buộc cho từng task
 
@@ -503,9 +504,9 @@ Nếu reviewer phát hiện lỗi Critical/Important, cùng implementer của ta
 chạy lại test và được review lại trước khi tiếp tục. Task kế tiếp không được chạy
 song song với task đang triển khai hoặc đang sửa sau review.
 
-**Bước tiếp theo hiện tại:** Task 10 implementer đã hoàn tất phần triển khai và
-commit tài liệu nghiệm thu. Controller tiếp tục Step 12-14: review đặc tả, review
-chất lượng toàn repository, verification cuối và đóng nhánh.
+**Bước tiếp theo hiện tại:** controller quality re-review scoped docs fix cho 2
+Important và 4 Minor trên `0e2b2c2`. Chỉ khi review đạt mới chạy Step 13 final
+verification và Step 14 đóng nhánh.
 
 ### Trình tự thực hiện phần còn lại
 
@@ -519,8 +520,8 @@ chất lượng toàn repository, verification cuối và đóng nhánh.
    duplicate confirmation, đồng bộ hai lớp video, crop pointer/keyboard và reload
    recovery đã qua review. Success/error ownership, duplicate, deadline và storage
    reconciliation được hợp nhất tại `a53f884`; hai review cuối đều đạt.
-5. **Task 10 - Nghiệm thu:** chạy full regression, build/recreate Docker, smoke test
-   ba nền tảng, probe file thật và cập nhật bằng chứng.
+5. **Task 10 - Đang quality re-review:** production/live, probe và tài liệu bằng
+   chứng đã chạy; scoped docs fix đang chờ quality approval.
 6. **Đóng nhánh:** review toàn repository, chạy verification cuối và chọn cách tích
    hợp nhánh sau khi working tree sạch.
 
@@ -2481,9 +2482,11 @@ backend singleton preview và localStorage best-effort.
 
 ### Task 10: Regression, Docker và live smoke trên thư viện thật
 
-**Trạng thái:** Hoàn tất với concerns. Phần production/live đã xong; TikTok và
-YouTube bị response bên ngoài, còn FolderBrowserDialog và đăng nhập Windows cần
-thao tác người dùng.
+**Trạng thái:** Đang quality re-review. Review đặc tả trên `0e2b2c2` đã đạt; 2
+Important và 4 Minor của quality review trong docs/tracker đã được xử lý bằng
+scoped docs fix. Quality approval và final verification Step 13 vẫn pending.
+TikTok/YouTube vẫn có concern bên ngoài; FolderBrowserDialog và đăng nhập Windows
+vẫn cần thao tác người dùng.
 
 **Files:**
 - Modify: `README.md`
@@ -2498,7 +2501,7 @@ README phải nói rõ:
 - Preview tải một nguồn tạm trước khi lưu.
 - Các tỷ lệ và hai chế độ framing.
 - Link trùng hỏi xác nhận và tạo file mới.
-- Preview tạm tự dọn sau một giờ hoặc khi restart.
+- Preview tạm tự dọn sau một giờ không hoạt động hoặc khi restart.
 
 - [x] **Step 2: Chạy toàn bộ automated verification**
 
@@ -2519,7 +2522,13 @@ Expected: tất cả tests PASS; chỉ các skip phụ thuộc FFmpeg/Node/Docke
 Run:
 
 ```powershell
-.venv\Scripts\python.exe -m pytest tests/test_docker_system.py tests/test_docker_bind_mount.py -q
+$env:RUN_DOCKER_TESTS = '1'
+try {
+    .venv\Scripts\python.exe -m pytest tests/test_docker_system.py tests/test_docker_bind_mount.py -q
+}
+finally {
+    Remove-Item Env:RUN_DOCKER_TESTS -ErrorAction SilentlyContinue
+}
 docker compose -p local-video-downloader build app
 ```
 
@@ -2570,10 +2579,10 @@ Thực hiện:
 Lấy đúng hai path mới nhất từ SQLite rồi probe từng file, không dùng glob:
 
 ```powershell
-$videoPaths = python -c "import sqlite3; p=r'C:\Workspaces\video\_downloaded\.downloader\library.db'; c=sqlite3.connect(p); print('\n'.join(r[0] for r in c.execute('SELECT file_path FROM videos WHERE platform=? AND platform_video_id=? AND status IN (?,?) ORDER BY copy_number DESC LIMIT 2', ('instagram','DT9-OHYE-In','bank','used')) if r[0]))"
+$videoPaths = .venv\Scripts\python.exe -c "import sqlite3; p='file:C:/Workspaces/video/_downloaded/.downloader/library.db?mode=ro'; c=sqlite3.connect(p, uri=True); print('\n'.join(r[0] for r in c.execute('SELECT file_path FROM videos WHERE platform=? AND platform_video_id=? AND status IN (?,?) ORDER BY copy_number DESC LIMIT 2', ('instagram','DT9-OHYE-In','bank','used')) if r[0]))"
 foreach ($videoPath in $videoPaths) {
   $absoluteVideoPath = Join-Path 'C:\Workspaces\video\_downloaded' $videoPath
-  ffprobe -v error -show_entries format=format_name:stream=codec_type,codec_name,width,height,pix_fmt -of json $absoluteVideoPath
+  ffprobe -v error -show_entries format=format_name:stream=codec_type,codec_name,width,height,pix_fmt -of json -- $absoluteVideoPath
 }
 ```
 
@@ -2680,6 +2689,14 @@ Sau khi Task 10 implementer tự review và commit, chạy hai cổng theo đún
 
 Critical/Important phải quay lại đúng implementer Task 10, sửa và re-review. Minor
 được ghi rõ vào tracker nếu không ảnh hưởng nghiệm thu và không nên mở rộng scope.
+
+Kết quả hiện tại:
+
+- Review đặc tả trên `0e2b2c2`: đạt.
+- Quality review trên `0e2b2c2`: chưa đạt, có 2 Important và 4 Minor trong
+  README/tracker. Implementer đã xử lý bằng scoped docs fix; quality re-review vẫn
+  pending.
+- Step 13 final verification chưa chạy và Task 10 chưa được đánh dấu hoàn tất.
 
 - [ ] **Step 13: Verification-before-completion trên commit cuối**
 

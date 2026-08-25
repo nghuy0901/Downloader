@@ -42,13 +42,13 @@ Sau lần thiết lập đầu, container dùng chính sách `restart: unless-st
 1. Mở URL mà `setup.ps1` đã in. Nếu quên URL, mở file `.env` và xem số ở dòng `APP_PORT=...`, rồi truy cập `http://127.0.0.1:<số đó>`.
 2. Dán một URL TikTok, Instagram Reel, bài Instagram `/p/` chứa một video, YouTube hoặc YouTube Shorts công khai vào ô tải xuống.
 3. Nhấn **Tải xuống**. Ứng dụng tải một bản nguồn tạm để bạn phát preview thật trước khi lưu vào thư viện.
-4. Chọn tỷ lệ **Original**, **16:9**, **4:5**, **2:3**, **1:1** hoặc **9:16**. Với tỷ lệ không phải Original, chọn **Fit** để giữ toàn bộ khung hình hoặc **Crop** để lấp đầy khung; ở chế độ Crop có thể kéo hoặc dùng phím mũi tên để đổi điểm lấy nét.
+4. Chọn tỷ lệ **Nguyên bản**, **16:9**, **4:5**, **2:3**, **1:1** hoặc **9:16**. Với tỷ lệ không phải Nguyên bản, chọn **Giữ toàn bộ** để giữ trọn khung hình hoặc **Cắt đầy khung** để lấp đầy khung; ở chế độ Cắt đầy khung có thể kéo hoặc dùng phím mũi tên để đổi điểm lấy nét.
 5. Nhấn **Lưu vào Bank** và chờ xử lý MP4 hoàn tất. Mỗi lúc chỉ có một lượt preview/tải đang hoạt động.
 6. Video mới xuất hiện trong tab **Bank**.
 7. Chọn một hoặc nhiều video bằng checkbox rồi chuyển sang **Used** khi đã sử dụng. Có thể chuyển video từ **Used** về **Bank**.
 8. Bấm thumbnail hoặc tiêu đề để mở trình phát video.
 
-Ứng dụng ghi nhớ video theo nền tảng và ID video. Dán lại biến thể khác của cùng một video sẽ hiện đúng một cảnh báo xác nhận; nếu tiếp tục, ứng dụng tạo một file và một record mới thay vì ghi đè bản cũ. Nếu bạn xóa file bằng File Explorer, lịch sử vẫn được giữ lại. Bản preview tạm chưa lưu tự dọn sau một giờ hoặc khi ứng dụng/container khởi động lại.
+Ứng dụng ghi nhớ video theo nền tảng và ID video. Dán lại biến thể khác của cùng một video sẽ hiện đúng một cảnh báo xác nhận; nếu tiếp tục, ứng dụng tạo một file và một record mới thay vì ghi đè bản cũ. Nếu bạn xóa file bằng File Explorer, lịch sử vẫn được giữ lại. Bản preview tạm chưa lưu tự dọn sau một giờ không hoạt động hoặc khi ứng dụng/container khởi động lại.
 
 ## 4. Thư mục Bank, Used và .downloader
 
@@ -162,7 +162,7 @@ FFmpeg đã nằm trong Docker image. Hãy rebuild image bằng `docker compose 
 
 ### Ứng dụng báo file bị thiếu
 
-Điều này xảy ra khi file trong `Bank` hoặc `Used` bị xóa/di chuyển bằng File Explorer. Ứng dụng giữ lịch sử để chặn tải trùng. Khôi phục đúng file từ bản sao lưu; không xóa `library.db` để ép tải lại vì sẽ mất toàn bộ lịch sử.
+Điều này xảy ra khi file trong `Bank` hoặc `Used` bị xóa/di chuyển bằng File Explorer. Ứng dụng giữ lịch sử; khi dán lại link, bạn phải xác nhận trước khi ứng dụng tạo một file và record mới. Khôi phục đúng file từ bản sao lưu nếu muốn giữ bản cũ; không xóa `library.db` vì sẽ mất toàn bộ lịch sử.
 
 ### Xem trạng thái và log
 
