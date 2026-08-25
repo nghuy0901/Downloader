@@ -344,7 +344,8 @@ Xác minh sau fix:
 Trạng thái: **DONE_WITH_CONCERNS**. Luồng Instagram `/p/`, preview thật, framing,
 duplicate copy, move và probe file đều pass trên thư viện thật. Instagram Reel
 regression pass; TikTok và YouTube bị chặn bởi response bên ngoài tại thời điểm
-chạy. Hai acceptance Windows cần thao tác người dùng vẫn để mở.
+chạy. Hai acceptance Windows vẫn để mở: Folder picker bị blocker targetability
+của Computer Use, còn đăng nhập Windows cần người dùng cho phép sign out/restart.
 
 ### Automated, Docker và container
 
@@ -425,16 +426,40 @@ Hai path trên được đọc trực tiếp từ SQLite theo ID/copy number, kh
 
 ### Hai acceptance Windows còn mở
 
-- Folder picker được thử lại trong project và thư viện `%TEMP%` cô lập, không
-  truyền `-LibraryRoot`, chạy `setup.ps1 -SkipDocker -SkipBrowser`. Process
-  PowerShell vẫn chạy và chưa tạo `.env`, tức đang chờ `FolderBrowserDialog`,
-  nhưng dialog không xuất hiện trong danh sách app/window mà Computer Use có thể
-  target. Process được dừng; project/library tạm được chuyển vào Recycle Bin.
-  SHA-256 `.env` production trước/sau đều là
-  `468C4A03A61891B60A3EF4CEBECD667F1010C98013E68CDA2D7EAA468071C889`.
-- Không có ủy quyền sign out/restart Windows trong lượt này. Acceptance Docker
-  Desktop tự mở sau một lần đăng nhập Windows mới vẫn **pending**; bằng chứng
-  restart Docker Desktop trước đó không được dùng thay thế.
+- Lượt Computer Use thứ hai ngày 2026-08-25 export đúng HEAD `24cbaa8` bằng
+  `git archive` vào
+  `%TEMP%\lvdl-folder-picker-41fac4ffce4a46eab114aad5743b6fa6\project`;
+  SHA-256 `setup.ps1` trong archive và HEAD cùng là
+  `665BA9203947D53E645FD699612AC2B19172D488A79BC35529280266C1F15E71`.
+  Project tạm không có `.git`, `.venv` hoặc `.env`; thư mục
+  `selected-library` ban đầu rỗng. Lệnh production nguyên bản
+  `setup.ps1 -SkipDocker -SkipBrowser`, không truyền `-LibraryRoot`, tiếp tục chạy
+  và chưa tạo `.env`, xác nhận process đang chờ `FolderBrowserDialog` thật.
+- Computer Use `list_apps()` không trả dialog. `list_windows()` lần đầu và lần
+  retry sau 2 giây vẫn chỉ trả bảy cửa sổ thông thường; sau một lần reset
+  `node_repl`, `list_apps()`/`list_windows()` vẫn không có dialog. Vì không có
+  đúng một window object do Computer Use trả về, không dùng handle hoặc tọa độ
+  suy đoán. PID setup tạm `51776` được xác thực theo parent/command line rồi dừng;
+  process exit `1` do thao tác dừng chủ động. `.env` tạm không tồn tại,
+  `selected-library` vẫn rỗng, không có `Bank`, `Used` hoặc `.downloader`, và
+  không có container Docker nào được tạo từ project tạm. Toàn bộ temp root đã
+  được xóa và xác nhận không còn.
+- Production trước/sau không đổi: `.env` dài `62` byte, SHA-256
+  `468C4A03A61891B60A3EF4CEBECD667F1010C98013E68CDA2D7EAA468071C889`;
+  `library.db` dài `28.672` byte, SHA-256
+  `7D912D7220CEBC1B5AFF906FEC77C3867B579DC1D6A532C102AF8C83AD2EB57A`,
+  đúng `3` row (`bank=2`, `used=1`). `Bank` vẫn có `2` file và `Used` có `1`
+  file với cùng tên, kích thước và SHA-256 baseline. Container vẫn là ID
+  `c15d518574f688f0e304210ebab1464689d874ea4a1172b53185fb84be2ccdc0`,
+  image `sha256:7386d91b12862ca5e247741c7b17f2114368ddba528a9812e781c1e8c7729669`,
+  `StartedAt=2026-08-25T05:53:09.860035407Z`, `healthy`, restart count `0`,
+  mount `C:/Workspaces/video/_downloaded -> /library`, port duy nhất
+  `127.0.0.1:34567 -> 8000`; local Host trả `200`, hostile Host trả `400`.
+- Folder picker vẫn **pending** do blocker targetability bên ngoài của Computer
+  Use. Không có ủy quyền sign out/restart Windows trong lượt này; acceptance
+  Docker Desktop tự mở sau một lần đăng nhập Windows mới cũng vẫn **pending** và
+  cần người dùng cho phép. Bằng chứng restart Docker Desktop trước đó không được
+  dùng thay thế.
 
 ## Task 11 - Chẩn đoán live TikTok và YouTube công khai (2026-08-25)
 

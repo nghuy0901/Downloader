@@ -389,6 +389,7 @@ nền tảng. Trước khi nghiệm thu sẽ chạy thủ công:
 - [x] Kiểm tra persistence qua restart/recreate container.
 - [x] Kiểm tra container tự chạy lại sau Docker Desktop restart.
 - [x] Chạy setup thật trên thư mục người dùng chọn và kiểm tra UI Settings.
+- [ ] Chọn thư mục bằng `FolderBrowserDialog` thật và xác nhận `.env` nhận đúng path.
 - [ ] Kiểm tra Docker Desktop tự khởi động cùng Windows ở lần đăng nhập thực tế.
 - [x] Ghi hướng dẫn cài đặt, cập nhật `yt-dlp`, backup và xử lý lỗi.
 - [ ] Đánh dấu tất cả tiêu chí nghiệm thu đã đạt.
@@ -408,16 +409,23 @@ Worktree sau fix deployment thật đã pass `297` test, `12` test được skip
 trên cả Windows PowerShell và PowerShell 7, bao gồm parent environment viết thường
 có giá trị và viết hoa có giá trị rỗng.
 
-Kiểm tra thủ công `FolderBrowserDialog` và một lần Docker Desktop tự khởi động sau
-đăng nhập Windows chưa được thực hiện. Không đánh dấu hai mục này chỉ từ automated
-test hoặc cấu hình AutoStart. Do TikTok chưa pass lại trên HEAD tại thời điểm
-nghiệm thu cuối, mục định nghĩa hoàn thành vẫn để mở dù acceptance live trước đó
-đã chứng minh luồng TikTok end-to-end.
+Kiểm tra thủ công `FolderBrowserDialog` chưa hoàn tất vì Computer Use không trả
+dialog trong danh sách window có thể target; một lần Docker Desktop tự khởi động
+sau đăng nhập Windows cũng chưa được thực hiện. Không đánh dấu hai mục này chỉ từ
+automated test, trạng thái process chờ hoặc cấu hình AutoStart. Do TikTok chưa pass
+lại trên HEAD tại thời điểm nghiệm thu cuối, mục định nghĩa hoàn thành vẫn để mở
+dù acceptance live trước đó đã chứng minh luồng TikTok end-to-end.
 
 Lần thử manual ngày 2026-08-24 đã chạy bản sao tạm của `setup.ps1` với
 `-SkipDocker -SkipBrowser`; process chờ tại bước chọn folder nhưng
 `FolderBrowserDialog` không xuất hiện trong desktop session mà Computer Use có thể
 điều khiển. Process và thư mục tạm đã được dọn, không thay đổi deployment thật.
+
+Lượt Computer Use thứ hai ngày 2026-08-25 lặp lại trên Git archive đúng HEAD
+`24cbaa8`, không truyền `-LibraryRoot`. `list_apps()` và hai lần `list_windows()`
+không trả dialog; reset `node_repl` một lần rồi liệt kê lại vẫn không có window
+hợp lệ. Process setup tạm được dừng chính xác, temp root được xóa; `.env`, database,
+file `Bank`/`Used`, container production và Host probe `200`/`400` đều không đổi.
 
 Sau khi người dùng xác nhận, Docker Desktop AutoStart đã được bật. Một deployment
 thật bằng `setup.ps1` tại `127.0.0.1:24827` được dùng để restart Docker Desktop:
@@ -2492,8 +2500,8 @@ backend singleton preview và localStorage best-effort.
 đã đạt. Final whole-repository review phát hiện DNS-rebinding Important; test RED
 được commit tại `f240b14`, fix TrustedHostMiddleware tại `465f148`, sau đó cả spec
 re-review và whole-repo re-review đều phê duyệt. Step 13 đã đạt trên `f817f20`.
-TikTok/YouTube vẫn có concern bên ngoài; FolderBrowserDialog và đăng nhập Windows
-vẫn cần thao tác người dùng.
+TikTok/YouTube vẫn có concern bên ngoài; FolderBrowserDialog vẫn bị blocker
+targetability của Computer Use, còn đăng nhập Windows cần người dùng cho phép.
 
 **Files:**
 - Modify: `README.md`
@@ -2623,7 +2631,7 @@ Tại `http://127.0.0.1:34567`:
 - Keyboard: Tab tới drag surface, Arrow/Shift+Arrow đổi focus, Escape vẫn đóng dialogs cũ.
 - Console: không có error/warning do code ứng dụng.
 
-- [ ] **Step 9: Đóng hai kiểm tra thủ công còn mở của setup/Windows**
+- [ ] **Step 9a: Nghiệm thu Folder picker thật**
 
 **Folder picker:** chạy một bản sao tạm của project với `setup.ps1 -SkipDocker
 -SkipBrowser`, không dùng `-LibraryRoot`, để hộp `FolderBrowserDialog` thật xuất
@@ -2631,7 +2639,14 @@ hiện. Người dùng chọn một thư mục test rỗng; xác nhận script n
 `.env` trong bản sao tạm và không thay đổi deployment production. Dọn bản sao/thư
 mục test sau khi đã ghi bằng chứng.
 
-**Đăng nhập Windows:** chỉ thực hiện khi người dùng đồng ý sign out/restart. Xác
+- Kết quả lượt Computer Use thứ hai ngày 2026-08-25: **BLOCKED**. Git archive của
+  HEAD `24cbaa8` chạy đúng lệnh và chờ dialog, nhưng `list_apps()`/`list_windows()`
+  không trả `FolderBrowserDialog` kể cả sau retry và một lần reinitialize. Không
+  dùng handle/tọa độ suy đoán; process và temp root đã dọn, production không đổi.
+
+- [ ] **Step 9b: Nghiệm thu sau đăng nhập Windows thật**
+
+Chỉ thực hiện khi người dùng đồng ý sign out/restart. Xác
 nhận Docker Desktop tự khởi động sau đăng nhập, container
 `local-video-downloader-app-1` tự về `healthy` nhờ `restart: unless-stopped`, URL
 `http://127.0.0.1:34567` trả health `200` mà không chạy lệnh start/up thủ công.
@@ -2670,9 +2685,13 @@ Cập nhật `docs/live-smoke-2026-08-24.md` với URL, preview state, hai recor
   `7675417576897252639` gặp `Unable to extract universal data for rehydration`;
   YouTube `18NGQq7p3LY` gặp `Sign in to confirm you’re not a bot`. Không thêm
   cookie, login, proxy, retry production hoặc fallback bên thứ ba.
-- Folder picker đã thử trong bản sao `%TEMP%` và không target được common dialog;
-  process/thư mục tạm đã dọn, hash `.env` production không đổi. Không có ủy quyền
-  sign out/restart Windows, nên Step 9 và hai acceptance Windows tương ứng vẫn mở.
+- Folder picker đã thử lần thứ hai trên Git archive HEAD `24cbaa8` trong `%TEMP%`.
+  Setup không nhận `-LibraryRoot`, tiếp tục chờ dialog và không tạo `.env`, nhưng
+  Computer Use không trả common dialog trong `list_apps()`/`list_windows()` kể cả
+  sau retry và reinitialize. Process/thư mục tạm đã dọn; `.env`, DB, file
+  `Bank`/`Used`, container và Host probes production không đổi. Step 9a vẫn mở.
+- Không có ủy quyền sign out/restart Windows, nên Step 9b vẫn mở và cần người dùng
+  cho phép; không suy diễn từ Docker Desktop restart đã có.
 
 - [x] **Step 11: Commit tài liệu nghiệm thu**
 
@@ -3383,5 +3402,6 @@ vẫn để mở.
 
 Không dùng `git reset --hard`, không amend và không xóa bằng chứng probe. Chỉ sau
 Task 12, hai review và verification cuối mới quay lại Task 10 Step 14 để dùng
-`superpowers:finishing-a-development-branch`. FolderBrowserDialog và đăng nhập
-Windows vẫn là acceptance thủ công riêng, cần người dùng cho phép.
+`superpowers:finishing-a-development-branch`. FolderBrowserDialog vẫn bị chặn vì
+Computer Use không target được dialog; đăng nhập Windows là acceptance thủ công
+riêng vẫn cần người dùng cho phép sign out/restart.
