@@ -2,7 +2,9 @@
 
 ## Kết luận
 
-Trạng thái: **DONE_WITH_CONCERNS**.
+Trạng thái evidence lịch sử 2026-08-24: **DONE_WITH_CONCERNS**. Các kết quả PASS
+bên dưới chỉ áp dụng cho image và thời điểm smoke ngày 2026-08-24; chúng không phải
+là acceptance release/HEAD hiện tại.
 
 - Instagram Reel: PASS với một video có H.264 và AAC.
 - YouTube Short: PASS với một video có H.264 và AAC, được hạ kích thước đúng giới hạn.
@@ -10,7 +12,10 @@ Trạng thái: **DONE_WITH_CONCERNS**.
 - TikTok tracking duplicate: PASS sau bugfix tra ID trực tiếp trước network. Sau restart, cùng record trả duplicate ngay trong `bank`, `used` và `missing` mà không phụ thuộc JS challenge.
 - Final image sau chuỗi sửa cookie/session: PASS live regression lại cả TikTok, Instagram Reel và YouTube Short trên cùng một image. Cookie do extractor tạo được giữ cho bước tải nhưng không còn nằm trong metadata công khai.
 - TikTok vẫn có concern bên ngoài cho video chưa có trong database: metadata probe đầu của follow-up mới vẫn có thể fail ngẫu nhiên ở JS challenge trước khi app có `record_id`. Không dùng cookie, đăng nhập, proxy, retry production hay dịch vụ tải bên thứ ba.
-- Cả ba nền tảng đã tải thành công ít nhất một video thực tế và duplicate biến thể TikTok đã được xác nhận live. Phase 6 tổng hợp vẫn để trống vì hai kiểm tra thủ công Windows chưa hoàn tất.
+- Cả ba nền tảng đã tải thành công ít nhất một video thực tế và duplicate biến thể TikTok đã được xác nhận live trên image lịch sử này.
+- Trạng thái release/HEAD hiện tại theo Task 11/12: **BLOCKED**. YouTube live đã
+  pass, nhưng TikTok live vẫn bị JS challenge bên ngoài; vì vậy acceptance tổng hợp
+  ba nền tảng vẫn mở, ngoài hai acceptance Windows thủ công còn pending.
 
 ## Môi trường
 

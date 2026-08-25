@@ -25,7 +25,8 @@
 > YouTube live pass nhưng TikTok live và acceptance tổng hợp ba nền tảng vẫn blocked.
 > FolderBrowserDialog và một lần đăng nhập Windows thực tế vẫn pending.
 >
-> Cập nhật lần cuối: 2026-08-25 (bổ sung Task 12 và lượt thử Folder picker)
+> Cập nhật lần cuối: 2026-08-25 (bổ sung Task 12, lượt thử Folder picker và
+> wording completion-audit cho historical/current acceptance)
 
 ## 1. Mục tiêu
 
@@ -78,6 +79,12 @@ Tool tự nhận diện nền tảng, cảnh báo video đã từng tải và qu
 - Đảm bảo vượt giới hạn vùng, tuổi, DRM hoặc cơ chế bảo vệ của nền tảng.
 
 ## 3. Tiêu chí nghiệm thu
+
+### Bằng chứng capability lịch sử
+
+Các checkbox trong mục này ghi nhận capability đã được chứng minh ở evidence lịch
+sử; chúng không thay thế cổng acceptance release/HEAD hiện tại trong Định nghĩa
+hoàn thành.
 
 - [x] Link hợp lệ từ cả ba nền tảng được nhận diện đúng.
 - [x] Mỗi nền tảng tải thành công ít nhất một video công khai thực tế.
@@ -454,7 +461,7 @@ Công việc chỉ được coi là hoàn thành khi:
 
 - Tất cả automated tests pass trong container.
 - Docker image build và health check pass.
-- Live smoke test pass trên cả ba nền tảng tại thời điểm nghiệm thu.
+- [ ] Live smoke test pass trên cả ba nền tảng trên release/HEAD tại thời điểm nghiệm thu.
 - Không mất database/file qua restart và recreate container.
 - Các tiêu chí nghiệm thu ở mục 3 được đánh dấu đầy đủ.
 - Tài liệu cài đặt cho phép chạy setup một lần và sau đó truy cập tool bằng URL đã
@@ -494,10 +501,13 @@ Công việc chỉ được coi là hoàn thành khi:
 | 11 | Khôi phục live TikTok/YouTube công khai | Hoàn tất với external blocker | Spec re-review APPROVED; quality review APPROVED, Minor historical count đã sửa; phân loại `IP/bot/JS challenge`; Step 8/TikTok live vẫn blocked |
 | 12 | Kiểm chứng TikTok browser impersonation | Hoàn tất với external blocker | `7b23db1`, `a0b9a17`; đủ 30/30 paired probes, decision gate FAIL, không đổi production/tests; spec re-review và quality review APPROVED |
 
-### Cổng kiểm soát bắt buộc cho từng task
+### Mẫu cổng kiểm soát cho từng task
 
 Mỗi task được thực hiện tuần tự bằng TDD và chỉ được chuyển trạng thái sang
 `Hoàn tất` sau khi đủ các điều kiện sau:
+
+Các checkbox dưới đây là checklist mẫu cho từng task, không phải global unchecked
+blocker; trạng thái hoàn thành thực tế nằm trong tracker và evidence của task đó.
 
 - [ ] Viết test thất bại và xác nhận thất bại đúng nguyên nhân dự kiến.
 - [ ] Implement tối thiểu để test tập trung vượt qua.
@@ -512,7 +522,8 @@ song song với task đang triển khai hoặc đang sửa sau review.
 
 **Bước tiếp theo hiện tại:** Task 12 đã đóng sau spec re-review và quality review
 APPROVED. TikTok live, acceptance tổng hợp ba nền tảng và hai acceptance Windows
-vẫn mở; chỉ còn final verification và branch handling khi phù hợp.
+vẫn mở; chỉ thực hiện final verification và branch handling sau khi các cổng này
+được đóng.
 
 ### Trình tự thực hiện phần còn lại
 
@@ -2500,8 +2511,10 @@ backend singleton preview và localStorage best-effort.
 đã đạt. Final whole-repository review phát hiện DNS-rebinding Important; test RED
 được commit tại `f240b14`, fix TrustedHostMiddleware tại `465f148`, sau đó cả spec
 re-review và whole-repo re-review đều phê duyệt. Step 13 đã đạt trên `f817f20`.
-TikTok/YouTube vẫn có concern bên ngoài; FolderBrowserDialog vẫn bị blocker
-targetability của Computer Use, còn đăng nhập Windows cần người dùng cho phép.
+Đây là evidence tại thời điểm Task 10: TikTok/YouTube khi đó vẫn có concern bên
+ngoài; Task 11 sau đó đã chứng minh YouTube live pass. FolderBrowserDialog vẫn bị
+blocker targetability của Computer Use, còn đăng nhập Windows cần người dùng cho
+phép.
 
 **Files:**
 - Modify: `README.md`
