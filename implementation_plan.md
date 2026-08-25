@@ -3427,6 +3427,9 @@ riêng vẫn cần người dùng cho phép sign out/restart.
 
 - [x] Thiết kế được duyệt: `docs/superpowers/specs/2026-08-25-add-4-3-3-4-ratios-design.md`.
 - [x] Kế hoạch chi tiết: `docs/superpowers/plans/2026-08-25-add-4-3-3-4-ratios.md`.
-- [ ] Media/API/UI hỗ trợ `4:3` và `3:4` bằng TDD.
+- [x] Media/API/UI hỗ trợ `4:3` và `3:4` bằng TDD.
+  - Media commit `cce6f62`: cap `1440x1080` / `1080x1440`, fit/crop và FFmpeg integration pass.
+  - API commit `7c12cf9`: bốn tổ hợp tỷ lệ/mode mới pass, validation cũ giữ nguyên.
+  - UI commit `9a243df`: options, preview aspect và finalize payload pass; toàn bộ UI tests pass.
 - [ ] Full regression và Docker verification pass.
 - [ ] Localhost được rebuild và sẵn sàng cho người dùng test.

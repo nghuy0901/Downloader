@@ -42,7 +42,7 @@ Sau lần thiết lập đầu, container dùng chính sách `restart: unless-st
 1. Mở URL mà `setup.ps1` đã in. Nếu quên URL, mở file `.env` và xem số ở dòng `APP_PORT=...`, rồi truy cập `http://127.0.0.1:<số đó>`.
 2. Dán một URL TikTok, Instagram Reel, bài Instagram `/p/` chứa một video, YouTube hoặc YouTube Shorts công khai vào ô tải xuống.
 3. Nhấn **Tải xuống**. Ứng dụng tải một bản nguồn tạm để bạn phát preview thật trước khi lưu vào thư viện.
-4. Chọn tỷ lệ **Nguyên bản**, **16:9**, **4:5**, **2:3**, **1:1** hoặc **9:16**. Với tỷ lệ không phải Nguyên bản, chọn **Giữ toàn bộ** để giữ trọn khung hình hoặc **Cắt đầy khung** để lấp đầy khung; ở chế độ Cắt đầy khung có thể kéo hoặc dùng phím mũi tên để đổi điểm lấy nét.
+4. Chọn tỷ lệ **Nguyên bản**, **16:9**, **4:3**, **4:5**, **3:4**, **2:3**, **1:1** hoặc **9:16**. Với tỷ lệ không phải Nguyên bản, chọn **Giữ toàn bộ** để giữ trọn khung hình hoặc **Cắt đầy khung** để lấp đầy khung; ở chế độ Cắt đầy khung có thể kéo hoặc dùng phím mũi tên để đổi điểm lấy nét.
 5. Nhấn **Lưu vào Bank** và chờ xử lý MP4 hoàn tất. Mỗi lúc chỉ có một lượt preview/tải đang hoạt động.
 6. Video mới xuất hiện trong tab **Bank**.
 7. Chọn một hoặc nhiều video bằng checkbox rồi chuyển sang **Used** khi đã sử dụng. Có thể chuyển video từ **Used** về **Bank**.
