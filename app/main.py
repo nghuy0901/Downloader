@@ -7,6 +7,7 @@ from pathlib import Path
 from fastapi import FastAPI
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app.api import install_routes
 from app.config import Settings
@@ -74,6 +75,10 @@ def create_app(
             manager.close()
 
     app = FastAPI(lifespan=lifespan)
+    app.add_middleware(
+        TrustedHostMiddleware,
+        allowed_hosts=["127.0.0.1", "localhost", "testserver"],
+    )
     app.state.settings = configured_settings
     app.state.library = library
     app.state.db = database
