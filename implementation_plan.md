@@ -10,24 +10,14 @@
 
 ---
 
-> Trạng thái: Đang triển khai Phase 7. Phase 0-6 đã hoàn tất và được review;
-> deployment thật đang chạy tại `127.0.0.1:34567` với thư mục
-> `C:\Workspaces\video\_downloaded`. Task 0-8 của Phase 7 đã hoàn tất và vượt qua
-> cả review đặc tả lẫn review chất lượng mã. Task 9 đã có đầy đủ orchestration UI
-> tại `fac4f1b`, `681c1d8`, `cd8b4cc`, `e558bef` và `67b4427`. Bản sửa cuối cho
-> tình huống server đã tạo preview nhưng trình duyệt mất phản hồi POST đã pass
-> full suite `503 passed, 13 skipped`. Hai finding Important của re-review đặc tả
-> đã được đúng implementer sửa tại `12aa10c`; full suite mới đạt `508 passed,
-> 13 skipped`. Re-review đặc tả đã đạt; review chất lượng phát hiện một race
-> Important khi hai tab ghi đè starting marker. Bản sửa `27f9bbf` đóng race ban
-> đầu nhưng quality re-review phát hiện biến thể marker bị thay lần nữa trong lúc
-> discovery. `ac7ee0c` đóng success path nhưng quality re-review còn phát hiện error
-> path vẫn retry marker cũ khi storage đã có handle mới hơn. Logic reconcile đã
-> được hợp nhất tại `a53f884`; full suite đạt `523 passed, 13 skipped`. Review đặc
-> tả và chất lượng cuối đều đạt; Task 9 hoàn tất. Task 10 đã chạy production/live,
-> review đặc tả đạt trên `0e2b2c2`; 2 Important và 4 Minor của quality review đã
-> được xử lý trong docs fix scoped và đang chờ quality re-review. Final verification,
-> hộp chọn thư mục native và một lần đăng nhập Windows thực tế vẫn pending.
+> Trạng thái: Phase 7 Task 0-10 đã triển khai và qua đủ review đặc tả/chất lượng.
+> DNS-rebinding blocker của final whole-repository review đã được đóng bằng test
+> `f240b14` và fix `465f148`. Verification-before-completion trên `f817f20` đạt
+> `531 passed, 13 skipped`; Docker tests/build/recreate, health, localhost allow và
+> hostile Host `400` đều đạt. Deployment thật vẫn healthy tại `127.0.0.1:34567`,
+> mount `C:\Workspaces\video\_downloaded`, restart `unless-stopped`. Task 10 hoàn
+> tất với external/manual concerns: TikTok/YouTube hiện bị platform challenge,
+> FolderBrowserDialog và một lần đăng nhập Windows thực tế vẫn pending.
 >
 > Cập nhật lần cuối: 2026-08-25
 
@@ -486,7 +476,7 @@ Công việc chỉ được coi là hoàn thành khi:
 | 7 | Preview API và HTTP Range an toàn | Hoàn tất | `47a7bfc`, `c123ca8`, `adec7d4`, `18e905b`, `eeffba3`; review đặc tả và chất lượng đều đạt; API `80 passed, 3 skipped`; full suite `452 passed, 13 skipped` |
 | 8 | Markup/CSS preview và crop helper | Hoàn tất | `e56909d`, `03eaefa`, `6f5cbfb`, `816f5dd`; review đặc tả và chất lượng đều đạt; Chromium đo đủ tỷ lệ/viewport; UI `9 passed`; full suite `455 passed, 13 skipped` |
 | 9 | UI orchestration và xác nhận tải lại | Hoàn tất | `fac4f1b`, `681c1d8`, `cd8b4cc`, `e558bef`, `67b4427`, `12aa10c`, `27f9bbf`, `ac7ee0c`, `a53f884`; hai review đạt; full suite `523 passed, 13 skipped` |
-| 10 | Regression, Docker và live smoke | Đang final verification | `0e2b2c2`, `7710f94`, `f240b14`, `465f148`; Task 10 và whole-repo reviews đã đạt; chờ verification-before-completion |
+| 10 | Regression, Docker và live smoke | Hoàn tất với concerns | `0e2b2c2`, `7710f94`, `f240b14`, `465f148`, `f817f20`; reviews đạt; final `531 passed, 13 skipped`; external/manual acceptance còn mở |
 
 ### Cổng kiểm soát bắt buộc cho từng task
 
@@ -504,10 +494,10 @@ Nếu reviewer phát hiện lỗi Critical/Important, cùng implementer của ta
 chạy lại test và được review lại trước khi tiếp tục. Task kế tiếp không được chạy
 song song với task đang triển khai hoặc đang sửa sau review.
 
-**Bước tiếp theo hiện tại:** chạy Step 13 verification-before-completion trên commit
-tracker cuối, gồm full suite, compile/dependency/Node/diff, Docker build/recreate,
-health local-host và hostile-Host `400`. Nếu tất cả đạt, đánh dấu Task 10 hoàn tất
-với các external/manual residual đã ghi rồi chuyển sang Step 14 đóng nhánh.
+**Bước tiếp theo hiện tại:** Step 14 chỉ được chạy khi quyết định xử lý các acceptance
+còn mở. Không tuyên bố toàn bộ sản phẩm hoàn tất cho đến khi có bằng chứng TikTok và
+YouTube live tại thời điểm nghiệm thu, FolderBrowserDialog thực và Docker Desktop
+tự chạy sau một lần đăng nhập Windows; nhánh được giữ nguyên trong lúc chờ.
 
 ### Trình tự thực hiện phần còn lại
 
@@ -521,8 +511,9 @@ với các external/manual residual đã ghi rồi chuyển sang Step 14 đóng 
    duplicate confirmation, đồng bộ hai lớp video, crop pointer/keyboard và reload
    recovery đã qua review. Success/error ownership, duplicate, deadline và storage
    reconciliation được hợp nhất tại `a53f884`; hai review cuối đều đạt.
-5. **Task 10 - Đang quality re-review:** production/live, probe và tài liệu bằng
-   chứng đã chạy; scoped docs fix đang chờ quality approval.
+5. **Task 10 - Hoàn tất với concerns:** production/live, probe, security fix,
+   reviews và verification cuối đã đạt; external platform và manual Windows
+   acceptance được để mở trung thực.
 6. **Đóng nhánh:** review toàn repository, chạy verification cuối và chọn cách tích
    hợp nhánh sau khi working tree sạch.
 
@@ -2483,10 +2474,10 @@ backend singleton preview và localStorage best-effort.
 
 ### Task 10: Regression, Docker và live smoke trên thư viện thật
 
-**Trạng thái:** Đang final verification. Review đặc tả và quality re-review Task 10
+**Trạng thái:** Hoàn tất với concerns. Review đặc tả và quality re-review Task 10
 đã đạt. Final whole-repository review phát hiện DNS-rebinding Important; test RED
 được commit tại `f240b14`, fix TrustedHostMiddleware tại `465f148`, sau đó cả spec
-re-review và whole-repo re-review đều phê duyệt. Step 13 vẫn pending.
+re-review và whole-repo re-review đều phê duyệt. Step 13 đã đạt trên `f817f20`.
 TikTok/YouTube vẫn có concern bên ngoài; FolderBrowserDialog và đăng nhập Windows
 vẫn cần thao tác người dùng.
 
@@ -2705,9 +2696,9 @@ Kết quả:
   health và TestClient vẫn hoạt động.
 - Residual Minor ngoài acceptance: concurrent multi-tab ownership và storage đọc
   được nhưng không ghi được. Tracker note stale được sửa trong commit này.
-- Step 13 final verification chưa chạy và Task 10 chưa được đánh dấu hoàn tất.
+- Step 13 final verification đã chạy trên `f817f20`; Task 10 hoàn tất với concerns.
 
-- [ ] **Step 13: Verification-before-completion trên commit cuối**
+- [x] **Step 13: Verification-before-completion trên commit cuối**
 
 Chạy mới hoàn toàn, không dùng kết quả từ trước commit tài liệu hoặc review fix:
 
@@ -2726,6 +2717,24 @@ git status --short --branch
 Expected: test/build/health/checks đều thành công; deployment thật hoạt động tại
 `127.0.0.1:34567`; working tree sạch; mọi checkbox chỉ được đánh dấu bằng bằng
 chứng mới từ chính commit cuối.
+
+Kết quả thực tế trên `f817f20`:
+
+```text
+full suite: 531 passed, 13 skipped, 1 warning có sẵn
+Docker system/bind tests: 2 passed
+compileall, pip check, Node syntax, git diff --check: pass
+Docker build + recreate --wait: pass; container healthy
+mount: C:/Workspaces/video/_downloaded:/library:rw
+restart policy: unless-stopped
+port: 127.0.0.1:34567 -> 8000/tcp
+GET /health: 200 status=ok
+GET /api/settings với local Host: 200
+GET /api/settings với Host attacker.example: 400
+DB SHA-256: 7D912D7220CEBC1B5AFF906FEC77C3867B579DC1D6A532C102AF8C83AD2EB57A
+DB rows: 3; record 2 vẫn bank, record 3 vẫn used
+working tree: clean
+```
 
 - [ ] **Step 14: Hoàn tất nhánh phát triển**
 
