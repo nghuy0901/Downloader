@@ -292,16 +292,17 @@
     const streamUrl = `/api/previews/${encodeURIComponent(previewId)}/stream`;
     const foreground = el["preview-video"];
     const background = el["preview-background"];
-    if (foreground.getAttribute("src") !== streamUrl) {
+    const sourceChanged = foreground.getAttribute("src") !== streamUrl;
+    if (sourceChanged) {
       foreground.src = streamUrl;
       background.src = streamUrl;
       background.muted = true;
       background.playsInline = true;
       foreground.load();
       background.load();
+      state.previewFocus = { x: 0.5, y: 0.5 };
     }
     el["preview-panel"].hidden = false;
-    state.previewFocus = { x: 0.5, y: 0.5 };
     updatePreviewFraming();
     setPreviewControlsDisabled(false);
     setNotice(el["download-notice"], "Video đã sẵn sàng. Hãy chọn khung rồi lưu.");
@@ -451,7 +452,11 @@
       if (!isCurrentPreview(previewId, requestId)) return;
       state.previewFinalizing = false;
       setNotice(el["download-notice"], humanError(error), "error");
-      setPreviewControlsDisabled(false);
+      if (["preview_not_found", "preview_expired"].includes(error.code)) {
+        resetPreviewSession({ preserveNotice: true, focusUrl: true });
+        return;
+      }
+      await reconcilePreviewAfterMutation(previewId, requestId, "finalize", error);
     }
   }
 
@@ -471,11 +476,33 @@
       if (["preview_not_found", "preview_expired"].includes(error.code)) {
         resetPreviewSession({ preserveNotice: true, focusUrl: true });
       } else {
-        setPreviewControlsDisabled(false);
-        if (["checking", "downloading", "processing"].includes(state.previewStage)) {
-          schedulePreviewPoll(previewId, requestId, 900);
-        }
+        await reconcilePreviewAfterMutation(previewId, requestId, "cancel", error);
       }
+    }
+  }
+
+  async function reconcilePreviewAfterMutation(previewId, requestId, context, mutationError) {
+    if (!isCurrentPreview(previewId, requestId)) return;
+    try {
+      const snapshot = await api(`/api/previews/${encodeURIComponent(previewId)}`);
+      if (!isCurrentPreview(previewId, requestId)) return;
+      state.previewFinalizing = false;
+      await renderPreviewSnapshot(snapshot, previewId, requestId);
+      if (isCurrentPreview(previewId, requestId) && snapshot.stage === "preview_ready") {
+        setNotice(el["download-notice"], humanError(mutationError), "error");
+      }
+    } catch (error) {
+      if (!isCurrentPreview(previewId, requestId)) return;
+      if (["preview_not_found", "preview_expired"].includes(error.code)) {
+        if (context === "finalize") {
+          setNotice(el["download-notice"], humanError(error), "error");
+          resetPreviewSession({ preserveNotice: true, focusUrl: true });
+        } else {
+          resetPreviewSession({ focusUrl: true });
+        }
+        return;
+      }
+      schedulePreviewPoll(previewId, requestId, 900);
     }
   }
 

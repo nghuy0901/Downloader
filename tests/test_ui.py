@@ -396,6 +396,441 @@ def test_app_javascript_orchestrates_preview_framing_without_legacy_download_rou
     assert 'el["download-form"].reset()' in javascript
 
 
+def run_ui_mutation_scenario(scenario: str) -> dict[str, object]:
+    app = Path(__file__).parents[1] / "app" / "static" / "app.js"
+    helper = Path(__file__).parents[1] / "app" / "static" / "ui_helpers.js"
+    harness = r"""
+const fs = require('node:fs');
+const vm = require('node:vm');
+const helpers = require(__HELPER__);
+const appSource = fs.readFileSync(__APP__, 'utf8');
+
+class FakeClassList {
+  constructor() { this.values = new Set(); }
+  add(name) { this.values.add(name); }
+  remove(name) { this.values.delete(name); }
+  contains(name) { return this.values.has(name); }
+  toggle(name, force) {
+    if (force === undefined ? !this.values.has(name) : force) this.values.add(name);
+    else this.values.delete(name);
+  }
+}
+
+class FakeElement {
+  constructor(id, document) {
+    this.id = id;
+    this.document = document;
+    this.listeners = {};
+    this.attributes = new Map();
+    this.dataset = {};
+    this.classList = new FakeClassList();
+    this.style = { width: '', values: {}, setProperty(name, value) { this.values[name] = value; } };
+    this.parentElement = { setAttribute() {} };
+    this.hidden = false;
+    this.disabled = false;
+    this.checked = false;
+    this.value = '';
+    this.textContent = '';
+    this.clientWidth = 400;
+    this.clientHeight = 400;
+    this.videoWidth = 1920;
+    this.videoHeight = 1080;
+    this.currentTime = 0;
+    this.playbackRate = 1;
+    this.isConnected = true;
+  }
+  addEventListener(name, callback) { (this.listeners[name] ||= []).push(callback); }
+  async fire(name, event = {}) {
+    for (const callback of this.listeners[name] || []) await callback({ currentTarget: this, target: this, ...event });
+  }
+  append() {}
+  replaceChildren() {}
+  setAttribute(name, value) { this.attributes.set(name, String(value)); }
+  removeAttribute(name) { this.attributes.delete(name); }
+  hasAttribute(name) { return this.attributes.has(name); }
+  getAttribute(name) { return this.attributes.has(name) ? this.attributes.get(name) : null; }
+  set src(value) { this.attributes.set('src', String(value)); }
+  get src() { return this.attributes.get('src') || ''; }
+  focus() { this.document.activeElement = this; }
+  pause() {}
+  load() {}
+  play() { return Promise.resolve(); }
+  setPointerCapture() {}
+  releasePointerCapture() {}
+  hasPointerCapture() { return false; }
+}
+
+function response(payload, status = 200) {
+  return { ok: status >= 200 && status < 300, status, async json() { return payload; } };
+}
+
+function apiError(code, status) {
+  return response({ detail: { code } }, status);
+}
+
+async function boot(fetchHandler) {
+  const document = {
+    activeElement: null,
+    listeners: {},
+    elements: {},
+    addEventListener(name, callback) { (this.listeners[name] ||= []).push(callback); },
+    querySelectorAll() { return []; },
+    getElementById(id) { return this.elements[id] ||= new FakeElement(id, this); },
+    createElement(tag) { return new FakeElement(tag, this); },
+    createTextNode(text) { return { textContent: text }; },
+  };
+  const ids = [
+    'download-form', 'download-url', 'download-button', 'predicted-platform',
+    'job-card', 'job-stage', 'job-percent', 'progress-fill', 'job-meta',
+    'preview-panel', 'preview-frame', 'preview-background', 'preview-video',
+    'preview-drag-surface', 'preview-ratio', 'preview-mode', 'preview-mode-fit',
+    'preview-mode-crop', 'preview-save', 'preview-cancel', 'preview-focus-status',
+    'download-notice', 'bank-count', 'used-count', 'search-input', 'platform-filter',
+    'select-all', 'range-label', 'batch-bar', 'selected-count', 'move-button',
+    'video-list', 'library-notice', 'previous-page', 'next-page', 'page-label',
+    'player-dialog', 'player-title', 'player-close', 'video-player', 'player-notice',
+    'settings-open', 'settings-dialog', 'settings-close', 'settings-list', 'settings-notice',
+  ];
+  ids.forEach(id => document.getElementById(id));
+  document.getElementById('preview-panel').hidden = true;
+  document.getElementById('job-card').hidden = true;
+  document.getElementById('preview-ratio').value = 'original';
+  document.getElementById('preview-mode-fit').checked = true;
+  document.getElementById('download-form').reset = () => { document.getElementById('download-url').value = ''; };
+
+  let nextTimer = 1;
+  const timers = new Map();
+  const window = {
+    confirm() { return false; },
+    addEventListener() {},
+    setTimeout(callback) { const id = nextTimer++; timers.set(id, callback); return id; },
+    clearTimeout(id) { timers.delete(id); },
+  };
+  const requests = [];
+  const sandbox = {
+    DownloadUI: helpers,
+    document,
+    window,
+    console,
+    URL,
+    URLSearchParams,
+    Intl,
+    fetch: async (path, options = {}) => {
+      requests.push({ path, method: options.method || 'GET', body: options.body || null });
+      return fetchHandler(path, options);
+    },
+  };
+  vm.runInNewContext(appSource, sandbox, { filename: 'app.js' });
+  for (const callback of document.listeners.DOMContentLoaded || []) callback();
+  await Promise.resolve();
+  await Promise.resolve();
+  return {
+    elements: document.elements,
+    document,
+    requests,
+    timers,
+    response,
+    apiError,
+    async submit(url) {
+      document.getElementById('download-url').value = url;
+      await document.getElementById('download-form').fire('submit', { preventDefault() {} });
+    },
+    async click(id) { await document.getElementById(id).fire('click'); },
+  };
+}
+
+function ready(previewId) {
+  return { stage: 'preview_ready', preview_id: previewId, width: 1920, height: 1080, progress_percent: 100 };
+}
+
+__SCENARIO__
+"""
+    script = (
+        harness.replace("__HELPER__", json.dumps(str(helper)))
+        .replace("__APP__", json.dumps(str(app)))
+        .replace("__SCENARIO__", scenario)
+    )
+    result = subprocess.run(
+        ["node", "-e", script], capture_output=True, text=True, encoding="utf-8", check=False
+    )
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout)
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node is unavailable")
+@pytest.mark.parametrize(
+    ("code", "status", "message"),
+    [
+        ("preview_not_found", 404, "Phiên xem trước không còn tồn tại."),
+        ("preview_expired", 410, "Phiên xem trước đã hết hạn. Hãy dán lại liên kết."),
+    ],
+)
+def test_finalize_terminal_session_errors_reset_and_focus_url(code: str, status: int, message: str) -> None:
+    result = run_ui_mutation_scenario(
+        f"""
+(async () => {{
+  const app = await boot(async (path, options) => {{
+    if (path.startsWith('/api/videos?')) return response({{ items: [], total: 0, counts: {{ bank: 0, used: 0 }} }});
+    if (path === '/api/previews') return response(ready('preview/id'), 202);
+    if (path.endsWith('/finalize')) return apiError({json.dumps(code)}, {status});
+    throw new Error(`Unexpected request ${{options.method || 'GET'}} ${{path}}`);
+  }});
+  await app.submit('https://youtu.be/abc123DEF45');
+  await app.click('preview-save');
+  process.stdout.write(JSON.stringify({{
+    notice: app.elements['download-notice'].textContent,
+    panelHidden: app.elements['preview-panel'].hidden,
+    inputDisabled: app.elements['download-url'].disabled,
+    focusedUrl: app.document.activeElement === app.elements['download-url'],
+    foregroundSource: app.elements['preview-video'].getAttribute('src'),
+    backgroundSource: app.elements['preview-background'].getAttribute('src'),
+    timerCount: app.timers.size,
+  }}));
+}})();
+"""
+    )
+
+    assert result == {
+        "notice": message,
+        "panelHidden": True,
+        "inputDisabled": False,
+        "focusedUrl": True,
+        "foregroundSource": None,
+        "backgroundSource": None,
+        "timerCount": 0,
+    }
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node is unavailable")
+@pytest.mark.parametrize("mutation", ["network", "preview_state"])
+def test_finalize_ambiguous_response_reconciles_processing_and_polls(mutation: str) -> None:
+    mutation_response = (
+        "throw new Error('lost response');"
+        if mutation == "network"
+        else "return apiError('preview_state', 409);"
+    )
+    result = run_ui_mutation_scenario(
+        f"""
+(async () => {{
+  const app = await boot(async (path, options) => {{
+    if (path.startsWith('/api/videos?')) return response({{ items: [], total: 0, counts: {{ bank: 0, used: 0 }} }});
+    if (path === '/api/previews') return response(ready('preview/id'), 202);
+    if (path.endsWith('/finalize')) {{ {mutation_response} }}
+    if (path === '/api/previews/preview%2Fid') return response({{ ...ready('preview/id'), stage: 'processing' }});
+    throw new Error(`Unexpected request ${{options.method || 'GET'}} ${{path}}`);
+  }});
+  await app.submit('https://youtu.be/abc123DEF45');
+  await app.click('preview-save');
+  process.stdout.write(JSON.stringify({{
+    requests: app.requests.map(request => `${{request.method}} ${{request.path}}`),
+    stage: app.elements['job-stage'].textContent,
+    timerCount: app.timers.size,
+    panelHidden: app.elements['preview-panel'].hidden,
+    inputDisabled: app.elements['download-url'].disabled,
+  }}));
+}})();
+"""
+    )
+
+    assert result == {
+        "requests": [
+            "GET /api/videos?status=bank&page=1&page_size=12",
+            "POST /api/previews",
+            "POST /api/previews/preview%2Fid/finalize",
+            "GET /api/previews/preview%2Fid",
+        ],
+        "stage": "Đang xử lý",
+        "timerCount": 1,
+        "panelHidden": False,
+        "inputDisabled": True,
+    }
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node is unavailable")
+@pytest.mark.parametrize("stage", ["preview_ready", "failed"])
+def test_finalize_reconcile_preserves_stream_framing_and_retry_controls(stage: str) -> None:
+    snapshot = (
+        "ready('preview/id')"
+        if stage == "preview_ready"
+        else "{ ...ready('preview/id'), stage: 'failed', error_code: 'network' }"
+    )
+    result = run_ui_mutation_scenario(
+        f"""
+(async () => {{
+  const app = await boot(async (path, options) => {{
+    if (path.startsWith('/api/videos?')) return response({{ items: [], total: 0, counts: {{ bank: 0, used: 0 }} }});
+    if (path === '/api/previews') return response(ready('preview/id'), 202);
+    if (path.endsWith('/finalize')) return apiError('preview_state', 409);
+    if (path === '/api/previews/preview%2Fid') return response({snapshot});
+    throw new Error(`Unexpected request ${{options.method || 'GET'}} ${{path}}`);
+  }});
+  await app.submit('https://youtu.be/abc123DEF45');
+  app.elements['preview-ratio'].value = '1:1';
+  await app.elements['preview-ratio'].fire('change');
+  app.elements['preview-mode-fit'].checked = false;
+  app.elements['preview-mode-crop'].checked = true;
+  await app.elements['preview-mode'].fire('change');
+  await app.elements['preview-drag-surface'].fire('keydown', {{ key: 'ArrowRight', shiftKey: false, preventDefault() {{}} }});
+  await app.click('preview-save');
+  process.stdout.write(JSON.stringify({{
+    source: app.elements['preview-video'].getAttribute('src'),
+    ratio: app.elements['preview-ratio'].value,
+    cropChecked: app.elements['preview-mode-crop'].checked,
+    focusX: app.elements['preview-frame'].style.values['--focus-x'],
+    saveDisabled: app.elements['preview-save'].disabled,
+    cancelDisabled: app.elements['preview-cancel'].disabled,
+    timerCount: app.timers.size,
+  }}));
+}})();
+"""
+    )
+
+    assert result == {
+        "source": "/api/previews/preview%2Fid/stream",
+        "ratio": "1:1",
+        "cropChecked": True,
+        "focusX": "52%",
+        "saveDisabled": False,
+        "cancelDisabled": False,
+        "timerCount": 0,
+    }
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node is unavailable")
+def test_transient_reconcile_failure_schedules_same_preview_poll() -> None:
+    result = run_ui_mutation_scenario(
+        r"""
+(async () => {
+  const app = await boot(async (path, options) => {
+    if (path.startsWith('/api/videos?')) return response({ items: [], total: 0, counts: { bank: 0, used: 0 } });
+    if (path === '/api/previews') return response(ready('preview/id'), 202);
+    if (path.endsWith('/finalize')) throw new Error('lost mutation response');
+    if (path === '/api/previews/preview%2Fid') throw new Error('reconcile unavailable');
+    throw new Error(`Unexpected request ${options.method || 'GET'} ${path}`);
+  });
+  await app.submit('https://youtu.be/abc123DEF45');
+  await app.click('preview-save');
+  process.stdout.write(JSON.stringify({
+    requests: app.requests.map(request => `${request.method} ${request.path}`),
+    timerCount: app.timers.size,
+    inputDisabled: app.elements['download-url'].disabled,
+    panelHidden: app.elements['preview-panel'].hidden,
+  }));
+})();
+"""
+    )
+
+    assert result["requests"][-1] == "GET /api/previews/preview%2Fid"
+    assert result["timerCount"] == 1
+    assert result["inputDisabled"] is True
+    assert result["panelHidden"] is False
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node is unavailable")
+@pytest.mark.parametrize("reconciled", ["missing", "preview_ready", "processing"])
+def test_cancel_ambiguous_response_reconciles_server_state(reconciled: str) -> None:
+    reconcile_response = {
+        "missing": "return apiError('preview_not_found', 404);",
+        "preview_ready": "return response(ready('preview/id'));",
+        "processing": "return response({ ...ready('preview/id'), stage: 'processing' });",
+    }[reconciled]
+    result = run_ui_mutation_scenario(
+        f"""
+(async () => {{
+  const app = await boot(async (path, options) => {{
+    if (path.startsWith('/api/videos?')) return response({{ items: [], total: 0, counts: {{ bank: 0, used: 0 }} }});
+    if (path === '/api/previews') return response(ready('preview/id'), 202);
+    if (path === '/api/previews/preview%2Fid' && options.method === 'DELETE') throw new Error('lost response');
+    if (path === '/api/previews/preview%2Fid') {{ {reconcile_response} }}
+    throw new Error(`Unexpected request ${{options.method || 'GET'}} ${{path}}`);
+  }});
+  await app.submit('https://youtu.be/abc123DEF45');
+  await app.click('preview-cancel');
+  process.stdout.write(JSON.stringify({{
+    requests: app.requests.map(request => `${{request.method}} ${{request.path}}`),
+    panelHidden: app.elements['preview-panel'].hidden,
+    inputDisabled: app.elements['download-url'].disabled,
+    saveDisabled: app.elements['preview-save'].disabled,
+    cancelDisabled: app.elements['preview-cancel'].disabled,
+    focusedUrl: app.document.activeElement === app.elements['download-url'],
+    timerCount: app.timers.size,
+    stage: app.elements['job-stage'].textContent,
+  }}));
+}})();
+"""
+    )
+
+    assert result["requests"][-2:] == [
+        "DELETE /api/previews/preview%2Fid",
+        "GET /api/previews/preview%2Fid",
+    ]
+    if reconciled == "missing":
+        assert result | {"requests": []} == {
+            "requests": [],
+            "panelHidden": True,
+            "inputDisabled": False,
+            "saveDisabled": False,
+            "cancelDisabled": False,
+            "focusedUrl": True,
+            "timerCount": 0,
+            "stage": "",
+        }
+    elif reconciled == "preview_ready":
+        assert result["panelHidden"] is False
+        assert result["inputDisabled"] is True
+        assert result["saveDisabled"] is False
+        assert result["cancelDisabled"] is False
+        assert result["timerCount"] == 0
+    else:
+        assert result["panelHidden"] is False
+        assert result["inputDisabled"] is True
+        assert result["timerCount"] == 1
+        assert result["stage"] == "Đang xử lý"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node is unavailable")
+def test_stale_reconcile_response_cannot_replace_new_preview() -> None:
+    result = run_ui_mutation_scenario(
+        r"""
+(async () => {
+  let previewCount = 0;
+  let resolveOldGet = null;
+  let oldGetStarted = false;
+  const oldGet = new Promise(resolve => { resolveOldGet = resolve; });
+  const app = await boot(async (path, options) => {
+    if (path.startsWith('/api/videos?')) return response({ items: [], total: 0, counts: { bank: 0, used: 0 } });
+    if (path === '/api/previews') return response(ready(++previewCount === 1 ? 'old/id' : 'new/id'), 202);
+    if (path.endsWith('/finalize')) throw new Error('lost finalize response');
+    if (path === '/api/previews/old%2Fid' && options.method === 'DELETE') return response({ stage: 'cancelled' });
+    if (path === '/api/previews/old%2Fid') { oldGetStarted = true; return oldGet; }
+    throw new Error(`Unexpected request ${options.method || 'GET'} ${path}`);
+  });
+  await app.submit('https://youtu.be/old');
+  const finalize = app.click('preview-save');
+  await Promise.resolve();
+  await Promise.resolve();
+  await app.click('preview-cancel');
+  await app.submit('https://youtu.be/new');
+  if (resolveOldGet) resolveOldGet(response({ ...ready('old/id'), stage: 'processing' }));
+  await finalize;
+  process.stdout.write(JSON.stringify({
+    oldGetStarted,
+    source: app.elements['preview-video'].getAttribute('src'),
+    panelHidden: app.elements['preview-panel'].hidden,
+    timerCount: app.timers.size,
+  }));
+})();
+"""
+    )
+
+    assert result == {
+        "oldGetStarted": True,
+        "source": "/api/previews/new%2Fid/stream",
+        "panelHidden": False,
+        "timerCount": 0,
+    }
+
+
 @pytest.mark.skipif(shutil.which("node") is None, reason="Node is unavailable")
 def test_ui_helpers_calculate_crop_focus_without_mutating_inputs() -> None:
     helper = Path(__file__).parents[1] / "app" / "static" / "ui_helpers.js"
