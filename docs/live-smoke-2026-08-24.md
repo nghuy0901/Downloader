@@ -434,11 +434,12 @@ Hai path trên được đọc trực tiếp từ SQLite theo ID/copy number, kh
 
 ## Task 11 - Chẩn đoán live TikTok và YouTube công khai (2026-08-25)
 
-Trạng thái: **DONE_WITH_CONCERNS**. Phân loại chính xác theo decision gate của
-Task 11: **URL-specific**. Không đổi code, dependency hoặc downloader option vì ít
-nhất một TikTok và cả ba YouTube đạt metadata ở cả direct yt-dlp lẫn Python app
-boundary. YouTube đạt live preview/play/cancel; TikTok không đạt lại live preview
-do response challenge biến động từ nền tảng.
+Trạng thái evidence: **BLOCKED**. Phân loại chính xác theo kết quả live của Task 11:
+**IP/bot/JS challenge**. Một TikTok từng đạt metadata ở direct yt-dlp và Python app
+boundary, nhưng chính URL đó fail challenge ở các request sau; cả năm TikTok đều
+fail API preview và không candidate nào đạt preview/play/cancel. YouTube đạt live
+preview/play/cancel. Không đổi code, dependency hoặc downloader option vì lỗi còn
+lại nằm ở response challenge biến động từ nền tảng.
 
 ### Baseline và bảo vệ thư viện production
 
@@ -514,10 +515,11 @@ WARNING: No supported JavaScript runtime could be found ... some formats may be 
 [youtube] Downloading m3u8 information
 ```
 
-Không chạy `pip index versions yt-dlp` hoặc disposable upgrade vì Step 4 không
-được kích hoạt: matrix không phải toàn bộ URL cùng platform đều fail direct+app.
-Không có bằng chứng newer release cần thiết hoặc option mismatch; `pyproject.toml`
-và `requirements.lock` vẫn cùng pin `yt-dlp==2026.8.19`.
+Không chạy `pip index versions yt-dlp` hoặc disposable upgrade: runtime đã ở version
+kỳ vọng `2026.08.19`, một TikTok vẫn từng đạt metadata trên chính version đó, và
+verbose evidence xác định response challenge thay vì app-option mismatch. Không có
+bằng chứng newer release sửa được live preview; `pyproject.toml` và
+`requirements.lock` vẫn cùng pin `yt-dlp==2026.8.19`.
 
 ### Live acceptance
 

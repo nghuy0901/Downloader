@@ -16,9 +16,10 @@
 > `531 passed, 13 skipped`; Docker tests/build/recreate, health, localhost allow và
 > hostile Host `400` đều đạt. Deployment thật vẫn healthy tại `127.0.0.1:34567`,
 > mount `C:\Workspaces\video\_downloaded`, restart `unless-stopped`. Task 10 hoàn
-> tất với external/manual concerns. Task 11 đã chẩn đoán xong theo nhánh docs-only:
-> YouTube live pass, TikTok có một candidate đạt direct+app metadata nhưng live
-> preview bị challenge biến động; không có bằng chứng để đổi code/dependency.
+> tất với external/manual concerns. Task 11 đang sửa sau review đặc tả: YouTube
+> live pass, nhưng cả năm TikTok fail API preview và candidate từng đạt metadata
+> cũng bị challenge ở request sau. Phân loại đúng là `IP/bot/JS challenge`; không
+> có bằng chứng để đổi code/dependency. Quality review vẫn pending.
 > FolderBrowserDialog và một lần đăng nhập Windows thực tế vẫn pending.
 >
 > Cập nhật lần cuối: 2026-08-25
@@ -479,7 +480,7 @@ Công việc chỉ được coi là hoàn thành khi:
 | 8 | Markup/CSS preview và crop helper | Hoàn tất | `e56909d`, `03eaefa`, `6f5cbfb`, `816f5dd`; review đặc tả và chất lượng đều đạt; Chromium đo đủ tỷ lệ/viewport; UI `9 passed`; full suite `455 passed, 13 skipped` |
 | 9 | UI orchestration và xác nhận tải lại | Hoàn tất | `fac4f1b`, `681c1d8`, `cd8b4cc`, `e558bef`, `67b4427`, `12aa10c`, `27f9bbf`, `ac7ee0c`, `a53f884`; hai review đạt; full suite `523 passed, 13 skipped` |
 | 10 | Regression, Docker và live smoke | Hoàn tất với concerns | `0e2b2c2`, `7710f94`, `f240b14`, `465f148`, `f817f20`; reviews đạt; final `531 passed, 13 skipped`; external/manual acceptance còn mở |
-| 11 | Khôi phục live TikTok/YouTube công khai | Hoàn tất với concerns | Phân loại `URL-specific`; YouTube preview/play/cancel pass; TikTok live bị challenge biến động; DB hash/3 rows giữ nguyên; không production change |
+| 11 | Khôi phục live TikTok/YouTube công khai | Đang sửa sau review đặc tả | 2 Important docs/tracker từ spec review `638de9f` đang sửa; phân loại `IP/bot/JS challenge`; quality review pending |
 
 ### Cổng kiểm soát bắt buộc cho từng task
 
@@ -497,9 +498,10 @@ Nếu reviewer phát hiện lỗi Critical/Important, cùng implementer của ta
 chạy lại test và được review lại trước khi tiếp tục. Task kế tiếp không được chạy
 song song với task đang triển khai hoặc đang sửa sau review.
 
-**Bước tiếp theo hiện tại:** controller có thể review commit evidence Task 11. Không
-tuyên bố toàn bộ sản phẩm hoàn tất vì TikTok chưa đạt live preview/play trên image
-hiện tại; hai acceptance Windows vẫn cần người dùng.
+**Bước tiếp theo hiện tại:** re-review đặc tả Task 11 sau commit sửa hai Important;
+chỉ khi spec review đạt mới chạy quality review và Step 10. Không tuyên bố Task 11
+hoàn tất vì TikTok chưa đạt live preview/play trên image hiện tại; hai acceptance
+Windows vẫn cần người dùng.
 
 ### Trình tự thực hiện phần còn lại
 
@@ -516,9 +518,9 @@ hiện tại; hai acceptance Windows vẫn cần người dùng.
 5. **Task 10 - Hoàn tất với concerns:** production/live, probe, security fix,
    reviews và verification cuối đã đạt; external platform và manual Windows
    acceptance được để mở trung thực.
-6. **Task 11 - Hoàn tất với concerns:** matrix ba boundary cho đủ tám URL đã chạy;
-   phân loại `URL-specific`, YouTube live pass, TikTok live còn external challenge;
-   không đổi dependency/downloader khi không có root cause trong production code.
+6. **Task 11 - Đang sửa sau review đặc tả:** matrix ba boundary cho đủ tám URL đã
+   chạy; phân loại `IP/bot/JS challenge`, YouTube live pass, TikTok live bị external
+   blocker. Hai Important docs/tracker đang sửa; quality review chưa chạy.
 7. **Đóng nhánh:** review toàn repository, chạy verification cuối và chọn cách tích
    hợp nhánh sau khi working tree sạch.
 
@@ -2753,9 +2755,10 @@ Sau khi mọi kiểm tra đạt, dùng workflow `superpowers:finishing-a-develop
 
 ### Task 11: Khôi phục live TikTok và YouTube công khai
 
-**Trạng thái:** Hoàn tất với concerns ngày 2026-08-25. Phân loại chính xác:
-**URL-specific**. Không có production change; YouTube đạt live acceptance, TikTok
-không đạt lại `preview_ready` do external challenge biến động.
+**Trạng thái:** Đang sửa sau review đặc tả ngày 2026-08-25. Phân loại chính xác:
+**IP/bot/JS challenge**. Không có production change; YouTube đạt live acceptance,
+nhưng cả năm TikTok fail API preview và không candidate nào đạt live
+preview/play/cancel. Quality review vẫn pending.
 
 **Files có thể thay đổi nếu root cause yêu cầu:**
 - Modify: `pyproject.toml`
@@ -2826,7 +2829,9 @@ live-smoke dùng URL public đạt, rồi chạy preview/play/cancel end-to-end.
 
 Nếu mọi URL của một nền tảng thất bại cùng signature, chuyển Step 4.
 
-Kết quả: decision gate chọn `URL-specific`; không đổi production code hoặc pin.
+Kết quả: một metadata success không đủ thỏa nhánh URL-specific vì chính candidate
+đó fail challenge ở request sau và không có TikTok nào đạt live preview/play/cancel.
+Chuyển sang external challenge classification; không đổi production code hoặc pin.
 
 - [x] **Step 4: Kiểm tra dependency/runtime có bằng chứng**
 
@@ -2843,11 +2848,11 @@ status/challenge và extractor-specific message. Chỉ bump version nếu có re
 mới hơn `2026.08.19` và probe tạm trong container/bản sao venv chứng minh URL thất
 bại chuyển thành metadata success mà không cookie/login/proxy.
 
-Kết quả: Step 4 upgrade gate không được kích hoạt vì direct+app không fail toàn bộ.
-Representative verbose probes vẫn xác nhận yt-dlp stable `2026.08.19` build
+Kết quả: representative verbose probes xác nhận yt-dlp stable `2026.08.19` build
 `594bd50c2`, TikTok native JS challenge/rehydration response và YouTube pass dù
-không có JS runtime. Không chạy `pip index` hoặc disposable upgrade khi không có
-điều kiện để bump.
+không có JS runtime. Không chạy `pip index` hoặc disposable upgrade: một TikTok
+vẫn từng đạt metadata trên version hiện tại và không có probe chứng minh newer
+release sửa được live preview.
 
 - [x] **Step 5: Kiểm tra app-option mismatch bằng test tối thiểu**
 
@@ -2872,7 +2877,7 @@ IP/bot/JS challenge      -> không code workaround; ghi exact evidence và exter
 Private/removed content  -> thay URL public hợp lệ, không mở scope login/cookie.
 ```
 
-Kết quả chính xác: `URL-specific`.
+Kết quả chính xác: `IP/bot/JS challenge`.
 
 - [x] **Step 7: Verification và commit nếu có production change**
 
@@ -2918,14 +2923,16 @@ Implementer commit xong mới review đặc tả trước. Critical/Important qu
 implementer, sửa và re-review; chỉ sau spec approval mới chạy quality review.
 
 Task 11 implementer không thực hiện controller spec/quality review theo phân công;
-controller quyết định các review này sau evidence commit.
+spec review trên `638de9f` trả 2 Important: classification sai và tracker đóng sớm.
+Commit hiện tại sửa hai finding; spec re-review và quality review vẫn pending.
 
-- [x] **Step 10: Cập nhật tracker và quyết định tiếp tục**
+- [ ] **Step 10: Cập nhật tracker và quyết định tiếp tục**
 
 Ghi URL, version, verbose signature, app stage, preview/play/cancel, DB hash/row
 count và review verdict vào `docs/live-smoke-2026-08-24.md` cùng tracker. Nếu kết
 luận external blocker, không đánh dấu acceptance pass và không thêm workaround ngoài
 scope; giữ nhánh để thử lại khi platform/upstream thay đổi.
 
-Kết quả: tracker và live-smoke ghi đủ URL, version, options, verbose signatures,
-API stages, browser playback, cancel, DB hash/row count và external constraint.
+Pending: chỉ hoàn tất Step 10 sau khi spec re-review đạt và quality review kết thúc.
+Tracker hiện ghi trạng thái sửa review, exact evidence và external constraint nhưng
+không tuyên bố review verdict hoàn tất.
