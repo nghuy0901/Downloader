@@ -486,7 +486,7 @@ Công việc chỉ được coi là hoàn thành khi:
 | 7 | Preview API và HTTP Range an toàn | Hoàn tất | `47a7bfc`, `c123ca8`, `adec7d4`, `18e905b`, `eeffba3`; review đặc tả và chất lượng đều đạt; API `80 passed, 3 skipped`; full suite `452 passed, 13 skipped` |
 | 8 | Markup/CSS preview và crop helper | Hoàn tất | `e56909d`, `03eaefa`, `6f5cbfb`, `816f5dd`; review đặc tả và chất lượng đều đạt; Chromium đo đủ tỷ lệ/viewport; UI `9 passed`; full suite `455 passed, 13 skipped` |
 | 9 | UI orchestration và xác nhận tải lại | Hoàn tất | `fac4f1b`, `681c1d8`, `cd8b4cc`, `e558bef`, `67b4427`, `12aa10c`, `27f9bbf`, `ac7ee0c`, `a53f884`; hai review đạt; full suite `523 passed, 13 skipped` |
-| 10 | Regression, Docker và live smoke | Đang quality re-review | Review đặc tả đã đạt trên `0e2b2c2`; 2 Important và 4 Minor của quality review đã được xử lý trong scoped docs fix; approval và final verification vẫn pending |
+| 10 | Regression, Docker và live smoke | Đang final verification | `0e2b2c2`, `7710f94`, `f240b14`, `465f148`; Task 10 và whole-repo reviews đã đạt; chờ verification-before-completion |
 
 ### Cổng kiểm soát bắt buộc cho từng task
 
@@ -504,9 +504,10 @@ Nếu reviewer phát hiện lỗi Critical/Important, cùng implementer của ta
 chạy lại test và được review lại trước khi tiếp tục. Task kế tiếp không được chạy
 song song với task đang triển khai hoặc đang sửa sau review.
 
-**Bước tiếp theo hiện tại:** controller quality re-review scoped docs fix cho 2
-Important và 4 Minor trên `0e2b2c2`. Chỉ khi review đạt mới chạy Step 13 final
-verification và Step 14 đóng nhánh.
+**Bước tiếp theo hiện tại:** chạy Step 13 verification-before-completion trên commit
+tracker cuối, gồm full suite, compile/dependency/Node/diff, Docker build/recreate,
+health local-host và hostile-Host `400`. Nếu tất cả đạt, đánh dấu Task 10 hoàn tất
+với các external/manual residual đã ghi rồi chuyển sang Step 14 đóng nhánh.
 
 ### Trình tự thực hiện phần còn lại
 
@@ -2482,9 +2483,10 @@ backend singleton preview và localStorage best-effort.
 
 ### Task 10: Regression, Docker và live smoke trên thư viện thật
 
-**Trạng thái:** Đang quality re-review. Review đặc tả trên `0e2b2c2` đã đạt; 2
-Important và 4 Minor của quality review trong docs/tracker đã được xử lý bằng
-scoped docs fix. Quality approval và final verification Step 13 vẫn pending.
+**Trạng thái:** Đang final verification. Review đặc tả và quality re-review Task 10
+đã đạt. Final whole-repository review phát hiện DNS-rebinding Important; test RED
+được commit tại `f240b14`, fix TrustedHostMiddleware tại `465f148`, sau đó cả spec
+re-review và whole-repo re-review đều phê duyệt. Step 13 vẫn pending.
 TikTok/YouTube vẫn có concern bên ngoài; FolderBrowserDialog và đăng nhập Windows
 vẫn cần thao tác người dùng.
 
@@ -2677,7 +2679,7 @@ git status --short
 
 Expected: commit tài liệu thành công và working tree sạch.
 
-- [ ] **Step 12: Review đặc tả và chất lượng toàn repository**
+- [x] **Step 12: Review đặc tả và chất lượng toàn repository**
 
 Sau khi Task 10 implementer tự review và commit, chạy hai cổng theo đúng thứ tự:
 
@@ -2690,12 +2692,19 @@ Sau khi Task 10 implementer tự review và commit, chạy hai cổng theo đún
 Critical/Important phải quay lại đúng implementer Task 10, sửa và re-review. Minor
 được ghi rõ vào tracker nếu không ảnh hưởng nghiệm thu và không nên mở rộng scope.
 
-Kết quả hiện tại:
+Kết quả:
 
-- Review đặc tả trên `0e2b2c2`: đạt.
-- Quality review trên `0e2b2c2`: chưa đạt, có 2 Important và 4 Minor trong
-  README/tracker. Implementer đã xử lý bằng scoped docs fix; quality re-review vẫn
-  pending.
+- Review đặc tả `0e2b2c2`: đạt; Minor nhãn README đã được đóng.
+- Quality review `0e2b2c2`: 2 Important và 4 Minor; toàn bộ sửa tại `7710f94`.
+- Quality re-review `7710f94`: đạt, không còn finding.
+- Final whole-repository review phát hiện một Important DNS rebinding vì server
+  nhận `Host` tùy ý. Regression RED `f240b14` và fix `465f148` thêm global
+  `TrustedHostMiddleware`, allow đúng `127.0.0.1`, `localhost`, `testserver`.
+- Spec re-review và final whole-repository re-review trên `465f148`: đạt, không còn
+  Critical/Important. Hostile/LAN host trả `400` trước handler; local host, Docker
+  health và TestClient vẫn hoạt động.
+- Residual Minor ngoài acceptance: concurrent multi-tab ownership và storage đọc
+  được nhưng không ghi được. Tracker note stale được sửa trong commit này.
 - Step 13 final verification chưa chạy và Task 10 chưa được đánh dấu hoàn tất.
 
 - [ ] **Step 13: Verification-before-completion trên commit cuối**
