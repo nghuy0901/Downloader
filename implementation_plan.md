@@ -18,11 +18,14 @@
 > mount `C:\Workspaces\video\_downloaded`, restart `unless-stopped`. Task 10 hoàn
 > tất với external/manual concerns. Task 11 hoàn tất với external blocker: spec
 > re-review và quality review đều APPROVED; phân loại `IP/bot/JS challenge`, không
-> có bằng chứng để đổi code/dependency. YouTube live pass nhưng TikTok live và
+> có bằng chứng để đổi code/dependency tại thời điểm review. Task 12 đã được lập
+> kế hoạch để kiểm tra một biến duy nhất là browser impersonation chính thức của
+> `yt-dlp`/`curl-cffi`; chưa cho phép production change cho đến khi ma trận đối
+> chứng chứng minh hiệu quả lặp lại. YouTube live pass nhưng TikTok live và
 > acceptance tổng hợp ba nền tảng vẫn blocked.
 > FolderBrowserDialog và một lần đăng nhập Windows thực tế vẫn pending.
 >
-> Cập nhật lần cuối: 2026-08-25
+> Cập nhật lần cuối: 2026-08-25 (bổ sung Task 12)
 
 ## 1. Mục tiêu
 
@@ -481,6 +484,7 @@ Công việc chỉ được coi là hoàn thành khi:
 | 9 | UI orchestration và xác nhận tải lại | Hoàn tất | `fac4f1b`, `681c1d8`, `cd8b4cc`, `e558bef`, `67b4427`, `12aa10c`, `27f9bbf`, `ac7ee0c`, `a53f884`; hai review đạt; full suite `523 passed, 13 skipped` |
 | 10 | Regression, Docker và live smoke | Hoàn tất với concerns | `0e2b2c2`, `7710f94`, `f240b14`, `465f148`, `f817f20`; reviews đạt; final `531 passed, 13 skipped`; external/manual acceptance còn mở |
 | 11 | Khôi phục live TikTok/YouTube công khai | Hoàn tất với external blocker | Spec re-review APPROVED; quality review APPROVED, Minor historical count đã sửa; phân loại `IP/bot/JS challenge`; Step 8/TikTok live vẫn blocked |
+| 12 | Kiểm chứng TikTok browser impersonation | Đã lập kế hoạch, chưa triển khai | `curl-cffi==0.16.0` đã có; container liệt kê được target Chrome; cần paired probe trước mọi production change |
 
 ### Cổng kiểm soát bắt buộc cho từng task
 
@@ -498,10 +502,11 @@ Nếu reviewer phát hiện lỗi Critical/Important, cùng implementer của ta
 chạy lại test và được review lại trước khi tiếp tục. Task kế tiếp không được chạy
 song song với task đang triển khai hoặc đang sửa sau review.
 
-**Bước tiếp theo hiện tại:** Task 11 đã đóng với external blocker sau khi spec và
-quality review đều APPROVED. Không tuyên bố acceptance tổng hợp ba nền tảng pass vì
-TikTok chưa đạt live preview/play trên image hiện tại; hai acceptance Windows vẫn
-cần người dùng.
+**Bước tiếp theo hiện tại:** triển khai Task 12 theo đúng thứ tự paired probe ->
+decision gate -> TDD nếu có bằng chứng -> live preview/play/cancel -> spec review ->
+quality review. Không tuyên bố acceptance tổng hợp ba nền tảng pass cho đến khi
+TikTok đạt live preview/play trên image hiện tại; hai acceptance Windows vẫn cần
+người dùng.
 
 ### Trình tự thực hiện phần còn lại
 
@@ -521,7 +526,10 @@ cần người dùng.
 6. **Task 11 - Hoàn tất với external blocker:** matrix ba boundary cho đủ tám URL
    đã chạy; phân loại `IP/bot/JS challenge`, YouTube live pass, TikTok live blocked.
    Spec re-review và quality review đều APPROVED; Minor historical count đã sửa.
-7. **Đóng nhánh:** review toàn repository, chạy verification cuối và chọn cách tích
+7. **Task 12 - Kế tiếp:** kiểm chứng browser impersonation bằng ma trận paired probe.
+   Chỉ thêm Chrome `ImpersonateTarget` riêng cho TikTok nếu kết quả đạt ngưỡng lặp lại;
+   metadata và download client phải cùng dùng option, không đổi Instagram/YouTube.
+8. **Đóng nhánh:** review toàn repository, chạy verification cuối và chọn cách tích
    hợp nhánh sau khi working tree sạch.
 
 **Residual risk đã ghi nhận:** test catalog tại `tests/test_catalog.py` cho race
@@ -537,7 +545,8 @@ FFmpeg 7.1.5.
 ### Bản đồ file
 
 - `app/platforms.py`: chỉ xác thực hình thức URL và chuẩn hóa Instagram `/p/`.
-- `app/downloader.py`: xác nhận metadata là một video đơn có video stream.
+- `app/downloader.py`: xác nhận metadata là một video đơn có video stream; Task 12
+  có thể thêm browser impersonation riêng cho request TikTok sau decision gate.
 - `app/database.py`: migration `copy_number`, lịch sử theo danh tính nguồn và cấp số bản sao.
 - `app/catalog.py`: tách kiểm tra metadata/lịch sử khỏi thời điểm tạo record tải.
 - `app/media.py`: mô hình framing, phép tính crop/canvas và filter graph FFmpeg.
@@ -2938,3 +2947,409 @@ Kết quả: tracker và live-smoke ghi exact evidence, classification
 `IP/bot/JS challenge`, hai review APPROVED và trạng thái Task 11 hoàn tất với
 external blocker. Step 8/TikTok live vẫn unchecked; không tuyên bố acceptance tổng
 hợp ba nền tảng pass.
+
+### Task 12: Kiểm chứng và áp dụng browser impersonation riêng cho TikTok
+
+**Trạng thái:** Đã lập kế hoạch, chưa triển khai. Đây là một giả thuyết một biến,
+không phải quyết định sửa code đã được chấp thuận. `curl-cffi==0.16.0` đã được pin,
+host/container đang dùng `yt-dlp==2026.8.19`, và
+`tests/test_runtime_dependencies.py` đã xác nhận có ít nhất một target Chrome từ
+handler `curl_cffi`. Ứng dụng hiện chưa truyền option `impersonate` cho metadata
+hoặc download client.
+
+**Mục tiêu:** Xác định bằng bằng chứng lặp lại liệu browser impersonation chính thức
+của `yt-dlp` có khôi phục TikTok public metadata và preview hay không. Chỉ khi đạt
+decision gate mới thêm `ImpersonateTarget.from_str("chrome")` riêng cho TikTok ở cả hai giai đoạn;
+Instagram và YouTube phải giữ nguyên option hiện tại.
+
+**Không mở rộng phạm vi:**
+
+- Không cookie từ trình duyệt, đăng nhập, proxy, VPN, dịch vụ tải phụ hoặc scrape
+  website bên thứ ba.
+- Không random User-Agent/header, extractor arg không có tài liệu hoặc retry loop.
+- Không bump `yt-dlp`/`curl-cffi` trong cùng thử nghiệm; như vậy mới giữ đúng một biến.
+- Không finalize video trong quá trình chẩn đoán; mọi preview thành công phải cancel.
+- Không thêm setting/toggle UI cho impersonation; đây là chi tiết nội bộ của TikTok.
+
+**Files:**
+
+- Modify nếu decision gate đạt: `app/downloader.py`
+- Test nếu decision gate đạt: `tests/test_downloader.py`
+- Verify existing dependency contract: `tests/test_runtime_dependencies.py`
+- Modify: `docs/live-smoke-2026-08-24.md`
+- Modify: `implementation_plan.md`
+- Không đổi dự kiến: `pyproject.toml`, `requirements.lock`, UI, database và API schema
+
+- [ ] **Step 1: Cố định baseline và bảo vệ thư viện production**
+
+Chạy trước mọi probe:
+
+```powershell
+$task12Db = 'C:\Workspaces\video\_downloaded\.downloader\library.db'
+$task12BeforeHash = (Get-FileHash -Algorithm SHA256 $task12Db).Hash
+$task12BeforeRows = .venv\Scripts\python.exe -c "import sqlite3; p=r'C:\Workspaces\video\_downloaded\.downloader\library.db'; c=sqlite3.connect(f'file:{p}?mode=ro', uri=True); print(c.execute('select count(*) from videos').fetchone()[0])"
+
+.venv\Scripts\python.exe -c "import curl_cffi, yt_dlp; print('curl-cffi', curl_cffi.__version__); print('yt-dlp', yt_dlp.version.__version__)"
+docker exec local-video-downloader-app-1 python -c "import curl_cffi, yt_dlp; print('curl-cffi', curl_cffi.__version__); print('yt-dlp', yt_dlp.version.__version__)"
+docker exec local-video-downloader-app-1 yt-dlp --list-impersonate-targets
+docker exec local-video-downloader-app-1 python -c "import yt_dlp; from yt_dlp.networking.impersonate import ImpersonateTarget; t=ImpersonateTarget.from_str('chrome'); c=yt_dlp.YoutubeDL({'quiet': True, 'impersonate': t}); print(type(c.params['impersonate']).__name__, str(c.params['impersonate'])); c.close()"
+docker inspect local-video-downloader-app-1 --format '{{.State.Health.Status}}|{{.HostConfig.RestartPolicy.Name}}'
+Invoke-RestMethod http://127.0.0.1:34567/health
+```
+
+Expected:
+
+- Host và container cùng `curl-cffi 0.16.0`, `yt-dlp 2026.08.19`.
+- Danh sách target có Chrome do `curl_cffi` cung cấp; Python preflight in
+  `ImpersonateTarget chrome`. Không truyền chuỗi `"chrome"` trực tiếp vào Python
+  API vì `yt-dlp 2026.08.19` yêu cầu một `ImpersonateTarget` thực.
+- Container `healthy`, restart `unless-stopped`, health trả `status=ok`.
+- Ghi `$task12BeforeHash` và `$task12BeforeRows` vào live-smoke; baseline hiện biết
+  là hash `7D912D...57A`, `3` row nhưng phải đọc mới, không hard-code để kết luận.
+
+- [ ] **Step 2: Chạy paired metadata probe chỉ thay đổi `--impersonate chrome`**
+
+Dùng cùng image/container, cùng URL, cùng option và xen kẽ thứ tự hai mode để giảm
+sai lệch do thời điểm. Chạy ba vòng cho mỗi candidate:
+
+```text
+https://www.tiktok.com/@leenabhushan/video/6748451240264420610
+https://www.tiktok.com/@pokemonlife22/video/7059698374567611694
+https://www.tiktok.com/@_le_cannibale_/video/7139980461132074283
+https://www.tiktok.com/@zee_styledit_/video/7675417576897252639
+https://www.tiktok.com/@tntsportsfootball/video/7674666675052104982
+```
+
+Lệnh baseline:
+
+```powershell
+docker exec local-video-downloader-app-1 yt-dlp --skip-download --no-playlist --no-warnings --print '%(id)s|%(extractor_key)s|%(title)s' '<URL>'
+```
+
+Lệnh đối chứng, chỉ thêm đúng một option:
+
+```powershell
+docker exec local-video-downloader-app-1 yt-dlp --skip-download --no-playlist --no-warnings --impersonate chrome --print '%(id)s|%(extractor_key)s|%(title)s' '<URL>'
+```
+
+Thứ tự bắt buộc:
+
+```text
+Vòng 1: baseline -> impersonate
+Vòng 2: impersonate -> baseline
+Vòng 3: baseline -> impersonate
+```
+
+Với từng lần gọi, ghi `URL`, vòng, mode, exit code, video ID nếu thành công và
+error cuối nếu thất bại. Giữ nguyên các signature như `Unable to extract universal
+data for rehydration` hoặc `Your IP address is blocked from accessing this post`;
+không gom mọi lỗi thành một nhãn chung trước khi review.
+
+- [ ] **Step 3: Áp dụng decision gate trước khi chạm production code**
+
+Chỉ coi impersonation có bằng chứng nhân quả đủ mạnh khi đồng thời đạt:
+
+```text
+1. Ít nhất 2 candidate có baseline fail challenge >= 2/3 lần.
+2. Chính các candidate đó có impersonate metadata success >= 2/3 lần.
+3. Không có candidate public đang baseline ổn định nhưng impersonate làm fail >= 2/3.
+4. Ít nhất 1 candidate đạt download media thật bằng impersonate và ffprobe đọc được.
+```
+
+Probe media thật vào thư mục tạm ngoài library/database:
+
+```powershell
+$task12ProbeRoot = Join-Path $env:TEMP 'local-video-downloader-task12'
+New-Item -ItemType Directory -Force $task12ProbeRoot | Out-Null
+docker run --rm --mount "type=bind,source=$task12ProbeRoot,target=/probe" local-video-downloader-app yt-dlp --no-playlist --impersonate chrome -f 'bv*+ba/b' --merge-output-format mp4 -o '/probe/%(id)s.%(ext)s' '<QUALIFYING_URL>'
+$task12ProbeFile = Get-ChildItem -File $task12ProbeRoot | Select-Object -First 1
+ffprobe -v error -show_entries format=format_name,duration:stream=codec_type,codec_name,width,height -of json -- $task12ProbeFile.FullName
+Remove-Item -LiteralPath $task12ProbeRoot -Recurse -Force
+```
+
+Expected: đúng một media file có video stream và audio stream. Xóa thư mục probe
+sau khi đã ghi evidence; đây không phải file thư viện và không được import.
+
+**Nhánh dừng:** nếu không đạt đủ bốn điều kiện, không sửa `app/downloader.py`, không
+viết RED test giả định một behavior chưa được chứng minh. Cập nhật live-smoke và
+tracker với ma trận, giữ classification external blocker, commit docs evidence rồi
+chuyển thẳng Step 10 và Step 11 để review kết luận no-change.
+
+- [ ] **Step 4: Viết RED tests cho option TikTok ở metadata và download client**
+
+Chỉ thực hiện Step 4-9 nếu Step 3 đạt. Thêm các test tập trung vào
+`tests/test_downloader.py`, dùng fake client hiện có để không gọi mạng:
+
+```python
+from yt_dlp.networking.impersonate import ImpersonateTarget
+```
+
+```python
+def test_extract_metadata_impersonates_only_tiktok_requests(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, object] = {}
+
+    class Client:
+        def __init__(self, options: dict[str, object]) -> None:
+            captured.update(options)
+            self.cookiejar: list[object] = []
+
+        def __enter__(self) -> "Client":
+            return self
+
+        def __exit__(self, *_: object) -> None:
+            return None
+
+        def extract_info(self, url: str, *, download: bool) -> dict[str, object]:
+            assert url == "https://www.tiktok.com/@creator/video/123"
+            assert download is False
+            return {"extractor": "tiktok", "id": "123", "title": "Clip"}
+
+    monkeypatch.setattr("app.downloader.yt_dlp.YoutubeDL", Client)
+
+    extract_metadata("https://www.tiktok.com/@creator/video/123")
+
+    target = captured["impersonate"]
+    assert isinstance(target, ImpersonateTarget)
+    assert str(target) == "chrome"
+```
+
+```python
+def test_download_media_impersonates_tiktok_requests(tmp_path: Path) -> None:
+    captured: dict[str, object] = {}
+
+    class Client:
+        def __init__(self, options: dict[str, object]) -> None:
+            captured.update(options)
+
+        def __enter__(self) -> "Client":
+            return self
+
+        def __exit__(self, *_: object) -> None:
+            return None
+
+        def process_ie_result(
+            self, info: dict[str, object], *, download: bool
+        ) -> dict[str, object]:
+            assert download is True
+            (tmp_path / "job" / "123.mp4").write_bytes(b"media")
+            return info
+
+    download_media(
+        "https://www.tiktok.com/@creator/video/123",
+        tmp_path / "job",
+        info={"extractor": "tiktok", "id": "123", "title": "Clip"},
+        client_factory=Client,
+    )
+
+    target = captured["impersonate"]
+    assert isinstance(target, ImpersonateTarget)
+    assert str(target) == "chrome"
+```
+
+Bổ sung vào các test YouTube/Instagram đang capture options:
+
+```python
+assert "impersonate" not in captured
+```
+
+Chạy RED:
+
+```powershell
+.venv\Scripts\python.exe -m pytest tests/test_downloader.py -k 'impersonate or options' -q
+```
+
+Expected: hai test TikTok fail vì thiếu key `impersonate`; các assertion
+Instagram/YouTube vẫn pass. Commit riêng RED tests:
+
+```powershell
+git add tests/test_downloader.py
+git commit -m "test: require TikTok request impersonation"
+```
+
+- [ ] **Step 5: Implement helper tối thiểu và dùng chung ở hai client**
+
+Trong `app/downloader.py`, reuse classifier hiện có và kiểu target chính thức của
+`yt-dlp`; không thêm dependency hoặc config mới:
+
+```python
+from app.platforms import UnsupportedUrlError, classify_url
+from yt_dlp.networking.impersonate import ImpersonateTarget
+
+
+def _request_options(url: str) -> dict[str, Any]:
+    options: dict[str, Any] = {
+        "noplaylist": True,
+        "quiet": True,
+        "no_warnings": True,
+    }
+    try:
+        platform = classify_url(url).platform
+    except UnsupportedUrlError:
+        return options
+    if platform == "tiktok":
+        options["impersonate"] = ImpersonateTarget.from_str("chrome")
+    return options
+```
+
+Metadata client:
+
+```python
+with yt_dlp.YoutubeDL(_request_options(url)) as client:
+```
+
+Download client:
+
+```python
+options = _request_options(url)
+options.update(
+    {
+        "format": select_download_formats,
+        "outtmpl": str(job_dir / "%(id)s.%(ext)s"),
+        "progress_hooks": [progress_hook] if progress_hook else [],
+        "postprocessor_hooks": [postprocessor_hook] if postprocessor_hook else [],
+    }
+)
+```
+
+Không hard-code target version như `Chrome-145:Macos-26`; target client-only
+`ImpersonateTarget(client="chrome")` cho phép `yt-dlp` chọn target Chrome có sẵn từ
+dependency đã pin. Không thay format selector, cookie handoff, playlist guard hoặc
+error mapping.
+
+- [ ] **Step 6: Chạy GREEN và regression downloader**
+
+```powershell
+.venv\Scripts\python.exe -m pytest tests/test_downloader.py tests/test_runtime_dependencies.py -q
+.venv\Scripts\python.exe -m pytest tests/test_catalog.py tests/test_jobs.py tests/test_api.py -q
+.venv\Scripts\python.exe -m compileall -q app tests
+.venv\Scripts\python.exe -m pip check
+git diff --check
+```
+
+Expected: toàn bộ pass; không thay lock file. Commit production fix riêng:
+
+```powershell
+git add app/downloader.py
+git commit -m "fix: impersonate TikTok downloader requests"
+```
+
+- [ ] **Step 7: Rebuild Docker và kiểm tra live TikTok preview/play/cancel**
+
+```powershell
+docker compose -p local-video-downloader build app
+docker compose -p local-video-downloader up -d --wait --wait-timeout 120
+docker exec local-video-downloader-app-1 python -c "from app.downloader import _request_options; o=_request_options('https://www.tiktok.com/@creator/video/123'); print(type(o['impersonate']).__name__, str(o['impersonate']))"
+Invoke-RestMethod http://127.0.0.1:34567/health
+```
+
+Expected helper trong image in `ImpersonateTarget chrome`; container healthy.
+Tại `http://127.0.0.1:34567`, dùng ít nhất hai candidate đã qualify ở Step 3:
+
+1. Dán URL và prepare đến `preview_ready`.
+2. Xác nhận video thật có `readyState >= 2`.
+3. Play và xác nhận `currentTime > 0`.
+4. Cancel; không finalize.
+5. Lặp lại mỗi candidate ít nhất hai lần để tránh ghi nhận một success ngẫu nhiên.
+6. Ghi exact failure nếu một vòng không đạt; không chỉ ghi tỷ lệ pass tổng hợp.
+
+- [ ] **Step 8: Regression Instagram/YouTube và bảo toàn dữ liệu**
+
+Chạy preview/play/cancel một Instagram Reel hoặc `/p/` và một YouTube Short trên
+cùng image. Sau mọi live probe:
+
+```powershell
+$task12AfterHash = (Get-FileHash -Algorithm SHA256 $task12Db).Hash
+$task12AfterRows = .venv\Scripts\python.exe -c "import sqlite3; p=r'C:\Workspaces\video\_downloaded\.downloader\library.db'; c=sqlite3.connect(f'file:{p}?mode=ro', uri=True); print(c.execute('select count(*) from videos').fetchone()[0])"
+$task12AfterHash -eq $task12BeforeHash
+$task12AfterRows -eq $task12BeforeRows
+Get-ChildItem 'C:\Workspaces\video\_downloaded\.downloader\tmp' -Force
+docker inspect local-video-downloader-app-1 --format '{{range .Mounts}}{{println .Source "->" .Destination}}{{end}}{{json .NetworkSettings.Ports}}'
+```
+
+Expected:
+
+- Instagram và YouTube vẫn preview/play/cancel thành công.
+- DB hash và row count không đổi; không có file Bank/Used mới.
+- Temp không còn session vừa cancel.
+- Mount vẫn `C:/Workspaces/video/_downloaded -> /library` và port chỉ publish trên
+  `127.0.0.1:34567`.
+
+- [ ] **Step 9: Full verification trên commit production cuối**
+
+```powershell
+.venv\Scripts\python.exe -m pytest
+.venv\Scripts\python.exe -m compileall -q app tests
+.venv\Scripts\python.exe -m pip check
+node --check app/static/app.js
+$env:RUN_DOCKER_TESTS='1'
+.venv\Scripts\python.exe -m pytest tests/test_docker_system.py tests/test_docker_bind_mount.py -q
+Remove-Item Env:RUN_DOCKER_TESTS
+docker compose -p local-video-downloader build app
+docker compose -p local-video-downloader up -d --wait --wait-timeout 120
+Invoke-WebRequest http://127.0.0.1:34567/api/settings -Headers @{Host='127.0.0.1:34567'}
+Invoke-WebRequest http://127.0.0.1:34567/api/settings -Headers @{Host='attacker.example'} -SkipHttpErrorCheck
+git diff --check
+git status --short --branch
+```
+
+Expected: full suite ít nhất giữ baseline `531 passed, 13 skipped`; Docker tests,
+build, health và localhost Host pass; hostile Host vẫn `400`; working tree chỉ còn
+docs/tracker chưa commit.
+
+- [ ] **Step 10: Cập nhật bằng chứng và tracker bằng kết quả thật**
+
+Cập nhật `docs/live-smoke-2026-08-24.md` và task này với:
+
+- Phiên bản host/container, danh sách target liên quan và DB baseline.
+- Bảng 5 candidate x 3 vòng x 2 mode, exact exit/error.
+- Decision gate pass/fail và lý do định lượng.
+- Nếu có code: commit RED, commit GREEN, test counts, image ID, live
+  preview/play/cancel TikTok/Instagram/YouTube và DB/temp invariant.
+- Nếu no-change: ghi rõ production không đổi và TikTok vẫn là external blocker.
+
+Chỉ khi TikTok live đạt Step 7 mới được đánh dấu lại:
+
+- Task 11 Step 8.
+- Tiêu chí live smoke TikTok hiện tại.
+- Acceptance tổng hợp ba nền tảng.
+
+Commit docs/tracker riêng:
+
+```powershell
+git add docs/live-smoke-2026-08-24.md implementation_plan.md
+git commit -m "docs: record TikTok impersonation verification"
+```
+
+- [ ] **Step 11: Review đặc tả rồi review chất lượng**
+
+Thực hiện tuần tự theo Subagent-Driven Development:
+
+1. Fresh implementer của Task 12 tự kiểm tra diff và commit.
+2. Spec reviewer đối chiếu decision gate, TikTok-only scope, hai client metadata /
+   download, no-login/no-proxy và tiêu chí không mutate library.
+3. Critical/Important quay lại đúng implementer Task 12; sửa, test, commit và spec
+   re-review đến APPROVED.
+4. Chỉ sau spec approval mới chạy quality review, tập trung vào URL classification,
+   option leakage sang Instagram/YouTube, target availability, cookie handoff,
+   download format và thiếu cleanup.
+5. Critical/Important quality finding quay lại cùng implementer rồi re-review.
+6. Minor chỉ để lại khi không ảnh hưởng acceptance và được ghi rõ trong tracker.
+
+- [ ] **Step 12: Chốt trạng thái Task 12 và điều kiện đóng nhánh**
+
+Task 12 chỉ được đánh dấu một trong hai trạng thái trung thực:
+
+```text
+Hoàn tất                 -> decision gate đạt, TDD fix đã merge vào nhánh,
+                            TikTok preview/play/cancel lặp lại đạt, reviews APPROVED.
+Hoàn tất với external blocker -> decision gate không đạt hoặc live app vẫn fail,
+                                 production không đổi/được revert bằng commit thường,
+                                 reviews APPROVED cho kết luận no-change.
+```
+
+Không dùng `git reset --hard`, không amend và không xóa bằng chứng probe. Chỉ sau
+Task 12, hai review và verification cuối mới quay lại Task 10 Step 14 để dùng
+`superpowers:finishing-a-development-branch`. FolderBrowserDialog và đăng nhập
+Windows vẫn là acceptance thủ công riêng, cần người dùng cho phép.
