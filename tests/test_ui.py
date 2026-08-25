@@ -203,8 +203,9 @@ const result = {{
   ], {{ file_missing: 'Tệp video không còn trên ổ đĩa.' }}),
   escape: helpers.shouldCloseDialog('Escape', true),
   otherKey: helpers.shouldCloseDialog('Enter', true),
-  duplicateMissing: helpers.duplicateMessage('missing'),
-  duplicateUsed: helpers.duplicateMessage('used'),
+  duplicateFallback: helpers.duplicateConfirmationMessage('missing'),
+  duplicateUsed: helpers.duplicateConfirmationMessage('used'),
+  duplicateBank: helpers.duplicateConfirmationMessage('bank'),
   arrowNext: helpers.nextTabIndex(0, 'ArrowRight', 2),
   arrowWrap: helpers.nextTabIndex(0, 'ArrowLeft', 2),
   home: helpers.nextTabIndex(1, 'Home', 2),
@@ -242,8 +243,9 @@ process.stdout.write(JSON.stringify(result));
         },
         "escape": True,
         "otherKey": False,
-        "duplicateMissing": "Video này từng được tải nhưng tệp không còn tồn tại; lịch sử vẫn chặn tải trùng.",
-        "duplicateUsed": "Video này đã có trong Used.",
+        "duplicateFallback": "Video này đã có trong lịch sử. Bạn có muốn tải thêm một bản mới không?",
+        "duplicateUsed": "Video này đã có trong lịch sử và hiện nằm trong Used. Bạn có muốn tải thêm một bản mới không?",
+        "duplicateBank": "Video này đã có trong lịch sử và hiện nằm trong Bank. Bạn có muốn tải thêm một bản mới không?",
         "arrowNext": 1,
         "arrowWrap": 1,
         "home": 0,
@@ -266,6 +268,132 @@ process.stdout.write(JSON.stringify(result));
             "context": {"preserveNotice": True},
         },
     }
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node is unavailable")
+def test_ui_helpers_cover_preview_copy_geometry_and_finalize_payload() -> None:
+    helper = Path(__file__).parents[1] / "app" / "static" / "ui_helpers.js"
+    script = f"""
+const helpers = require({json.dumps(str(helper))});
+const result = {{
+  stages: Object.fromEntries([
+    'checking', 'downloading', 'preview_ready', 'processing',
+    'completed', 'failed', 'cancelled', 'duplicate', 'unknown',
+  ].map(stage => [stage, helpers.previewStageLabel(stage)])),
+  errors: Object.fromEntries([
+    'preview_not_found', 'preview_expired', 'preview_state',
+    'preview_unavailable', 'single_video_required',
+  ].map(code => [code, helpers.downloadFailureMessage(code)])),
+  aspects: {{
+    original: helpers.previewAspectRatio('original', 1080, 1920),
+    originalFallback: helpers.previewAspectRatio('original', 0, NaN),
+    wide: helpers.previewAspectRatio('16:9', 1, 1),
+    portrait: helpers.previewAspectRatio('4:5', 1, 1),
+    tall: helpers.previewAspectRatio('2:3', 1, 1),
+    square: helpers.previewAspectRatio('1:1', 1, 1),
+    story: helpers.previewAspectRatio('9:16', 1, 1),
+  }},
+  overflow: {{
+    wide: helpers.cropOverflow(1920, 1080, 400, 400),
+    tall: helpers.cropOverflow(1080, 1920, 400, 400),
+    invalid: helpers.cropOverflow(0, 1080, 400, 400),
+  }},
+  focusStatus: helpers.previewFocusStatus(0.496, 0.504),
+  finalize: {{
+    original: helpers.previewFinalizePayload('original', 'crop', {{ x: 0.2, y: 0.8 }}),
+    crop: helpers.previewFinalizePayload('9:16', 'crop', {{ x: 0.25, y: 0.75 }}),
+    safe: helpers.previewFinalizePayload('bad', 'bad', {{ x: Infinity, y: -1 }}),
+  }},
+}};
+process.stdout.write(JSON.stringify(result));
+"""
+    result = subprocess.run(
+        ["node", "-e", script], capture_output=True, text=True, encoding="utf-8", check=True
+    )
+
+    assert json.loads(result.stdout) == {
+        "stages": {
+            "checking": "Đang kiểm tra",
+            "downloading": "Đang tải xuống",
+            "preview_ready": "Sẵn sàng căn khung",
+            "processing": "Đang xử lý",
+            "completed": "Đã hoàn tất",
+            "failed": "Thất bại",
+            "cancelled": "Đã hủy",
+            "duplicate": "Video đã có trong lịch sử",
+            "unknown": "Đang xử lý",
+        },
+        "errors": {
+            "preview_not_found": "Phiên xem trước không còn tồn tại.",
+            "preview_expired": "Phiên xem trước đã hết hạn. Hãy dán lại liên kết.",
+            "preview_state": "Video đang ở bước khác nên chưa thể thực hiện thao tác này.",
+            "preview_unavailable": "Không đọc được video xem trước.",
+            "single_video_required": "Liên kết phải là một bài công khai chứa đúng một video.",
+        },
+        "aspects": {
+            "original": 0.5625,
+            "originalFallback": 1.7777777777777777,
+            "wide": 1.7777777777777777,
+            "portrait": 0.8,
+            "tall": 0.6666666666666666,
+            "square": 1,
+            "story": 0.5625,
+        },
+        "overflow": {
+            "wide": {"x": 311.1111111111111, "y": 0},
+            "tall": {"x": 0, "y": 311.1111111111111},
+            "invalid": {"x": 0, "y": 0},
+        },
+        "focusStatus": "Vị trí cắt: ngang 50%, dọc 50%.",
+        "finalize": {
+            "original": {"ratio": "original", "mode": None, "focus_x": 0.2, "focus_y": 0.8},
+            "crop": {"ratio": "9:16", "mode": "crop", "focus_x": 0.25, "focus_y": 0.75},
+            "safe": {"ratio": "original", "mode": None, "focus_x": 0, "focus_y": 0},
+        },
+    }
+
+
+def test_app_javascript_orchestrates_preview_framing_without_legacy_download_routes() -> None:
+    javascript = (Path(__file__).parents[1] / "app" / "static" / "app.js").read_text(encoding="utf-8")
+
+    assert 'api("/api/previews"' in javascript
+    assert "requestPreview(url, false)" in javascript
+    assert "requestPreview(state.previewUrl, true)" in javascript
+    assert "allow_duplicate: allowDuplicate" in javascript
+    assert 'window.confirm(helpers.duplicateConfirmationMessage(snapshot.location))' in javascript
+    assert javascript.count("window.confirm(") == 1
+    assert javascript.index("requestPreview(url, false)") < javascript.index("window.confirm(")
+    assert javascript.index("window.confirm(") < javascript.index("requestPreview(state.previewUrl, true)")
+    assert 'encodeURIComponent(previewId)' in javascript
+    assert '/stream`' in javascript
+    assert '/finalize`' in javascript
+    assert 'method: "DELETE"' in javascript
+    assert "/api/downloads" not in javascript
+    assert "state.previewRequest === requestId" in javascript
+    assert "state.previewId === previewId" in javascript
+
+    assert 'helpers.previewFinalizePayload(ratio, mode, state.previewFocus)' in javascript
+    assert 'el["preview-ratio"].addEventListener("change", updatePreviewFraming)' in javascript
+    assert 'el["preview-mode"].addEventListener("change", updatePreviewFraming)' in javascript
+    assert 'el["preview-drag-surface"].addEventListener("pointerdown", startCropDrag)' in javascript
+    assert 'el["preview-drag-surface"].addEventListener("pointermove", moveCropDrag)' in javascript
+    assert 'el["preview-drag-surface"].addEventListener("keydown", nudgeCrop)' in javascript
+    assert "event.shiftKey ? 0.1 : 0.02" in javascript
+
+    for event_name in ("play", "pause", "seeking", "seeked", "ratechange"):
+        assert f'el["preview-video"].addEventListener("{event_name}"' in javascript
+    assert 'helpers.downloadFailureMessage("preview_unavailable")' in javascript
+    assert "background.play()" in javascript
+    assert "background.pause()" in javascript
+    assert 'removeAttribute("src")' in javascript
+    assert ".load()" in javascript
+
+    cancel = re.search(r"async function cancelPreview\(\) \{(.+?)\n  \}", javascript, re.DOTALL)
+    assert cancel is not None
+    assert cancel.group(1).index('state.previewStage === "completed"') < cancel.group(1).index("stopPreviewPolling()")
+    assert cancel.group(1).index("stopPreviewPolling()") < cancel.group(1).index('method: "DELETE"')
+    assert "resetPreviewSession({ focusUrl: true })" in cancel.group(1)
+    assert 'el["download-form"].reset()' in javascript
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="Node is unavailable")

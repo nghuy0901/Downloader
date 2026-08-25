@@ -3,17 +3,14 @@
 
   const helpers = globalThis.DownloadUI;
   const platformNames = { youtube: "YouTube", instagram: "Instagram", tiktok: "TikTok" };
-  const stageNames = {
-    checking: "Đang kiểm tra",
-    downloading: "Đang tải xuống",
-    processing: "Đang xử lý",
-    completed: "Đã hoàn tất",
-    failed: "Tải thất bại",
-    duplicate: "Video đã có trong kho",
-  };
   const errorNames = {
     unsupported_url: "Liên kết này không thuộc TikTok, Instagram Reel hoặc YouTube.",
     download_busy: "Một video khác đang được tải. Vui lòng chờ hoàn tất.",
+    preview_not_found: "Phiên xem trước không còn tồn tại.",
+    preview_expired: "Phiên xem trước đã hết hạn. Hãy dán lại liên kết.",
+    preview_state: "Video đang ở bước khác nên chưa thể thực hiện thao tác này.",
+    preview_unavailable: "Không đọc được video xem trước.",
+    single_video_required: "Liên kết phải là một bài công khai chứa đúng một video.",
     duplicate_id: "Video bị lặp trong yêu cầu.",
     not_found: "Video không còn trong mục lục.",
     file_missing: "Tệp video không còn trên ổ đĩa.",
@@ -35,12 +32,19 @@
     items: [],
     selected: new Set(),
     listRequest: 0,
-    jobActive: false,
-    jobSubmitting: false,
-    jobKey: null,
+    previewId: null,
+    previewStage: null,
+    previewUrl: "",
+    previewFocus: { x: 0.5, y: 0.5 },
+    previewSourceSize: { width: 0, height: 0 },
+    previewPoll: null,
+    previewRequest: 0,
+    previewSubmitting: false,
+    previewFinalizing: false,
+    previewConfirming: false,
+    confirmedDuplicateId: null,
+    drag: null,
     displayedProgress: 0,
-    pollTimer: null,
-    lastTerminalKey: null,
     lastFocus: null,
   };
 
@@ -52,6 +56,9 @@
     [
       "download-form", "download-url", "download-button", "predicted-platform",
       "job-card", "job-stage", "job-percent", "progress-fill", "job-meta",
+      "preview-panel", "preview-frame", "preview-background", "preview-video",
+      "preview-drag-surface", "preview-ratio", "preview-mode", "preview-mode-fit",
+      "preview-mode-crop", "preview-save", "preview-cancel", "preview-focus-status",
       "download-notice", "bank-count", "used-count", "search-input", "platform-filter",
       "select-all", "range-label", "batch-bar", "selected-count", "move-button",
       "video-list", "library-notice", "previous-page", "next-page", "page-label",
@@ -61,6 +68,24 @@
 
     el["download-url"].addEventListener("input", updatePredictedPlatform);
     el["download-form"].addEventListener("submit", submitDownload);
+    el["preview-ratio"].addEventListener("change", updatePreviewFraming);
+    el["preview-mode"].addEventListener("change", updatePreviewFraming);
+    el["preview-save"].addEventListener("click", finalizePreview);
+    el["preview-cancel"].addEventListener("click", cancelPreview);
+    el["preview-drag-surface"].addEventListener("pointerdown", startCropDrag);
+    el["preview-drag-surface"].addEventListener("pointermove", moveCropDrag);
+    el["preview-drag-surface"].addEventListener("pointerup", endCropDrag);
+    el["preview-drag-surface"].addEventListener("pointercancel", endCropDrag);
+    el["preview-drag-surface"].addEventListener("keydown", nudgeCrop);
+    el["preview-video"].addEventListener("loadedmetadata", updatePreviewMetadata);
+    el["preview-video"].addEventListener("error", () => {
+      setNotice(el["download-notice"], helpers.downloadFailureMessage("preview_unavailable"), "error");
+    });
+    el["preview-video"].addEventListener("play", playPreviewBackground);
+    el["preview-video"].addEventListener("pause", pausePreviewBackground);
+    el["preview-video"].addEventListener("seeking", alignPreviewTime);
+    el["preview-video"].addEventListener("seeked", alignPreviewTime);
+    el["preview-video"].addEventListener("ratechange", alignPreviewRate);
     document.querySelectorAll("[role=tab]").forEach((tab) => {
       tab.addEventListener("click", switchTab);
       tab.addEventListener("keydown", navigateTabs);
@@ -80,10 +105,10 @@
     el["settings-dialog"].addEventListener("click", closeOnBackdrop);
     el["settings-dialog"].addEventListener("close", restoreFocus);
     document.addEventListener("keydown", closeDialogOnEscape);
-    window.addEventListener("beforeunload", stopPolling);
+    window.addEventListener("beforeunload", stopPreviewPolling);
 
     loadVideos();
-    syncCurrentDownload();
+    resetPreviewControls();
   }
 
   async function api(path, options) {
@@ -110,60 +135,58 @@
 
   async function submitDownload(event) {
     event.preventDefault();
-    if (state.jobSubmitting || state.jobActive) return;
+    if (state.previewSubmitting || state.previewId) return;
     const url = el["download-url"].value.trim();
     if (!url) {
       setNotice(el["download-notice"], "Hãy dán một liên kết video.", "error");
       el["download-url"].focus();
       return;
     }
-    state.jobSubmitting = true;
+    setNotice(el["download-notice"], "");
+    await requestPreview(url, false);
+  }
+
+  async function requestPreview(url, allowDuplicate) {
+    const requestId = ++state.previewRequest;
+    stopPreviewPolling();
+    cleanupPreviewMedia();
+    state.previewId = null;
+    state.previewStage = null;
+    state.previewUrl = url;
+    state.previewSubmitting = true;
+    state.previewFinalizing = false;
+    state.confirmedDuplicateId = null;
+    state.displayedProgress = 0;
+    el["preview-panel"].hidden = true;
     updateDownloadButton();
     setNotice(el["download-notice"], "Đang gửi yêu cầu…");
     try {
-      const snapshot = await api("/api/downloads", {
+      const snapshot = await api("/api/previews", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ url }),
+        body: JSON.stringify({ url, allow_duplicate: allowDuplicate }),
       });
-      state.jobSubmitting = false;
-      state.jobActive = true;
-      state.jobKey = null;
-      state.displayedProgress = 0;
+      if (requestId !== state.previewRequest) return;
+      state.previewSubmitting = false;
+      state.previewId = snapshot.preview_id;
       setNotice(el["download-notice"], "");
-      renderJob(snapshot);
-      schedulePoll(600);
+      await renderPreviewSnapshot(snapshot, snapshot.preview_id, requestId);
     } catch (error) {
-      state.jobSubmitting = false;
-      state.jobActive = false;
+      if (requestId !== state.previewRequest) return;
+      state.previewSubmitting = false;
+      state.previewId = null;
+      state.previewStage = null;
+      el["job-card"].hidden = true;
       setNotice(el["download-notice"], humanError(error), "error");
-    }
-    updateDownloadButton();
-  }
-
-  async function syncCurrentDownload() {
-    try {
-      const snapshot = await api("/api/downloads/current");
-      renderJob(snapshot);
-      if (isActiveStage(snapshot.stage)) {
-        state.jobActive = true;
-        updateDownloadButton();
-        schedulePoll(900);
-      }
-    } catch (error) {
-      if (error.status !== 404) setNotice(el["download-notice"], "Không đọc được trạng thái tải hiện tại.", "error");
+      updateDownloadButton();
+      el["download-url"].focus();
     }
   }
 
   function renderJob(snapshot) {
-    const key = `${snapshot.record_id || "pending"}:${snapshot.url || ""}`;
-    if (state.jobKey !== key) {
-      state.jobKey = key;
-      state.displayedProgress = 0;
-    }
     state.displayedProgress = helpers.monotonicProgress(state.displayedProgress, snapshot.progress_percent);
     el["job-card"].hidden = false;
-    el["job-stage"].textContent = stageNames[snapshot.stage] || "Đang xử lý";
+    el["job-stage"].textContent = helpers.previewStageLabel(snapshot.stage);
     el["job-percent"].textContent = `${Math.round(state.displayedProgress)}%`;
     el["progress-fill"].style.width = `${state.displayedProgress}%`;
     const progress = el["progress-fill"].parentElement;
@@ -174,55 +197,345 @@
     if (snapshot.total_bytes) meta.push(`Tổng ${formatBytes(snapshot.total_bytes)}`);
     el["job-meta"].textContent = meta.join(" · ");
 
-    if (snapshot.stage === "failed") setNotice(el["download-notice"], helpers.downloadFailureMessage(snapshot.error_code), "error");
-    if (snapshot.stage === "duplicate") setNotice(el["download-notice"], helpers.duplicateMessage(snapshot.location), "error");
-    if (snapshot.stage === "completed") setNotice(el["download-notice"], "Đã tải xong và đưa video vào Bank.", "success");
   }
 
-  function schedulePoll(delay) {
-    stopPolling();
-    state.pollTimer = window.setTimeout(pollDownload, delay);
-  }
-
-  async function pollDownload() {
-    state.pollTimer = null;
-    try {
-      const snapshot = await api("/api/downloads/current");
+  async function renderPreviewSnapshot(snapshot, previewId, requestId) {
+    if (!isCurrentPreview(previewId, requestId)) return;
+    state.previewStage = snapshot.stage;
+    updateDownloadButton();
+    if (["checking", "downloading", "processing"].includes(snapshot.stage)) {
       renderJob(snapshot);
-      state.jobActive = isActiveStage(snapshot.stage);
-      updateDownloadButton();
-      if (state.jobActive) {
-        schedulePoll(900);
+      setPreviewControlsDisabled(true);
+      schedulePreviewPoll(previewId, requestId, 800);
+      return;
+    }
+    stopPreviewPolling();
+    if (snapshot.stage === "duplicate") {
+      await confirmDuplicate(snapshot, previewId, requestId);
+      return;
+    }
+    if (snapshot.stage === "preview_ready") {
+      showPreview(snapshot, previewId);
+      return;
+    }
+    if (snapshot.stage === "failed") {
+      const hasPreview = el["preview-video"].hasAttribute("src");
+      setNotice(el["download-notice"], helpers.downloadFailureMessage(snapshot.error_code), "error");
+      if (hasPreview) {
+        el["preview-panel"].hidden = false;
+        setPreviewControlsDisabled(false);
       } else {
-        const terminalKey = `${snapshot.stage}:${snapshot.record_id || "none"}:${snapshot.url || ""}`;
-        if (state.lastTerminalKey !== terminalKey) {
-          state.lastTerminalKey = terminalKey;
-          if (snapshot.stage === "completed" || snapshot.stage === "duplicate") loadVideos();
-        }
+        resetPreviewSession({ preserveNotice: true, focusUrl: true, clearUrl: false });
       }
+      return;
+    }
+    if (snapshot.stage === "completed") {
+      setNotice(el["download-notice"], "Đã xử lý xong và đưa video vào Bank.", "success");
+      loadVideos();
+      resetPreviewSession({ preserveNotice: true, focusUrl: true });
+      return;
+    }
+    if (snapshot.stage === "cancelled") resetPreviewSession({ focusUrl: true });
+  }
+
+  function schedulePreviewPoll(previewId, requestId, delay) {
+    stopPreviewPolling();
+    state.previewPoll = window.setTimeout(() => pollPreview(previewId, requestId), delay);
+  }
+
+  async function pollPreview(previewId, requestId) {
+    state.previewPoll = null;
+    if (!isCurrentPreview(previewId, requestId)) return;
+    try {
+      const snapshot = await api(`/api/previews/${encodeURIComponent(previewId)}`);
+      if (!isCurrentPreview(previewId, requestId)) return;
+      await renderPreviewSnapshot(snapshot, previewId, requestId);
     } catch (error) {
-      if (error.status === 404) {
-        state.jobActive = false;
-        updateDownloadButton();
+      if (!isCurrentPreview(previewId, requestId)) return;
+      if (["preview_not_found", "preview_expired"].includes(error.code)) {
+        setNotice(el["download-notice"], humanError(error), "error");
+        resetPreviewSession({ preserveNotice: true, focusUrl: true });
       } else {
         setNotice(el["download-notice"], "Mất kết nối khi đọc tiến độ. Đang thử lại…", "error");
-        schedulePoll(1800);
+        schedulePreviewPoll(previewId, requestId, 1800);
       }
     }
   }
 
-  function stopPolling() {
-    if (state.pollTimer !== null) window.clearTimeout(state.pollTimer);
-    state.pollTimer = null;
+  function stopPreviewPolling() {
+    if (state.previewPoll !== null) window.clearTimeout(state.previewPoll);
+    state.previewPoll = null;
   }
 
-  function isActiveStage(stage) { return ["checking", "downloading", "processing"].includes(stage); }
+  function isCurrentPreview(previewId, requestId) {
+    return state.previewId === previewId && state.previewRequest === requestId;
+  }
+
+  async function confirmDuplicate(snapshot, previewId, requestId) {
+    stopPreviewPolling();
+    if (state.previewConfirming || state.confirmedDuplicateId === previewId) return;
+    state.previewConfirming = true;
+    state.confirmedDuplicateId = previewId;
+    const confirmed = window.confirm(helpers.duplicateConfirmationMessage(snapshot.location));
+    state.previewConfirming = false;
+    if (!isCurrentPreview(previewId, requestId)) return;
+    if (!confirmed) {
+      resetPreviewSession({ focusUrl: true });
+      return;
+    }
+    await requestPreview(state.previewUrl, true);
+  }
+
+  function showPreview(snapshot, previewId) {
+    el["job-card"].hidden = true;
+    setSourceSize(snapshot.width, snapshot.height);
+    const streamUrl = `/api/previews/${encodeURIComponent(previewId)}/stream`;
+    const foreground = el["preview-video"];
+    const background = el["preview-background"];
+    if (foreground.getAttribute("src") !== streamUrl) {
+      foreground.src = streamUrl;
+      background.src = streamUrl;
+      background.muted = true;
+      background.playsInline = true;
+      foreground.load();
+      background.load();
+    }
+    el["preview-panel"].hidden = false;
+    state.previewFocus = { x: 0.5, y: 0.5 };
+    updatePreviewFraming();
+    setPreviewControlsDisabled(false);
+    setNotice(el["download-notice"], "Video đã sẵn sàng. Hãy chọn khung rồi lưu.");
+  }
+
+  function updatePreviewMetadata() {
+    setSourceSize(el["preview-video"].videoWidth, el["preview-video"].videoHeight);
+    updatePreviewFraming();
+  }
+
+  function setSourceSize(width, height) {
+    const sourceWidth = Number(width);
+    const sourceHeight = Number(height);
+    if (Number.isFinite(sourceWidth) && sourceWidth > 0 && Number.isFinite(sourceHeight) && sourceHeight > 0) {
+      state.previewSourceSize = { width: sourceWidth, height: sourceHeight };
+    }
+  }
+
+  function updatePreviewFraming() {
+    const ratio = el["preview-ratio"].value;
+    const mode = el["preview-mode-crop"].checked ? "crop" : "fit";
+    const aspect = helpers.previewAspectRatio(
+      ratio, state.previewSourceSize.width, state.previewSourceSize.height
+    );
+    el["preview-frame"].style.setProperty("--preview-aspect", String(aspect));
+    el["preview-frame"].classList.toggle("is-original", ratio === "original");
+    el["preview-frame"].classList.toggle("is-fit", ratio !== "original" && mode === "fit");
+    el["preview-frame"].classList.toggle("is-crop", ratio !== "original" && mode === "crop");
+    const isOriginal = ratio === "original";
+    el["preview-mode"].hidden = isOriginal;
+    el["preview-mode"].disabled = isOriginal;
+    if (isOriginal || mode === "fit") state.previewFocus = { x: 0.5, y: 0.5 };
+    el["preview-drag-surface"].hidden = isOriginal || mode !== "crop";
+    updatePreviewFocus();
+  }
+
+  function updatePreviewFocus() {
+    const x = helpers.clamp01(state.previewFocus.x);
+    const y = helpers.clamp01(state.previewFocus.y);
+    state.previewFocus = { x, y };
+    el["preview-frame"].style.setProperty("--focus-x", `${x * 100}%`);
+    el["preview-frame"].style.setProperty("--focus-y", `${y * 100}%`);
+    el["preview-focus-status"].textContent = helpers.previewFocusStatus(x, y);
+  }
+
+  function cropIsActive() {
+    return !el["preview-panel"].hidden && !el["preview-drag-surface"].hidden
+      && el["preview-frame"].classList.contains("is-crop");
+  }
+
+  function startCropDrag(event) {
+    if (!cropIsActive()) return;
+    state.drag = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      focus: { ...state.previewFocus },
+    };
+    el["preview-drag-surface"].setPointerCapture(event.pointerId);
+    el["preview-drag-surface"].classList.add("is-grabbing");
+  }
+
+  function moveCropDrag(event) {
+    if (!cropIsActive() || !state.drag || state.drag.pointerId !== event.pointerId) return;
+    const overflow = helpers.cropOverflow(
+      state.previewSourceSize.width,
+      state.previewSourceSize.height,
+      el["preview-frame"].clientWidth,
+      el["preview-frame"].clientHeight
+    );
+    state.previewFocus = helpers.cropFocusFromDrag(
+      state.drag.focus.x,
+      state.drag.focus.y,
+      event.clientX - state.drag.startX,
+      event.clientY - state.drag.startY,
+      overflow.x,
+      overflow.y
+    );
+    updatePreviewFocus();
+  }
+
+  function endCropDrag(event) {
+    if (!state.drag || state.drag.pointerId !== event.pointerId) return;
+    if (el["preview-drag-surface"].hasPointerCapture(event.pointerId)) {
+      el["preview-drag-surface"].releasePointerCapture(event.pointerId);
+    }
+    state.drag = null;
+    el["preview-drag-surface"].classList.remove("is-grabbing");
+  }
+
+  function nudgeCrop(event) {
+    if (!cropIsActive() || !["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) return;
+    event.preventDefault();
+    const step = event.shiftKey ? 0.1 : 0.02;
+    state.previewFocus = helpers.nudgeCropFocus(
+      state.previewFocus.x, state.previewFocus.y, event.key, step
+    );
+    updatePreviewFocus();
+  }
+
+  function playPreviewBackground() {
+    const foreground = el["preview-video"];
+    const background = el["preview-background"];
+    background.currentTime = foreground.currentTime;
+    background.playbackRate = foreground.playbackRate;
+    const playback = background.play();
+    if (playback) playback.catch(() => {});
+  }
+
+  function pausePreviewBackground() {
+    const background = el["preview-background"];
+    background.pause();
+  }
+
+  function alignPreviewTime() {
+    const foreground = el["preview-video"];
+    const background = el["preview-background"];
+    if (Math.abs(background.currentTime - foreground.currentTime) > 0.05) {
+      background.currentTime = foreground.currentTime;
+    }
+  }
+
+  function alignPreviewRate() {
+    el["preview-background"].playbackRate = el["preview-video"].playbackRate;
+  }
+
+  async function finalizePreview() {
+    const previewId = state.previewId;
+    const requestId = state.previewRequest;
+    if (!previewId || state.previewFinalizing) return;
+    const ratio = el["preview-ratio"].value;
+    const mode = el["preview-mode-crop"].checked ? "crop" : "fit";
+    const payload = helpers.previewFinalizePayload(ratio, mode, state.previewFocus);
+    state.previewFinalizing = true;
+    setPreviewControlsDisabled(true);
+    setNotice(el["download-notice"], "Đang lưu video…");
+    try {
+      const snapshot = await api(`/api/previews/${encodeURIComponent(previewId)}/finalize`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!isCurrentPreview(previewId, requestId)) return;
+      state.previewFinalizing = false;
+      await renderPreviewSnapshot(snapshot, previewId, requestId);
+    } catch (error) {
+      if (!isCurrentPreview(previewId, requestId)) return;
+      state.previewFinalizing = false;
+      setNotice(el["download-notice"], humanError(error), "error");
+      setPreviewControlsDisabled(false);
+    }
+  }
+
+  async function cancelPreview() {
+    const previewId = state.previewId;
+    const requestId = state.previewRequest;
+    if (!previewId || state.previewStage === "completed") return;
+    stopPreviewPolling();
+    setPreviewControlsDisabled(true);
+    try {
+      await api(`/api/previews/${encodeURIComponent(previewId)}`, { method: "DELETE" });
+      if (!isCurrentPreview(previewId, requestId)) return;
+      resetPreviewSession({ focusUrl: true });
+    } catch (error) {
+      if (!isCurrentPreview(previewId, requestId)) return;
+      setNotice(el["download-notice"], humanError(error), "error");
+      if (["preview_not_found", "preview_expired"].includes(error.code)) {
+        resetPreviewSession({ preserveNotice: true, focusUrl: true });
+      } else {
+        setPreviewControlsDisabled(false);
+        if (["checking", "downloading", "processing"].includes(state.previewStage)) {
+          schedulePreviewPoll(previewId, requestId, 900);
+        }
+      }
+    }
+  }
+
+  function setPreviewControlsDisabled(disabled) {
+    el["preview-ratio"].disabled = disabled;
+    el["preview-mode-fit"].disabled = disabled;
+    el["preview-mode-crop"].disabled = disabled;
+    el["preview-save"].disabled = disabled;
+    el["preview-cancel"].disabled = disabled;
+  }
+
+  function resetPreviewControls() {
+    el["preview-ratio"].value = "original";
+    el["preview-mode-fit"].checked = true;
+    el["preview-mode-crop"].checked = false;
+    state.previewFocus = { x: 0.5, y: 0.5 };
+    state.previewSourceSize = { width: 0, height: 0 };
+    updatePreviewFraming();
+    setPreviewControlsDisabled(false);
+  }
+
+  function cleanupPreviewMedia() {
+    [el["preview-video"], el["preview-background"]].forEach((video) => {
+      if (!video) return;
+      video.pause();
+      video.removeAttribute("src");
+      video.load();
+    });
+  }
+
+  function resetPreviewSession({ preserveNotice = false, focusUrl = false, clearUrl = true } = {}) {
+    ++state.previewRequest;
+    stopPreviewPolling();
+    cleanupPreviewMedia();
+    state.previewId = null;
+    state.previewStage = null;
+    state.previewUrl = "";
+    state.previewSubmitting = false;
+    state.previewFinalizing = false;
+    state.previewConfirming = false;
+    state.confirmedDuplicateId = null;
+    state.drag = null;
+    state.displayedProgress = 0;
+    el["preview-panel"].hidden = true;
+    el["job-card"].hidden = true;
+    resetPreviewControls();
+    if (clearUrl) {
+      el["download-form"].reset();
+      updatePredictedPlatform();
+    }
+    if (!preserveNotice) setNotice(el["download-notice"], "");
+    updateDownloadButton();
+    if (focusUrl) el["download-url"].focus();
+  }
 
   function updateDownloadButton() {
-    const busy = state.jobSubmitting || state.jobActive;
+    const busy = state.previewSubmitting || Boolean(state.previewId);
     el["download-button"].disabled = busy;
     el["download-url"].disabled = busy;
-    el["download-button"].textContent = state.jobSubmitting ? "Đang gửi…" : (state.jobActive ? "Đang tải…" : "Tải xuống");
+    el["download-button"].textContent = state.previewSubmitting ? "Đang gửi…" : (state.previewId ? "Đang xử lý…" : "Tải xuống");
   }
 
   async function loadVideos({ preserveNotice = false } = {}) {

@@ -15,6 +15,30 @@
     network: "Kết nối mạng thất bại. Hãy kiểm tra kết nối rồi thử lại.",
     general: "Tải video thất bại. Hãy thử lại hoặc cập nhật yt-dlp.",
     unsupported: "Liên kết này không thuộc TikTok, Instagram Reel hoặc YouTube.",
+    preview_not_found: "Phiên xem trước không còn tồn tại.",
+    preview_expired: "Phiên xem trước đã hết hạn. Hãy dán lại liên kết.",
+    preview_state: "Video đang ở bước khác nên chưa thể thực hiện thao tác này.",
+    preview_unavailable: "Không đọc được video xem trước.",
+    single_video_required: "Liên kết phải là một bài công khai chứa đúng một video.",
+  });
+
+  const previewStageLabels = Object.freeze({
+    checking: "Đang kiểm tra",
+    downloading: "Đang tải xuống",
+    preview_ready: "Sẵn sàng căn khung",
+    processing: "Đang xử lý",
+    completed: "Đã hoàn tất",
+    failed: "Thất bại",
+    cancelled: "Đã hủy",
+    duplicate: "Video đã có trong lịch sử",
+  });
+
+  const previewAspects = Object.freeze({
+    "16:9": 16 / 9,
+    "4:5": 4 / 5,
+    "2:3": 2 / 3,
+    "1:1": 1,
+    "9:16": 9 / 16,
   });
 
   function classifyPlatform(value) {
@@ -60,11 +84,16 @@
     return downloadErrorMessages[code] || "Tải video thất bại. Hãy thử lại.";
   }
 
-  function duplicateMessage(location) {
-    if (location === "missing") {
-      return "Video này từng được tải nhưng tệp không còn tồn tại; lịch sử vẫn chặn tải trùng.";
+  function duplicateConfirmationMessage(location) {
+    if (location === "used" || location === "bank") {
+      const label = location === "used" ? "Used" : "Bank";
+      return `Video này đã có trong lịch sử và hiện nằm trong ${label}. Bạn có muốn tải thêm một bản mới không?`;
     }
-    return `Video này đã có trong ${location === "used" ? "Used" : "Bank"}.`;
+    return "Video này đã có trong lịch sử. Bạn có muốn tải thêm một bản mới không?";
+  }
+
+  function previewStageLabel(stage) {
+    return previewStageLabels[stage] || "Đang xử lý";
   }
 
   function nextTabIndex(current, key, count) {
@@ -94,6 +123,50 @@
     };
   }
 
+  function cropOverflow(sourceWidth, sourceHeight, frameWidth, frameHeight) {
+    const width = Number(sourceWidth);
+    const height = Number(sourceHeight);
+    const renderedWidth = Number(frameWidth);
+    const renderedHeight = Number(frameHeight);
+    if (![width, height, renderedWidth, renderedHeight].every((value) => Number.isFinite(value) && value > 0)) {
+      return { x: 0, y: 0 };
+    }
+    const sourceAspect = width / height;
+    const frameAspect = renderedWidth / renderedHeight;
+    if (sourceAspect > frameAspect) {
+      return { x: renderedHeight * sourceAspect - renderedWidth, y: 0 };
+    }
+    if (sourceAspect < frameAspect) {
+      return { x: 0, y: renderedWidth / sourceAspect - renderedHeight };
+    }
+    return { x: 0, y: 0 };
+  }
+
+  function previewAspectRatio(ratio, width, height) {
+    if (previewAspects[ratio]) return previewAspects[ratio];
+    const sourceWidth = Number(width);
+    const sourceHeight = Number(height);
+    if (ratio === "original" && Number.isFinite(sourceWidth) && sourceWidth > 0
+        && Number.isFinite(sourceHeight) && sourceHeight > 0) {
+      return sourceWidth / sourceHeight;
+    }
+    return 16 / 9;
+  }
+
+  function previewFocusStatus(x, y) {
+    return `Vị trí cắt: ngang ${Math.round(clamp01(x) * 100)}%, dọc ${Math.round(clamp01(y) * 100)}%.`;
+  }
+
+  function previewFinalizePayload(ratio, mode, focus) {
+    const safeRatio = ratio === "original" || previewAspects[ratio] ? ratio : "original";
+    return {
+      ratio: safeRatio,
+      mode: safeRatio === "original" ? null : (mode === "crop" ? "crop" : "fit"),
+      focus_x: clamp01(focus && focus.x),
+      focus_y: clamp01(focus && focus.y),
+    };
+  }
+
   function nudgeCropFocus(x, y, key, step = 0.02) {
     const focusX = clamp01(x);
     const focusY = clamp01(y);
@@ -118,11 +191,16 @@
     summarizeMoveResults,
     shouldCloseDialog,
     downloadFailureMessage,
-    duplicateMessage,
+    duplicateConfirmationMessage,
+    previewStageLabel,
     nextTabIndex,
     beginListLoad,
     clamp01,
     cropFocusFromDrag,
+    cropOverflow,
     nudgeCropFocus,
+    previewAspectRatio,
+    previewFocusStatus,
+    previewFinalizePayload,
   };
 });
