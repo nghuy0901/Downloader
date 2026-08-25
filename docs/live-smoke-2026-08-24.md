@@ -550,3 +550,184 @@ Không thêm cookie, login, proxy, retry loop, random header, dịch vụ tải 
 private content hoặc playlist support. Task 11 không đánh dấu TikTok live pass;
 external constraint còn lại là TikTok trả challenge/rehydration response không ổn
 định giữa các request credential-free từ cùng container/IP.
+
+## Task 12 - Kiểm chứng TikTok browser impersonation (2026-08-25)
+
+Trạng thái Task 12: **review-ready với external blocker**. Paired probe chỉ thay
+đúng một biến `--impersonate chrome` đã chạy đủ 5 URL x 3 vòng x 2 mode trên cùng
+container/image. Decision gate **FAIL**: cả năm candidate đều baseline-fail ít
+nhất `2/3`, nhưng không candidate nào impersonate-success ít nhất `2/3` (mỗi URL
+chỉ đạt `0/3` hoặc `1/3`). Vì không có qualifying candidate, media download gate
+không được chạy. Theo nhánh dừng, production downloader và behavior tests không
+đổi; TikTok public vẫn là external `IP/bot/JS challenge` blocker.
+
+### Runtime, target và invariant trước probe
+
+- Probe chạy lúc `2026-08-25 13:51:59 +07:00` trên branch
+  `feature/local-video-downloader`, commit `bf0b6ebbd420b1a06ecc66384d73eaf3669d1ad8`;
+  worktree sạch trước probe.
+- Host `.venv` và container đều dùng `yt-dlp 2026.08.19`, `curl-cffi 0.16.0`.
+  Python preflight ở cả hai nơi trả
+  `ImpersonateTarget(client='chrome', version=None, os=None, os_version=None)` và
+  `str(target) == 'chrome'`; không truyền string `"chrome"` vào Python API.
+- Container `local-video-downloader-app-1` dùng image
+  `sha256:7386d91b12862ca5e247741c7b17f2114368ddba528a9812e781c1e8c7729669`,
+  `healthy`, restart `unless-stopped`; health endpoint trả `{"status":"ok"}`.
+  Port chỉ là `127.0.0.1:34567 -> 8000/tcp`; bind mount duy nhất liên quan app là
+  `C:/Workspaces/video/_downloaded -> /library:rw`.
+- Danh sách impersonate target fresh ở host và container giống nhau:
+
+```text
+Client          OS           Source
+Chrome-133      Macos-15     curl_cffi
+Chrome-136      Macos-15     curl_cffi
+Safari-17.2     Ios-17.2     curl_cffi
+Safari-18.0     Ios-18.0     curl_cffi
+Safari-18.4     Ios-18.4     curl_cffi
+Safari-26.0     Ios-26.0     curl_cffi
+Chrome-99       Android-12   curl_cffi
+Chrome-131      Android-14   curl_cffi
+Tor-14.5        Macos-14     curl_cffi
+Edge-99         Windows-10   curl_cffi
+Edge-101        Windows-10   curl_cffi
+Firefox-133     Macos-14     curl_cffi
+Firefox-135     Macos-14     curl_cffi
+Firefox-144     Macos-26     curl_cffi
+Firefox-147     Macos-26     curl_cffi
+Safari-15.3     Macos-11     curl_cffi
+Safari-15.5     Macos-12     curl_cffi
+Safari-17.0     Macos-14     curl_cffi
+Safari-18.0     Macos-15     curl_cffi
+Safari-18.4     Macos-15     curl_cffi
+Safari-26.0     Macos-26     curl_cffi
+Safari-26.0.1   Macos-26     curl_cffi
+Chrome-99       Windows-10   curl_cffi
+Chrome-100      Windows-10   curl_cffi
+Chrome-101      Windows-10   curl_cffi
+Chrome-104      Windows-10   curl_cffi
+Chrome-107      Windows-10   curl_cffi
+Chrome-110      Windows-10   curl_cffi
+Chrome-116      Windows-10   curl_cffi
+Chrome-119      Macos-14     curl_cffi
+Chrome-120      Macos-14     curl_cffi
+Chrome-123      Macos-14     curl_cffi
+Chrome-124      Macos-14     curl_cffi
+Chrome-131      Macos-14     curl_cffi
+Chrome-142      Macos-26     curl_cffi
+Chrome-145      Macos-26     curl_cffi
+Chrome-146      Macos-26     curl_cffi
+```
+
+- Database trước probe: SHA-256
+  `7D912D7220CEBC1B5AFF906FEC77C3867B579DC1D6A532C102AF8C83AD2EB57A`,
+  đúng `3` row (`bank=2`, `used=1`). `Bank` có 2 file, `Used` có 1 file và
+  `.downloader/tmp` có `0` item.
+
+### Paired metadata probe đầy đủ
+
+Baseline dùng đúng:
+
+```text
+yt-dlp --skip-download --no-playlist --no-warnings --print '%(id)s|%(extractor_key)s|%(title)s' URL
+```
+
+Đối chứng chỉ thêm `--impersonate chrome`. Thứ tự vòng 1 và 3 là
+`baseline -> impersonate`; vòng 2 là `impersonate -> baseline`. Dưới đây là output
+nguyên văn từng lần gọi, không gộp các error signature trước khi đánh giá.
+
+#### Candidate 1 - `6748451240264420610`
+
+```text
+round=1 mode=baseline exit=1 error=ERROR: [TikTok] 6748451240264420610: Unable to extract universal data for rehydration; please report this issue on  https://github.com/yt-dlp/yt-dlp/issues?q= , filling out the appropriate issue template. Confirm you are on the latest version using  yt-dlp -U
+round=1 mode=impersonate exit=1 error=ERROR: [TikTok] 6748451240264420610: Your IP address is blocked from accessing this post
+round=2 mode=impersonate exit=1 error=ERROR: [TikTok] 6748451240264420610: Your IP address is blocked from accessing this post
+round=2 mode=baseline exit=1 error=ERROR: [TikTok] 6748451240264420610: Unable to extract universal data for rehydration; please report this issue on  https://github.com/yt-dlp/yt-dlp/issues?q= , filling out the appropriate issue template. Confirm you are on the latest version using  yt-dlp -U
+round=3 mode=baseline exit=1 error=ERROR: [TikTok] 6748451240264420610: Unable to extract universal data for rehydration; please report this issue on  https://github.com/yt-dlp/yt-dlp/issues?q= , filling out the appropriate issue template. Confirm you are on the latest version using  yt-dlp -U
+round=3 mode=impersonate exit=1 error=ERROR: [TikTok] 6748451240264420610: Unable to extract universal data for rehydration; please report this issue on  https://github.com/yt-dlp/yt-dlp/issues?q= , filling out the appropriate issue template. Confirm you are on the latest version using  yt-dlp -U
+```
+
+#### Candidate 2 - `7059698374567611694`
+
+```text
+round=1 mode=baseline exit=1 error=ERROR: [TikTok] 7059698374567611694: Unable to extract universal data for rehydration; please report this issue on  https://github.com/yt-dlp/yt-dlp/issues?q= , filling out the appropriate issue template. Confirm you are on the latest version using  yt-dlp -U
+round=1 mode=impersonate exit=0 output=7059698374567611694|TikTok|TikTok video #7059698374567611694
+round=2 mode=impersonate exit=1 error=ERROR: [TikTok] 7059698374567611694: Unable to extract universal data for rehydration; please report this issue on  https://github.com/yt-dlp/yt-dlp/issues?q= , filling out the appropriate issue template. Confirm you are on the latest version using  yt-dlp -U
+round=2 mode=baseline exit=1 error=ERROR: [TikTok] 7059698374567611694: Unable to extract universal data for rehydration; please report this issue on  https://github.com/yt-dlp/yt-dlp/issues?q= , filling out the appropriate issue template. Confirm you are on the latest version using  yt-dlp -U
+round=3 mode=baseline exit=1 error=ERROR: [TikTok] 7059698374567611694: Unable to extract universal data for rehydration; please report this issue on  https://github.com/yt-dlp/yt-dlp/issues?q= , filling out the appropriate issue template. Confirm you are on the latest version using  yt-dlp -U
+round=3 mode=impersonate exit=1 error=ERROR: [TikTok] 7059698374567611694: Unable to extract universal data for rehydration; please report this issue on  https://github.com/yt-dlp/yt-dlp/issues?q= , filling out the appropriate issue template. Confirm you are on the latest version using  yt-dlp -U
+```
+
+#### Candidate 3 - `7139980461132074283`
+
+```text
+round=1 mode=baseline exit=1 error=ERROR: [TikTok] 7139980461132074283: Your IP address is blocked from accessing this post
+round=1 mode=impersonate exit=1 error=ERROR: [TikTok] 7139980461132074283: Unable to extract universal data for rehydration; please report this issue on  https://github.com/yt-dlp/yt-dlp/issues?q= , filling out the appropriate issue template. Confirm you are on the latest version using  yt-dlp -U
+round=2 mode=impersonate exit=1 error=ERROR: [TikTok] 7139980461132074283: Unable to extract universal data for rehydration; please report this issue on  https://github.com/yt-dlp/yt-dlp/issues?q= , filling out the appropriate issue template. Confirm you are on the latest version using  yt-dlp -U
+round=2 mode=baseline exit=1 error=ERROR: [TikTok] 7139980461132074283: Unable to extract universal data for rehydration; please report this issue on  https://github.com/yt-dlp/yt-dlp/issues?q= , filling out the appropriate issue template. Confirm you are on the latest version using  yt-dlp -U
+round=3 mode=baseline exit=1 error=ERROR: [TikTok] 7139980461132074283: Unable to extract universal data for rehydration; please report this issue on  https://github.com/yt-dlp/yt-dlp/issues?q= , filling out the appropriate issue template. Confirm you are on the latest version using  yt-dlp -U
+round=3 mode=impersonate exit=1 error=ERROR: [TikTok] 7139980461132074283: Unable to extract universal data for rehydration; please report this issue on  https://github.com/yt-dlp/yt-dlp/issues?q= , filling out the appropriate issue template. Confirm you are on the latest version using  yt-dlp -U
+```
+
+#### Candidate 4 - `7675417576897252639`
+
+```text
+round=1 mode=baseline exit=0 output=7675417576897252639|TikTok|If Effortless was an outfit 🫶🏻😊 Copy the URL https://liketk.it/6l0RC ...
+round=1 mode=impersonate exit=1 error=ERROR: [TikTok] 7675417576897252639: Unable to extract universal data for rehydration; please report this issue on  https://github.com/yt-dlp/yt-dlp/issues?q= , filling out the appropriate issue template. Confirm you are on the latest version using  yt-dlp -U
+round=2 mode=impersonate exit=1 error=ERROR: [TikTok] 7675417576897252639: Unable to extract universal data for rehydration; please report this issue on  https://github.com/yt-dlp/yt-dlp/issues?q= , filling out the appropriate issue template. Confirm you are on the latest version using  yt-dlp -U
+round=2 mode=baseline exit=1 error=ERROR: [TikTok] 7675417576897252639: Unable to extract universal data for rehydration; please report this issue on  https://github.com/yt-dlp/yt-dlp/issues?q= , filling out the appropriate issue template. Confirm you are on the latest version using  yt-dlp -U
+round=3 mode=baseline exit=1 error=ERROR: [TikTok] 7675417576897252639: Unable to extract universal data for rehydration; please report this issue on  https://github.com/yt-dlp/yt-dlp/issues?q= , filling out the appropriate issue template. Confirm you are on the latest version using  yt-dlp -U
+round=3 mode=impersonate exit=0 output=7675417576897252639|TikTok|If Effortless was an outfit 🫶🏻😊 Copy the URL https://liketk.it/6l0RC ...
+```
+
+#### Candidate 5 - `7674666675052104982`
+
+```text
+round=1 mode=baseline exit=1 error=ERROR: [TikTok] 7674666675052104982: Unable to extract universal data for rehydration; please report this issue on  https://github.com/yt-dlp/yt-dlp/issues?q= , filling out the appropriate issue template. Confirm you are on the latest version using  yt-dlp -U
+round=1 mode=impersonate exit=1 error=ERROR: [TikTok] 7674666675052104982: Unable to extract universal data for rehydration; please report this issue on  https://github.com/yt-dlp/yt-dlp/issues?q= , filling out the appropriate issue template. Confirm you are on the latest version using  yt-dlp -U
+round=2 mode=impersonate exit=1 error=ERROR: [TikTok] 7674666675052104982: Unable to extract universal data for rehydration; please report this issue on  https://github.com/yt-dlp/yt-dlp/issues?q= , filling out the appropriate issue template. Confirm you are on the latest version using  yt-dlp -U
+round=2 mode=baseline exit=1 error=ERROR: [TikTok] 7674666675052104982: Unable to extract universal data for rehydration; please report this issue on  https://github.com/yt-dlp/yt-dlp/issues?q= , filling out the appropriate issue template. Confirm you are on the latest version using  yt-dlp -U
+round=3 mode=baseline exit=1 error=ERROR: [TikTok] 7674666675052104982: Unable to extract universal data for rehydration; please report this issue on  https://github.com/yt-dlp/yt-dlp/issues?q= , filling out the appropriate issue template. Confirm you are on the latest version using  yt-dlp -U
+round=3 mode=impersonate exit=0 output=7674666675052104982|TikTok|The 1st silverware of the season goes the way of Arsenal 🏆 Your 2026 ...
+```
+
+### Decision gate và kết luận
+
+| Candidate | Baseline success | Baseline challenge fail | Impersonate success | Impersonate fail | Qualify điều kiện 1+2 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `6748451240264420610` | 0/3 | 3/3 | 0/3 | 3/3 | Không |
+| `7059698374567611694` | 0/3 | 3/3 | 1/3 | 2/3 | Không |
+| `7139980461132074283` | 0/3 | 3/3 | 0/3 | 3/3 | Không |
+| `7675417576897252639` | 1/3 | 2/3 | 1/3 | 2/3 | Không |
+| `7674666675052104982` | 0/3 | 3/3 | 1/3 | 2/3 | Không |
+
+1. Điều kiện 1 PASS: ít nhất hai candidate baseline challenge-fail `>=2/3`;
+   thực tế cả năm đạt.
+2. Điều kiện 2 FAIL: không candidate nào impersonate-success `>=2/3`; ba
+   candidate chỉ đạt một success đơn lẻ, hai candidate đạt `0/3`.
+3. Điều kiện 3 PASS nhưng không cứu gate: không candidate nào baseline-success
+   `>=2/3`, nên không có baseline ổn định bị impersonation làm fail `>=2/3`.
+4. Điều kiện 4 không được chạy: không có candidate đạt đồng thời điều kiện 1+2 để
+   làm qualifying media probe. Không tạo temp download artifact.
+
+Browser impersonation không chứng minh được khả năng khôi phục metadata ổn định;
+success rời rạc xuất hiện ở cả baseline và impersonate, phù hợp với response
+challenge biến động hơn là hiệu quả nhân quả của option. Không sửa
+`app/downloader.py`, không thêm behavior test giả định, không bump dependency và
+không chạy live preview branch. Task 11 Step 8, TikTok live smoke hiện tại và
+acceptance tổng hợp ba nền tảng tiếp tục để mở.
+
+### Invariant sau probe
+
+- Database vẫn SHA-256
+  `7D912D7220CEBC1B5AFF906FEC77C3867B579DC1D6A532C102AF8C83AD2EB57A`,
+  đúng `3` row (`bank=2`, `used=1`).
+- `Bank` vẫn đúng 2 file với SHA-256
+  `7F51D8AD15212A4E86BF0E99A6CCECD43066A3FF62A29871A1BFC4C797C4D6A1` và
+  `5F591E82CEF14C04DA97A259CD55C5D18DE56828C6CE3164917A974C15C1D2D2`;
+  `Used` vẫn đúng 1 file với SHA-256
+  `CAB7B2112A4634CC628FFCF0F54E1D4D471F118F2DE6DEF2D05D0462DC0D16F7`.
+- `.downloader/tmp` vẫn `0` item. Không có DB row, file `Bank/Used`, preview
+  session hoặc probe media mới.
+- Container vẫn healthy, restart/mount/port/Host protection không bị thay đổi bởi
+  metadata-only experiment. Production code, dependency locks, UI/config/API đều
+  giữ nguyên tại baseline.

@@ -18,11 +18,11 @@
 > mount `C:\Workspaces\video\_downloaded`, restart `unless-stopped`. Task 10 hoàn
 > tất với external/manual concerns. Task 11 hoàn tất với external blocker: spec
 > re-review và quality review đều APPROVED; phân loại `IP/bot/JS challenge`, không
-> có bằng chứng để đổi code/dependency tại thời điểm review. Task 12 đã được lập
-> kế hoạch để kiểm tra một biến duy nhất là browser impersonation chính thức của
-> `yt-dlp`/`curl-cffi`; chưa cho phép production change cho đến khi ma trận đối
-> chứng chứng minh hiệu quả lặp lại. YouTube live pass nhưng TikTok live và
-> acceptance tổng hợp ba nền tảng vẫn blocked.
+> có bằng chứng để đổi code/dependency tại thời điểm review. Task 12 đã chạy đủ
+> paired probe cho browser impersonation chính thức của `yt-dlp`/`curl-cffi` và
+> đang review-ready với external blocker: không candidate nào đạt impersonate
+> metadata success `>=2/3`, nên decision gate fail và production không đổi.
+> YouTube live pass nhưng TikTok live và acceptance tổng hợp ba nền tảng vẫn blocked.
 > FolderBrowserDialog và một lần đăng nhập Windows thực tế vẫn pending.
 >
 > Cập nhật lần cuối: 2026-08-25 (bổ sung Task 12)
@@ -484,7 +484,7 @@ Công việc chỉ được coi là hoàn thành khi:
 | 9 | UI orchestration và xác nhận tải lại | Hoàn tất | `fac4f1b`, `681c1d8`, `cd8b4cc`, `e558bef`, `67b4427`, `12aa10c`, `27f9bbf`, `ac7ee0c`, `a53f884`; hai review đạt; full suite `523 passed, 13 skipped` |
 | 10 | Regression, Docker và live smoke | Hoàn tất với concerns | `0e2b2c2`, `7710f94`, `f240b14`, `465f148`, `f817f20`; reviews đạt; final `531 passed, 13 skipped`; external/manual acceptance còn mở |
 | 11 | Khôi phục live TikTok/YouTube công khai | Hoàn tất với external blocker | Spec re-review APPROVED; quality review APPROVED, Minor historical count đã sửa; phân loại `IP/bot/JS challenge`; Step 8/TikTok live vẫn blocked |
-| 12 | Kiểm chứng TikTok browser impersonation | Đã lập kế hoạch, chưa triển khai | `curl-cffi==0.16.0` đã có; container liệt kê được target Chrome; cần paired probe trước mọi production change |
+| 12 | Kiểm chứng TikTok browser impersonation | Review-ready với external blocker | Đủ 30/30 paired metadata probes; impersonate success tối đa `1/3`, decision gate FAIL; production/tests không đổi, chờ controller reviews |
 
 ### Cổng kiểm soát bắt buộc cho từng task
 
@@ -502,11 +502,10 @@ Nếu reviewer phát hiện lỗi Critical/Important, cùng implementer của ta
 chạy lại test và được review lại trước khi tiếp tục. Task kế tiếp không được chạy
 song song với task đang triển khai hoặc đang sửa sau review.
 
-**Bước tiếp theo hiện tại:** triển khai Task 12 theo đúng thứ tự paired probe ->
-decision gate -> TDD nếu có bằng chứng -> live preview/play/cancel -> spec review ->
-quality review. Không tuyên bố acceptance tổng hợp ba nền tảng pass cho đến khi
-TikTok đạt live preview/play trên image hiện tại; hai acceptance Windows vẫn cần
-người dùng.
+**Bước tiếp theo hiện tại:** controller chạy spec review rồi quality review cho kết
+luận no-change của Task 12. Không tuyên bố acceptance tổng hợp ba nền tảng pass cho
+đến khi TikTok đạt live preview/play trên image hiện tại; hai acceptance Windows
+vẫn cần người dùng.
 
 ### Trình tự thực hiện phần còn lại
 
@@ -526,9 +525,9 @@ người dùng.
 6. **Task 11 - Hoàn tất với external blocker:** matrix ba boundary cho đủ tám URL
    đã chạy; phân loại `IP/bot/JS challenge`, YouTube live pass, TikTok live blocked.
    Spec re-review và quality review đều APPROVED; Minor historical count đã sửa.
-7. **Task 12 - Kế tiếp:** kiểm chứng browser impersonation bằng ma trận paired probe.
-   Chỉ thêm Chrome `ImpersonateTarget` riêng cho TikTok nếu kết quả đạt ngưỡng lặp lại;
-   metadata và download client phải cùng dùng option, không đổi Instagram/YouTube.
+7. **Task 12 - Review-ready với external blocker:** ma trận đủ 30/30 paired probe
+   cho thấy browser impersonation không đạt ngưỡng lặp lại; không có production
+   change, behavior test hoặc media/live branch. Chờ controller spec/quality review.
 8. **Đóng nhánh:** review toàn repository, chạy verification cuối và chọn cách tích
    hợp nhánh sau khi working tree sạch.
 
@@ -2950,12 +2949,11 @@ hợp ba nền tảng pass.
 
 ### Task 12: Kiểm chứng và áp dụng browser impersonation riêng cho TikTok
 
-**Trạng thái:** Đã lập kế hoạch, chưa triển khai. Đây là một giả thuyết một biến,
-không phải quyết định sửa code đã được chấp thuận. `curl-cffi==0.16.0` đã được pin,
-host/container đang dùng `yt-dlp==2026.8.19`, và
-`tests/test_runtime_dependencies.py` đã xác nhận có ít nhất một target Chrome từ
-handler `curl_cffi`. Ứng dụng hiện chưa truyền option `impersonate` cho metadata
-hoặc download client.
+**Trạng thái:** Review-ready với external blocker. Đã chạy đủ 30/30 paired metadata
+probe trên cùng container/image. Không candidate nào đạt impersonate success
+`>=2/3`, nên decision gate FAIL trước production/TDD branch. `app/downloader.py`,
+`tests/test_downloader.py`, dependency locks và live deployment behavior không đổi.
+Controller spec/quality review chưa chạy theo phân công.
 
 **Mục tiêu:** Xác định bằng bằng chứng lặp lại liệu browser impersonation chính thức
 của `yt-dlp` có khôi phục TikTok public metadata và preview hay không. Chỉ khi đạt
@@ -2980,7 +2978,29 @@ Instagram và YouTube phải giữ nguyên option hiện tại.
 - Modify: `implementation_plan.md`
 - Không đổi dự kiến: `pyproject.toml`, `requirements.lock`, UI, database và API schema
 
-- [ ] **Step 1: Cố định baseline và bảo vệ thư viện production**
+**Kết quả thực thi:** host/container cùng `yt-dlp 2026.08.19`, `curl-cffi 0.16.0`
+và cùng danh sách Chrome/Safari/Firefox/Edge/Tor targets từ `curl_cffi`; Python
+preflight trả `ImpersonateTarget chrome`. Container healthy, restart
+`unless-stopped`, port chỉ `127.0.0.1:34567`, bind đúng
+`C:/Workspaces/video/_downloaded:/library:rw`. Database trước/sau giữ SHA-256
+`7D912D7220CEBC1B5AFF906FEC77C3867B579DC1D6A532C102AF8C83AD2EB57A`, `3`
+row (`bank=2`, `used=1`), ba file managed giữ nguyên và temp trống.
+
+| Candidate | Baseline challenge fail | Impersonate success | Kết luận |
+| --- | ---: | ---: | --- |
+| `6748451240264420610` | 3/3 | 0/3 | Không qualify |
+| `7059698374567611694` | 3/3 | 1/3 | Không qualify |
+| `7139980461132074283` | 3/3 | 0/3 | Không qualify |
+| `7675417576897252639` | 2/3 | 1/3 | Không qualify |
+| `7674666675052104982` | 3/3 | 1/3 | Không qualify |
+
+Điều kiện 1 PASS, điều kiện 2 FAIL, điều kiện 3 không có regression trên một
+baseline ổn định, và điều kiện 4 không được chạy vì không có qualifying candidate.
+Exact 30 outputs nằm trong `docs/live-smoke-2026-08-24.md`. Success đơn lẻ xuất hiện
+ở cả baseline và impersonate, nên bằng chứng phù hợp external response challenge
+biến động, không chứng minh tác dụng ổn định của option.
+
+- [x] **Step 1: Cố định baseline và bảo vệ thư viện production**
 
 Chạy trước mọi probe:
 
@@ -3007,7 +3027,7 @@ Expected:
 - Ghi `$task12BeforeHash` và `$task12BeforeRows` vào live-smoke; baseline hiện biết
   là hash `7D912D...57A`, `3` row nhưng phải đọc mới, không hard-code để kết luận.
 
-- [ ] **Step 2: Chạy paired metadata probe chỉ thay đổi `--impersonate chrome`**
+- [x] **Step 2: Chạy paired metadata probe chỉ thay đổi `--impersonate chrome`**
 
 Dùng cùng image/container, cùng URL, cùng option và xen kẽ thứ tự hai mode để giảm
 sai lệch do thời điểm. Chạy ba vòng cho mỗi candidate:
@@ -3045,7 +3065,7 @@ error cuối nếu thất bại. Giữ nguyên các signature như `Unable to ex
 data for rehydration` hoặc `Your IP address is blocked from accessing this post`;
 không gom mọi lỗi thành một nhãn chung trước khi review.
 
-- [ ] **Step 3: Áp dụng decision gate trước khi chạm production code**
+- [x] **Step 3: Áp dụng decision gate trước khi chạm production code**
 
 Chỉ coi impersonation có bằng chứng nhân quả đủ mạnh khi đồng thời đạt:
 
@@ -3298,7 +3318,7 @@ Expected: full suite ít nhất giữ baseline `531 passed, 13 skipped`; Docker 
 build, health và localhost Host pass; hostile Host vẫn `400`; working tree chỉ còn
 docs/tracker chưa commit.
 
-- [ ] **Step 10: Cập nhật bằng chứng và tracker bằng kết quả thật**
+- [x] **Step 10: Cập nhật bằng chứng và tracker bằng kết quả thật**
 
 Cập nhật `docs/live-smoke-2026-08-24.md` và task này với:
 
