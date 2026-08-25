@@ -3422,3 +3422,11 @@ Task 12, hai review và verification cuối mới quay lại Task 10 Step 14 đ�
 `superpowers:finishing-a-development-branch`. FolderBrowserDialog vẫn bị chặn vì
 Computer Use không target được dialog; đăng nhập Windows là acceptance thủ công
 riêng vẫn cần người dùng cho phép sign out/restart.
+
+## Task 13 - Bổ sung tỷ lệ 4:3 và 3:4
+
+- [x] Thiết kế được duyệt: `docs/superpowers/specs/2026-08-25-add-4-3-3-4-ratios-design.md`.
+- [x] Kế hoạch chi tiết: `docs/superpowers/plans/2026-08-25-add-4-3-3-4-ratios.md`.
+- [ ] Media/API/UI hỗ trợ `4:3` và `3:4` bằng TDD.
+- [ ] Full regression và Docker verification pass.
+- [ ] Localhost được rebuild và sẵn sàng cho người dùng test.
