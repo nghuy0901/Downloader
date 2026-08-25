@@ -14,7 +14,7 @@
     unavailable: "Video không còn khả dụng hoặc đã bị gỡ.",
     network: "Kết nối mạng thất bại. Hãy kiểm tra kết nối rồi thử lại.",
     general: "Tải video thất bại. Hãy thử lại hoặc cập nhật yt-dlp.",
-    unsupported: "Liên kết này không thuộc TikTok, Instagram Reel hoặc YouTube.",
+    unsupported: "Liên kết này không thuộc TikTok, video Instagram hoặc YouTube.",
     preview_not_found: "Phiên xem trước không còn tồn tại.",
     preview_expired: "Phiên xem trước đã hết hạn. Hãy dán lại liên kết.",
     preview_state: "Video đang ở bước khác nên chưa thể thực hiện thao tác này.",

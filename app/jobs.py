@@ -179,6 +179,20 @@ class DownloadManager:
         with self._lock:
             return self._snapshot
 
+    def current_snapshot(self) -> JobSnapshot | None:
+        """Return only the live singleton preview session."""
+        with self._lock:
+            self._expire_locked()
+            session = self._session
+            if (
+                session is None
+                or session.preview_id in self._expired_ids
+                or session.snapshot.stage in {"completed", "cancelled", "expired"}
+            ):
+                return None
+            session.touched_at = time.monotonic()
+            return session.snapshot
+
     def preview_path(self, preview_id: str) -> Path:
         with self._lock:
             session = self._session_for_locked(preview_id)

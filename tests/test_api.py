@@ -781,6 +781,8 @@ class PreviewApiManager:
         self.cancel_calls: list[str] = []
         self.status_calls: list[str] = []
         self.get_snapshot_calls = 0
+        self.current_snapshot_calls = 0
+        self.current_snapshot_value: JobSnapshot | None = self.snapshot
         self.error: Exception | None = None
 
     def prepare(self, url: str, allow_duplicate: bool = False) -> JobSnapshot:
@@ -800,6 +802,10 @@ class PreviewApiManager:
     def get_snapshot(self) -> JobSnapshot | None:
         self.get_snapshot_calls += 1
         return self.snapshot
+
+    def current_snapshot(self) -> JobSnapshot | None:
+        self.current_snapshot_calls += 1
+        return self.current_snapshot_value
 
     def preview_path(self, preview_id: str) -> Path:
         if self.error:
@@ -905,25 +911,28 @@ def test_current_preview_returns_complete_latest_snapshot_without_route_collisio
             width=1920,
             height=1080,
         )
+        app.state.manager.current_snapshot_value = app.state.manager.snapshot
 
         response = client.get("/api/previews/current")
 
         assert response.status_code == 200
         assert response.json() == asdict(app.state.manager.snapshot)
-        assert app.state.manager.get_snapshot_calls == 1
+        assert app.state.manager.current_snapshot_calls == 1
+        assert app.state.manager.get_snapshot_calls == 0
         assert app.state.manager.status_calls == []
 
 
 def test_current_preview_returns_stable_404_when_no_snapshot_exists(tmp_path: Path) -> None:
     app = preview_api_app(tmp_path)
     with TestClient(app) as client:
-        app.state.manager.snapshot = None
+        app.state.manager.current_snapshot_value = None
 
         response = client.get("/api/previews/current")
 
         assert response.status_code == 404
         assert response.json()["detail"]["code"] == "preview_not_found"
-        assert app.state.manager.get_snapshot_calls == 1
+        assert app.state.manager.current_snapshot_calls == 1
+        assert app.state.manager.get_snapshot_calls == 0
         assert app.state.manager.status_calls == []
 
 

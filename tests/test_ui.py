@@ -42,6 +42,8 @@ def test_root_serves_vietnamese_ui_and_static_assets(tmp_path: Path) -> None:
     assert 'href="/static/app.css"' in index.text
     assert 'href="/static/favicon.svg"' in index.text
     assert "Kho video" in index.text
+    assert "Liên kết TikTok, video Instagram hoặc YouTube" in index.text
+    assert "Instagram Reel" not in index.text
     assert 'aria-controls="library-content"' in index.text
     assert 'role="tabpanel"' in index.text
     assert 'id="library-content"' in index.text
@@ -283,7 +285,7 @@ const result = {{
   ].map(stage => [stage, helpers.previewStageLabel(stage)])),
   errors: Object.fromEntries([
     'preview_not_found', 'preview_expired', 'preview_state',
-    'preview_unavailable', 'single_video_required',
+    'preview_unavailable', 'single_video_required', 'unsupported',
   ].map(code => [code, helpers.downloadFailureMessage(code)])),
   aspects: {{
     original: helpers.previewAspectRatio('original', 1080, 1920),
@@ -338,6 +340,7 @@ process.stdout.write(JSON.stringify(result));
             "preview_state": "Video đang ở bước khác nên chưa thể thực hiện thao tác này.",
             "preview_unavailable": "Không đọc được video xem trước.",
             "single_video_required": "Liên kết phải là một bài công khai chứa đúng một video.",
+            "unsupported": "Liên kết này không thuộc TikTok, video Instagram hoặc YouTube.",
         },
         "aspects": {
             "original": 0.5625,
@@ -1322,6 +1325,100 @@ def test_crop_pointer_guards_and_capture_lifecycle() -> None:
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="Node is unavailable")
+def test_crop_keyboard_nudges_only_axes_with_actual_overflow() -> None:
+    result = run_ui_mutation_scenario(
+        r"""
+(async () => {
+  const app = await boot(async (path) => {
+    if (path.startsWith('/api/videos?')) return response({ items: [], total: 0, counts: { bank: 0, used: 0 } });
+    if (path === '/api/previews') return response(ready('keyboard/id'), 202);
+    throw new Error(`Unexpected request ${path}`);
+  });
+  await app.submit('https://youtu.be/keyboard');
+  app.elements['preview-ratio'].value = '1:1';
+  await app.elements['preview-ratio'].fire('change');
+  app.elements['preview-mode-fit'].checked = false;
+  app.elements['preview-mode-crop'].checked = true;
+  await app.elements['preview-mode'].fire('change');
+  const surface = app.elements['preview-drag-surface'];
+
+  await surface.fire('keydown', { key: 'ArrowDown', shiftKey: false, preventDefault() {} });
+  const landscapeY = app.elements['preview-frame'].style.values['--focus-y'];
+  await surface.fire('keydown', { key: 'ArrowRight', shiftKey: false, preventDefault() {} });
+  const landscapeX = app.elements['preview-frame'].style.values['--focus-x'];
+
+  app.elements['preview-video'].videoWidth = 1080;
+  app.elements['preview-video'].videoHeight = 1920;
+  await app.elements['preview-video'].fire('loadedmetadata');
+  await surface.fire('keydown', { key: 'ArrowRight', shiftKey: false, preventDefault() {} });
+  const portraitX = app.elements['preview-frame'].style.values['--focus-x'];
+  await surface.fire('keydown', { key: 'ArrowDown', shiftKey: false, preventDefault() {} });
+  const portraitY = app.elements['preview-frame'].style.values['--focus-y'];
+
+  process.stdout.write(JSON.stringify({ landscapeX, landscapeY, portraitX, portraitY }));
+})();
+"""
+    )
+
+    assert result == {
+        "landscapeX": "52%",
+        "landscapeY": "50%",
+        "portraitX": "52%",
+        "portraitY": "52%",
+    }
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node is unavailable")
+def test_crop_pointer_and_keyboard_stop_during_finalize_and_processing() -> None:
+    result = run_ui_mutation_scenario(
+        r"""
+(async () => {
+  let resolveFinalize = null;
+  const finalizeResponse = new Promise(resolve => { resolveFinalize = resolve; });
+  const app = await boot(async (path) => {
+    if (path.startsWith('/api/videos?')) return response({ items: [], total: 0, counts: { bank: 0, used: 0 } });
+    if (path === '/api/previews') return response(ready('locked/id'), 202);
+    if (path.endsWith('/finalize')) return finalizeResponse;
+    throw new Error(`Unexpected request ${path}`);
+  });
+  await app.submit('https://youtu.be/locked');
+  app.elements['preview-ratio'].value = '1:1';
+  await app.elements['preview-ratio'].fire('change');
+  app.elements['preview-mode-fit'].checked = false;
+  app.elements['preview-mode-crop'].checked = true;
+  await app.elements['preview-mode'].fire('change');
+  const surface = app.elements['preview-drag-surface'];
+
+  const saving = app.click('preview-save');
+  await Promise.resolve();
+  await surface.fire('pointerdown', { pointerId: 1, button: 0, isPrimary: true, clientX: 10, clientY: 10 });
+  await surface.fire('keydown', { key: 'ArrowRight', shiftKey: false, preventDefault() {} });
+  const finalizingCaptured = surface.hasPointerCapture(1);
+  const finalizingFocus = app.elements['preview-frame'].style.values['--focus-x'];
+
+  resolveFinalize(response({ ...ready('locked/id'), stage: 'processing' }, 202));
+  await saving;
+  await surface.fire('pointerdown', { pointerId: 2, button: 0, isPrimary: true, clientX: 10, clientY: 10 });
+  await surface.fire('keydown', { key: 'ArrowRight', shiftKey: false, preventDefault() {} });
+  process.stdout.write(JSON.stringify({
+    finalizingCaptured,
+    finalizingFocus,
+    processingCaptured: surface.hasPointerCapture(2),
+    processingFocus: app.elements['preview-frame'].style.values['--focus-x'],
+  }));
+})();
+"""
+    )
+
+    assert result == {
+        "finalizingCaptured": False,
+        "finalizingFocus": "50%",
+        "processingCaptured": False,
+        "processingFocus": "50%",
+    }
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node is unavailable")
 @pytest.mark.parametrize("accepted", [False, True])
 def test_duplicate_confirmation_controls_second_request_and_stream(accepted: bool) -> None:
     result = run_ui_mutation_scenario(
@@ -1376,6 +1473,74 @@ def test_duplicate_confirmation_controls_second_request_and_stream(accepted: boo
         assert result["finalSource"] is None
         assert result["storage"] is None
         assert result["inputDisabled"] is False
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node is unavailable")
+def test_lost_confirmed_duplicate_post_does_not_confirm_or_post_again() -> None:
+    result = run_ui_mutation_scenario(
+        r"""
+(async () => {
+  const key = 'local-video-downloader.preview.v1';
+  const storage = memoryStorage();
+  let confirms = 0;
+  let postCount = 0;
+  let currentCount = 0;
+  const app = await boot(async (path, options) => {
+    if (path.startsWith('/api/videos?')) return response({ items: [], total: 0, counts: { bank: 0, used: 0 } });
+    if (path === '/api/previews') {
+      postCount += 1;
+      if (postCount === 1) return response({ stage: 'duplicate', preview_id: 'duplicate/id', url: 'https://youtu.be/duplicate', location: 'bank' }, 202);
+      if (postCount === 2) throw new Error('confirmed response lost');
+      throw new Error('unexpected third preview POST');
+    }
+    if (path === '/api/previews/current') {
+      currentCount += 1;
+      if (currentCount === 1) return response({ stage: 'duplicate', preview_id: 'duplicate/id', url: 'https://youtu.be/duplicate', location: 'bank' });
+      return response({ stage: 'checking', preview_id: 'new/id', url: 'https://youtu.be/duplicate', progress_percent: 5 });
+    }
+    throw new Error(`Unexpected request ${options.method || 'GET'} ${path}`);
+  }, {
+    storage,
+    now: () => 1000,
+    confirm() { confirms += 1; return true; },
+  });
+  await app.submit('https://youtu.be/duplicate');
+  const timerAfterOldDuplicate = app.timers.size;
+  const markerAfterOldDuplicate = JSON.parse(storage.snapshot()[key]);
+  await app.runNextTimer();
+  process.stdout.write(JSON.stringify({
+    confirms,
+    postBodies: app.requests.filter(request => request.path === '/api/previews').map(request => JSON.parse(request.body)),
+    currentCount,
+    timerAfterOldDuplicate,
+    markerAfterOldDuplicate,
+    timerAfterNewPreview: app.timers.size,
+    stored: JSON.parse(storage.snapshot()[key]),
+    stage: app.elements['job-stage'].textContent,
+  }));
+})();
+"""
+    )
+
+    assert result == {
+        "confirms": 1,
+        "postBodies": [
+            {"url": "https://youtu.be/duplicate", "allow_duplicate": False},
+            {"url": "https://youtu.be/duplicate", "allow_duplicate": True},
+        ],
+        "currentCount": 2,
+        "timerAfterOldDuplicate": 1,
+        "markerAfterOldDuplicate": {
+            "state": "starting",
+            "url": "https://youtu.be/duplicate",
+            "startedAt": 1000,
+            "allowDuplicate": True,
+            "confirmedDuplicateId": "duplicate/id",
+        },
+        "timerAfterNewPreview": 1,
+        "stored": {"previewId": "new/id", "url": "https://youtu.be/duplicate"},
+        "stage": "Đang kiểm tra",
+    }
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="Node is unavailable")

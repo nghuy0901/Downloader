@@ -724,6 +724,38 @@ def test_expiry_unknown_missing_and_symlink_paths_are_rejected(
     assert list(library.temp_dir.iterdir()) == []
 
 
+def test_current_snapshot_returns_only_a_live_unexpired_preview(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = [100.0]
+    _, _, manager = services(tmp_path, media_downloader=downloader([]), normalizer=normalize)
+    try:
+        preview = ready(manager)
+        monkeypatch.setattr("app.jobs.time.monotonic", lambda: clock[0])
+        manager.status(preview.preview_id)
+
+        assert manager.current_snapshot() == manager.status(preview.preview_id)
+
+        clock[0] += 3601
+        assert manager.current_snapshot() is None
+        assert manager.get_snapshot() is not None
+    finally:
+        manager.close()
+
+
+def test_current_snapshot_excludes_cancelled_preview_but_keeps_history(tmp_path: Path) -> None:
+    _, _, manager = services(tmp_path, media_downloader=downloader([]), normalizer=normalize)
+    try:
+        preview = ready(manager)
+        cancelled = manager.cancel(preview.preview_id)
+
+        assert cancelled.stage == "cancelled"
+        assert manager.current_snapshot() is None
+        assert manager.get_snapshot() == cancelled
+    finally:
+        manager.close()
+
+
 def test_expired_session_with_placement_journal_keeps_evidence_and_stays_expired(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

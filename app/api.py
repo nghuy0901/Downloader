@@ -248,7 +248,7 @@ def install_routes(
 
     @app.get("/api/previews/current")
     def current_preview() -> dict[str, object]:
-        snapshot = app.state.manager.get_snapshot()
+        snapshot = app.state.manager.current_snapshot()
         if snapshot is None:
             raise HTTPException(status_code=404, detail={"code": "preview_not_found"})
         return asdict(snapshot)

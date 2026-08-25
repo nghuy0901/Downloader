@@ -6,7 +6,7 @@
   const previewDiscoveryWindowMs = 12000;
   const platformNames = { youtube: "YouTube", instagram: "Instagram", tiktok: "TikTok" };
   const errorNames = {
-    unsupported_url: "Liên kết này không thuộc TikTok, Instagram Reel hoặc YouTube.",
+    unsupported_url: "Liên kết này không thuộc TikTok, video Instagram hoặc YouTube.",
     download_busy: "Một video khác đang được tải. Vui lòng chờ hoàn tất.",
     preview_not_found: "Phiên xem trước không còn tồn tại.",
     preview_expired: "Phiên xem trước đã hết hạn. Hãy dán lại liên kết.",
@@ -133,7 +133,14 @@
         const startedAt = Number(stored.startedAt);
         if (stored.state === "starting" && Number.isFinite(startedAt) && startedAt >= 0
             && startedAt <= Date.now() + previewDiscoveryWindowMs) {
-          return { state: "starting", url: stored.url.trim(), startedAt };
+          const marker = { state: "starting", url: stored.url.trim(), startedAt };
+          if (stored.allowDuplicate === true
+              && typeof stored.confirmedDuplicateId === "string"
+              && stored.confirmedDuplicateId.trim()) {
+            marker.allowDuplicate = true;
+            marker.confirmedDuplicateId = stored.confirmedDuplicateId.trim();
+          }
+          return marker;
         }
       }
       discardStoredPreview();
@@ -158,13 +165,19 @@
 
   function sameStartingPreview(first, second) {
     return first && second && first.state === "starting" && second.state === "starting"
-      && first.url === second.url && first.startedAt === second.startedAt;
+      && first.url === second.url && first.startedAt === second.startedAt
+      && Boolean(first.allowDuplicate) === Boolean(second.allowDuplicate)
+      && (first.confirmedDuplicateId || "") === (second.confirmedDuplicateId || "");
   }
 
-  function storeStartingPreview(url, replacePreviewId) {
+  function storeStartingPreview(url, replacePreviewId, allowDuplicate) {
     const stored = readStoredPreview();
     if (stored && stored.previewId && stored.previewId !== replacePreviewId) return null;
     const marker = { state: "starting", url, startedAt: Date.now() };
+    if (allowDuplicate && replacePreviewId) {
+      marker.allowDuplicate = true;
+      marker.confirmedDuplicateId = replacePreviewId;
+    }
     writeStoredPreview(marker);
     return marker;
   }
@@ -257,6 +270,16 @@
       const url = typeof snapshot.url === "string" && snapshot.url.trim()
         ? snapshot.url.trim() : state.previewUrl;
       if (!previewId) throw new Error("Current preview has no identifier");
+      if (snapshot.stage === "duplicate" && marker && marker.allowDuplicate) {
+        if (Date.now() < deadline) {
+          setNotice(el["download-notice"], "Đang tìm lại phiên tải đã xác nhận…", "error");
+          scheduleCurrentDiscovery(marker, requestId, deadline, fallbackError);
+        } else {
+          removeStoredPreview(marker);
+          abandonPreviewStart(fallbackError);
+        }
+        return;
+      }
       if (!storePreview(previewId, url, marker)) {
         const latest = readStoredPreview();
         if (latest && latest.previewId) await restoreKnownPreview(latest);
@@ -344,7 +367,7 @@
 
   async function requestPreview(url, allowDuplicate) {
     const replacedPreviewId = allowDuplicate ? state.previewId : null;
-    const marker = storeStartingPreview(url, replacedPreviewId);
+    const marker = storeStartingPreview(url, replacedPreviewId, allowDuplicate);
     const requestId = ++state.previewRequest;
     stopPreviewPolling();
     cleanupPreviewMedia();
@@ -353,7 +376,7 @@
     state.previewUrl = url;
     state.previewSubmitting = true;
     state.previewFinalizing = false;
-    state.confirmedDuplicateId = null;
+    if (!allowDuplicate) state.confirmedDuplicateId = null;
     state.displayedProgress = 0;
     el["preview-panel"].hidden = true;
     updateDownloadButton();
@@ -567,7 +590,9 @@
 
   function cropIsActive() {
     return !el["preview-panel"].hidden && !el["preview-drag-surface"].hidden
-      && el["preview-frame"].classList.contains("is-crop");
+      && el["preview-frame"].classList.contains("is-crop")
+      && !state.previewFinalizing
+      && !["checking", "downloading", "processing"].includes(state.previewStage);
   }
 
   function startCropDrag(event) {
@@ -586,12 +611,7 @@
 
   function moveCropDrag(event) {
     if (!cropIsActive() || !state.drag || state.drag.pointerId !== event.pointerId) return;
-    const overflow = helpers.cropOverflow(
-      state.previewSourceSize.width,
-      state.previewSourceSize.height,
-      el["preview-frame"].clientWidth,
-      el["preview-frame"].clientHeight
-    );
+    const overflow = currentCropOverflow();
     state.previewFocus = helpers.cropFocusFromDrag(
       state.drag.focus.x,
       state.drag.focus.y,
@@ -601,6 +621,15 @@
       overflow.y
     );
     updatePreviewFocus();
+  }
+
+  function currentCropOverflow() {
+    return helpers.cropOverflow(
+      state.previewSourceSize.width,
+      state.previewSourceSize.height,
+      el["preview-frame"].clientWidth,
+      el["preview-frame"].clientHeight
+    );
   }
 
   function endCropDrag(event) {
@@ -614,6 +643,9 @@
 
   function nudgeCrop(event) {
     if (!cropIsActive() || !["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) return;
+    const overflow = currentCropOverflow();
+    const horizontal = ["ArrowLeft", "ArrowRight"].includes(event.key);
+    if ((horizontal ? overflow.x : overflow.y) <= 0) return;
     event.preventDefault();
     const step = event.shiftKey ? 0.1 : 0.02;
     state.previewFocus = helpers.nudgeCropFocus(
