@@ -143,7 +143,7 @@ def test_preview_markup_and_responsive_crop_styles_are_declared() -> None:
 
     assert re.search(r'<section id="preview-panel"[^>]*\bhidden\b', html)
     assert 'value="original"' in html
-    for ratio in ("16:9", "4:5", "2:3", "1:1", "9:16"):
+    for ratio in ("16:9", "4:3", "4:5", "3:4", "2:3", "1:1", "9:16"):
         assert f'value="{ratio}"' in html
     assert 'value="fit" checked' in html
     assert 'value="crop"' in html
@@ -291,7 +291,9 @@ const result = {{
     original: helpers.previewAspectRatio('original', 1080, 1920),
     originalFallback: helpers.previewAspectRatio('original', 0, NaN),
     wide: helpers.previewAspectRatio('16:9', 1, 1),
+    standardLandscape: helpers.previewAspectRatio('4:3', 1, 1),
     portrait: helpers.previewAspectRatio('4:5', 1, 1),
+    standardPortrait: helpers.previewAspectRatio('3:4', 1, 1),
     tall: helpers.previewAspectRatio('2:3', 1, 1),
     square: helpers.previewAspectRatio('1:1', 1, 1),
     story: helpers.previewAspectRatio('9:16', 1, 1),
@@ -312,6 +314,8 @@ const result = {{
   ],
   finalize: {{
     original: helpers.previewFinalizePayload('original', 'crop', {{ x: 0.2, y: 0.8 }}),
+    standardLandscape: helpers.previewFinalizePayload('4:3', 'fit', {{ x: 0.1, y: 0.9 }}),
+    standardPortrait: helpers.previewFinalizePayload('3:4', 'crop', {{ x: 0.2, y: 0.8 }}),
     crop: helpers.previewFinalizePayload('9:16', 'crop', {{ x: 0.25, y: 0.75 }}),
     safe: helpers.previewFinalizePayload('bad', 'bad', {{ x: Infinity, y: -1 }}),
   }},
@@ -346,7 +350,9 @@ process.stdout.write(JSON.stringify(result));
             "original": 0.5625,
             "originalFallback": 1.7777777777777777,
             "wide": 1.7777777777777777,
+            "standardLandscape": 1.3333333333333333,
             "portrait": 0.8,
+            "standardPortrait": 0.75,
             "tall": 0.6666666666666666,
             "square": 1,
             "story": 0.5625,
@@ -360,6 +366,12 @@ process.stdout.write(JSON.stringify(result));
         "resync": [True, False, False, False, True, False],
         "finalize": {
             "original": {"ratio": "original", "mode": None, "focus_x": 0.2, "focus_y": 0.8},
+            "standardLandscape": {
+                "ratio": "4:3", "mode": "fit", "focus_x": 0.1, "focus_y": 0.9
+            },
+            "standardPortrait": {
+                "ratio": "3:4", "mode": "crop", "focus_x": 0.2, "focus_y": 0.8
+            },
             "crop": {"ratio": "9:16", "mode": "crop", "focus_x": 0.25, "focus_y": 0.75},
             "safe": {"ratio": "original", "mode": None, "focus_x": 0, "focus_y": 0},
         },
