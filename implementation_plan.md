@@ -86,12 +86,12 @@ Tool tự nhận diện nền tảng, cảnh báo video đã từng tải và qu
 - [x] Mỗi nền tảng tải thành công ít nhất một video công khai thực tế.
 - [x] File đầu ra là MP4 có âm thanh và độ phân giải không vượt 1080p.
 - [x] Link rút gọn, link chia sẻ và link có tracking của cùng video bị nhận là trùng.
-- [ ] Video đã tải hiển thị cảnh báo trước khi tải media; xác nhận tải lại tạo file
+- [x] Video đã tải hiển thị cảnh báo trước khi tải media; xác nhận tải lại tạo file
   và record mới dù bản cũ ở `Bank`, `Used` hoặc `missing`.
-- [ ] Instagram `/p/` chứa đúng một video công khai tải và preview thành công; bài
+- [x] Instagram `/p/` chứa đúng một video công khai tải và preview thành công; bài
   ảnh và carousel bị từ chối.
-- [ ] Preview phát video thật, hỗ trợ sáu tỷ lệ, hai chế độ framing và kéo vùng crop.
-- [ ] File framing cuối là MP4 H.264/AAC, đúng tỷ lệ và không vượt 1080-class.
+- [x] Preview phát video thật, hỗ trợ sáu tỷ lệ, hai chế độ framing và kéo vùng crop.
+- [x] File framing cuối là MP4 H.264/AAC, đúng tỷ lệ và không vượt 1080-class.
 - [x] Video tải thất bại có thể được thử lại.
 - [x] Thư mục và database còn nguyên sau khi recreate/restart container.
 - [x] Chuyển nhiều video giữa `Bank` và `Used` hoạt động và báo riêng từng lỗi.
@@ -485,7 +485,7 @@ Công việc chỉ được coi là hoàn thành khi:
 | 7 | Preview API và HTTP Range an toàn | Hoàn tất | `47a7bfc`, `c123ca8`, `adec7d4`, `18e905b`, `eeffba3`; review đặc tả và chất lượng đều đạt; API `80 passed, 3 skipped`; full suite `452 passed, 13 skipped` |
 | 8 | Markup/CSS preview và crop helper | Hoàn tất | `e56909d`, `03eaefa`, `6f5cbfb`, `816f5dd`; review đặc tả và chất lượng đều đạt; Chromium đo đủ tỷ lệ/viewport; UI `9 passed`; full suite `455 passed, 13 skipped` |
 | 9 | UI orchestration và xác nhận tải lại | Hoàn tất | `fac4f1b`, `681c1d8`, `cd8b4cc`, `e558bef`, `67b4427`, `12aa10c`, `27f9bbf`, `ac7ee0c`, `a53f884`; hai review đạt; full suite `523 passed, 13 skipped` |
-| 10 | Regression, Docker và live smoke | Sẵn sàng triển khai | Task 0-9 đã hoàn tất và qua đủ hai review |
+| 10 | Regression, Docker và live smoke | Hoàn tất với concerns | `523 passed, 13 skipped`; Docker live `2 passed`; production `/p/` tạo record 2/copy 1 và record 3/copy 2; TikTok/YouTube bị external challenge; hai acceptance Windows còn mở |
 
 ### Cổng kiểm soát bắt buộc cho từng task
 
@@ -503,9 +503,9 @@ Nếu reviewer phát hiện lỗi Critical/Important, cùng implementer của ta
 chạy lại test và được review lại trước khi tiếp tục. Task kế tiếp không được chạy
 song song với task đang triển khai hoặc đang sửa sau review.
 
-**Bước tiếp theo hiện tại:** commit riêng thay đổi tracker Task 9, sau đó giao Task
-10 cho một implementer mới. Task 10 bắt đầu bằng cập nhật README/live-smoke rồi
-chạy full regression, Docker build/recreate và smoke test trên thư viện thật.
+**Bước tiếp theo hiện tại:** Task 10 implementer đã hoàn tất phần triển khai và
+commit tài liệu nghiệm thu. Controller tiếp tục Step 12-14: review đặc tả, review
+chất lượng toàn repository, verification cuối và đóng nhánh.
 
 ### Trình tự thực hiện phần còn lại
 
@@ -2481,14 +2481,16 @@ backend singleton preview và localStorage best-effort.
 
 ### Task 10: Regression, Docker và live smoke trên thư viện thật
 
-**Trạng thái:** Sẵn sàng triển khai. Task 0-9 đã hoàn tất và qua đủ hai cổng review.
+**Trạng thái:** Hoàn tất với concerns. Phần production/live đã xong; TikTok và
+YouTube bị response bên ngoài, còn FolderBrowserDialog và đăng nhập Windows cần
+thao tác người dùng.
 
 **Files:**
 - Modify: `README.md`
 - Modify: `docs/live-smoke-2026-08-24.md`
 - Modify: `implementation_plan.md`
 
-- [ ] **Step 1: Cập nhật tài liệu hành vi mới**
+- [x] **Step 1: Cập nhật tài liệu hành vi mới**
 
 README phải nói rõ:
 
@@ -2498,7 +2500,7 @@ README phải nói rõ:
 - Link trùng hỏi xác nhận và tạo file mới.
 - Preview tạm tự dọn sau một giờ hoặc khi restart.
 
-- [ ] **Step 2: Chạy toàn bộ automated verification**
+- [x] **Step 2: Chạy toàn bộ automated verification**
 
 Run:
 
@@ -2512,7 +2514,7 @@ git diff --check
 
 Expected: tất cả tests PASS; chỉ các skip phụ thuộc FFmpeg/Node/Docker được ghi rõ bởi pytest.
 
-- [ ] **Step 3: Build image và chạy Docker system tests**
+- [x] **Step 3: Build image và chạy Docker system tests**
 
 Run:
 
@@ -2523,7 +2525,7 @@ docker compose -p local-video-downloader build app
 
 Expected: Docker tests PASS và image build không lỗi.
 
-- [ ] **Step 4: Recreate deployment localhost hiện tại**
+- [x] **Step 4: Recreate deployment localhost hiện tại**
 
 Run:
 
@@ -2547,7 +2549,7 @@ Invoke-RestMethod http://127.0.0.1:34567/health
 Expected: bind host trỏ đúng thư mục thật vào `/library`, restart policy là
 `unless-stopped`, chỉ expose `127.0.0.1:34567` và health trả `status=ok`.
 
-- [ ] **Step 5: Live smoke Instagram `/p/`**
+- [x] **Step 5: Live smoke Instagram `/p/`**
 
 Dùng URL:
 
@@ -2563,7 +2565,7 @@ Thực hiện:
 4. Xác nhận `Bank/` có hai file/dòng riêng và database có cùng video ID với `copy_number` 1 và 2.
 5. Chuyển một bản sang `Used/`, xác nhận bản còn lại vẫn ở `Bank/`.
 
-- [ ] **Step 6: Probe hai file đầu ra**
+- [x] **Step 6: Probe hai file đầu ra**
 
 Lấy đúng hai path mới nhất từ SQLite rồi probe từng file, không dùng glob:
 
@@ -2584,7 +2586,7 @@ Expected:
 Expected: `$videoPaths.Count` bằng `2`; cả hai path được lấy từ database và nằm dưới
 `Bank/` hoặc `Used/`.
 
-- [ ] **Step 7: Regression ba nền tảng**
+- [x] **Step 7: Regression ba nền tảng**
 
 Kiểm tra một lượt prepare/preview/cancel hoặc finalize với các URL đã ghi nhận:
 
@@ -2596,7 +2598,7 @@ YouTube:  https://www.youtube.com/shorts/18NGQq7p3LY
 
 Nếu TikTok gặp JS challenge bên ngoài, ghi nguyên error vào live-smoke; không thêm cookie, proxy, login hoặc dịch vụ tải phụ.
 
-- [ ] **Step 8: Kiểm tra UI desktop và mobile**
+- [x] **Step 8: Kiểm tra UI desktop và mobile**
 
 Tại `http://127.0.0.1:34567`:
 
@@ -2621,11 +2623,42 @@ nhận Docker Desktop tự khởi động sau đăng nhập, container
 Nếu người dùng chưa muốn sign out/restart, ghi rõ đây là acceptance thủ công duy
 nhất còn mở; không suy diễn từ kiểm tra restart Docker Desktop đã có.
 
-- [ ] **Step 10: Ghi bằng chứng và đánh dấu acceptance**
+- [x] **Step 10: Ghi bằng chứng và đánh dấu acceptance**
 
 Cập nhật `docs/live-smoke-2026-08-24.md` với URL, preview state, hai record ID/copy number, file path, ffprobe output tóm tắt, Bank/Used move và container health. Đánh dấu các checkbox Phase 7 trong mục 3 và mục này dựa trên bằng chứng thực tế, không dựa trên cấu hình dự kiến.
 
-- [ ] **Step 11: Commit tài liệu nghiệm thu**
+**Bằng chứng thực tế 2026-08-25:**
+
+- Automated: `523 passed, 13 skipped, 1 warning` trong `118.14s`; final
+  pre-commit lặp lại cùng count trong `130.27s`;
+  `compileall`, `pip check`, `node --check` và `git diff --check` exit `0`.
+  Docker system/bind chạy với `RUN_DOCKER_TESTS=1`: `2 passed`; image build exit
+  `0`.
+- Production project `local-video-downloader`: container
+  `local-video-downloader-app-1` healthy; bind
+  `C:/Workspaces/video/_downloaded:/library:rw`; restart `unless-stopped`; port
+  duy nhất `127.0.0.1:34567 -> 8000`; health HTTP `200`, `status=ok`.
+- Baseline thư viện có record 1 `DMjtH-2pTln`, không có `DT9-OHYE-In`. Sau live
+  smoke có đúng record 2/copy 1 ở
+  `Bank/instagram_DT9-OHYE-In_Video by say_hey_meowverse__lvdl_2c32fb41b2c64b579cc67611afbcf3ab.mp4`
+  và record 3/copy 2 ở
+  `Used/instagram_DT9-OHYE-In_Video by say_hey_meowverse__lvdl_59ef9e3fafa24a05a3092d33f01f9ea2.mp4`.
+- Record 2 là `9:16 crop` focus cuối `0%,50%`: MP4, H.264 High `yuv420p`
+  `1080x1920`, AAC HE-AAC stereo 44.1 kHz, `21,084,590` byte. Record 3 là
+  `1:1 fit`: MP4, H.264 High `yuv420p` `1080x1080`, AAC HE-AAC stereo 44.1 kHz,
+  `10,720,962` byte. Cả hai duration `43.004` giây.
+- Preview nguồn thật đạt `readyState=4`; duplicate hiện đúng một confirm; Arrow,
+  Shift+Arrow và drag thay đổi focus; drag chừa đúng `52px` native controls.
+  Mobile `390x844` không tràn ngang, ratio/mode một cột; console `0` warning/error.
+- Instagram Reel `CDUMkliABpa` preview/play/cancel pass. TikTok
+  `7675417576897252639` gặp `Unable to extract universal data for rehydration`;
+  YouTube `18NGQq7p3LY` gặp `Sign in to confirm you’re not a bot`. Không thêm
+  cookie, login, proxy, retry production hoặc fallback bên thứ ba.
+- Folder picker đã thử trong bản sao `%TEMP%` và không target được common dialog;
+  process/thư mục tạm đã dọn, hash `.env` production không đổi. Không có ủy quyền
+  sign out/restart Windows, nên Step 9 và hai acceptance Windows tương ứng vẫn mở.
+
+- [x] **Step 11: Commit tài liệu nghiệm thu**
 
 ```powershell
 git add README.md docs/live-smoke-2026-08-24.md implementation_plan.md

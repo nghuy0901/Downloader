@@ -1,6 +1,6 @@
 # Local Video Downloader
 
-Local Video Downloader là công cụ chạy ngay trên máy Windows của bạn để tải **một video công khai mỗi lần** từ TikTok, Instagram Reel hoặc YouTube/YouTube Shorts. Ứng dụng chỉ mở tại `127.0.0.1` (localhost), không có tài khoản và không cho máy khác trong mạng truy cập.
+Local Video Downloader là công cụ chạy ngay trên máy Windows của bạn để tải **một video công khai mỗi lần** từ TikTok, Instagram Reel hoặc bài `/p/` chứa một video, và YouTube/YouTube Shorts. Ứng dụng chỉ mở tại `127.0.0.1` (localhost), không có tài khoản và không cho máy khác trong mạng truy cập.
 
 ## Giới hạn cần biết trước
 
@@ -40,13 +40,15 @@ Sau lần thiết lập đầu, container dùng chính sách `restart: unless-st
 ## 3. Sử dụng giao diện
 
 1. Mở URL mà `setup.ps1` đã in. Nếu quên URL, mở file `.env` và xem số ở dòng `APP_PORT=...`, rồi truy cập `http://127.0.0.1:<số đó>`.
-2. Dán một URL TikTok, Instagram Reel, YouTube hoặc YouTube Shorts công khai vào ô tải xuống.
-3. Nhấn **Tải xuống** và chờ các bước kiểm tra, tải và xử lý MP4 hoàn tất. Mỗi lúc chỉ có một lượt tải đang hoạt động.
-4. Video mới xuất hiện trong tab **Bank**.
-5. Chọn một hoặc nhiều video bằng checkbox rồi chuyển sang **Used** khi đã sử dụng. Có thể chuyển video từ **Used** về **Bank**.
-6. Bấm thumbnail hoặc tiêu đề để mở trình phát video.
+2. Dán một URL TikTok, Instagram Reel, bài Instagram `/p/` chứa một video, YouTube hoặc YouTube Shorts công khai vào ô tải xuống.
+3. Nhấn **Tải xuống**. Ứng dụng tải một bản nguồn tạm để bạn phát preview thật trước khi lưu vào thư viện.
+4. Chọn tỷ lệ **Original**, **16:9**, **4:5**, **2:3**, **1:1** hoặc **9:16**. Với tỷ lệ không phải Original, chọn **Fit** để giữ toàn bộ khung hình hoặc **Crop** để lấp đầy khung; ở chế độ Crop có thể kéo hoặc dùng phím mũi tên để đổi điểm lấy nét.
+5. Nhấn **Lưu vào Bank** và chờ xử lý MP4 hoàn tất. Mỗi lúc chỉ có một lượt preview/tải đang hoạt động.
+6. Video mới xuất hiện trong tab **Bank**.
+7. Chọn một hoặc nhiều video bằng checkbox rồi chuyển sang **Used** khi đã sử dụng. Có thể chuyển video từ **Used** về **Bank**.
+8. Bấm thumbnail hoặc tiêu đề để mở trình phát video.
 
-Ứng dụng ghi nhớ video theo nền tảng và ID video. Dán lại biến thể khác của cùng một video vẫn được báo là trùng. Nếu bạn xóa file bằng File Explorer, lịch sử vẫn giữ lại và tiếp tục chặn tải lại.
+Ứng dụng ghi nhớ video theo nền tảng và ID video. Dán lại biến thể khác của cùng một video sẽ hiện đúng một cảnh báo xác nhận; nếu tiếp tục, ứng dụng tạo một file và một record mới thay vì ghi đè bản cũ. Nếu bạn xóa file bằng File Explorer, lịch sử vẫn được giữ lại. Bản preview tạm chưa lưu tự dọn sau một giờ hoặc khi ứng dụng/container khởi động lại.
 
 ## 4. Thư mục Bank, Used và .downloader
 

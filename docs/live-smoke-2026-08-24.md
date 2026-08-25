@@ -334,3 +334,100 @@ Xác minh sau fix:
 - Browser live hiển thị Bank 0/Used 0, Settings có
   `C:/Workspaces/video/_downloaded`; console không có warning/error.
 - Docker Desktop `AutoStart=true` vẫn được giữ nguyên.
+
+## Task 10 - Preview framing trên deployment production (2026-08-25)
+
+Trạng thái: **DONE_WITH_CONCERNS**. Luồng Instagram `/p/`, preview thật, framing,
+duplicate copy, move và probe file đều pass trên thư viện thật. Instagram Reel
+regression pass; TikTok và YouTube bị chặn bởi response bên ngoài tại thời điểm
+chạy. Hai acceptance Windows cần thao tác người dùng vẫn để mở.
+
+### Automated, Docker và container
+
+- Full suite: `523 passed, 13 skipped, 1 warning` trong `118.14s`; lượt final
+  pre-commit lặp lại cùng count trong `130.27s`. Cảnh báo duy nhất là
+  `StarletteDeprecationWarning` từ dependency `fastapi.testclient`.
+- `compileall`, `pip check` (`No broken requirements found`),
+  `node --check app/static/app.js` và `git diff --check`: exit `0`.
+- Docker system/bind tests được chạy lại với `RUN_DOCKER_TESTS=1`: `2 passed`.
+  Lượt không bật biến điều kiện trước đó chỉ xác nhận đúng hai skip gate.
+- `docker compose -p local-video-downloader build app` và
+  `up -d --build --wait --wait-timeout 120` đều exit `0`.
+- `local-video-downloader-app-1` ở trạng thái `healthy`; Compose project là
+  `local-video-downloader`. `docker inspect` trả bind
+  `C:/Workspaces/video/_downloaded:/library:rw`, restart policy
+  `unless-stopped`; `docker port` chỉ trả `8000/tcp -> 127.0.0.1:34567`.
+  `GET http://127.0.0.1:34567/health` trả HTTP `200` và `{"status":"ok"}`.
+- Trước recreate, production có đúng record 1 (`DMjtH-2pTln`) và chưa có
+  `DT9-OHYE-In`. Migration thêm `copy_number=1` giữ nguyên record cũ. SHA-256
+  video cũ vẫn là
+  `7F51D8AD15212A4E86BF0E99A6CCECD43066A3FF62A29871A1BFC4C797C4D6A1`;
+  thumbnail cũ vẫn là
+  `8D2A9DE7FC5DE1EDF2880A1D7C78198BA0C0CBA5E6A70F99CA1FAC47C32C2E77`
+  cả sau recreate và sau live smoke.
+
+### Instagram `/p/` và hai bản framing mới
+
+URL: `https://www.instagram.com/p/DT9-OHYE-In/`; platform video ID
+`DT9-OHYE-In`; title `Video by say_hey_meowverse`.
+
+- Preview nguồn thật đạt `readyState=4`, `error=null`, `1080x1920`, duration
+  `43.00322` giây. Native controls được dùng bằng phím Space; `currentTime` tăng
+  từ `0` lên `1.68021` giây.
+- Bản đầu chọn `9:16`, `crop`. Arrow đổi focus ngang `50% -> 52%`;
+  `Shift+ArrowLeft` đổi `52% -> 42% -> 32%`; drag trong lớp crop đưa focus cuối
+  về `0%, 50%`, rõ ràng lệch tâm. Lớp drag kết thúc đúng `52px` phía trên đáy
+  video, không che native controls.
+- Dán lại cùng URL hiện đúng một confirm JavaScript. Sau khi accept, kiểm tra lại
+  không có dialog thứ hai. Bản thứ hai chọn `1:1`, `fit` (`Giữ toàn bộ`).
+- Database sau hai lượt có đúng hai record mới liên tiếp; không tạo record cho các
+  preview regression bị hủy/thất bại:
+
+| Record | Copy | Framing | Trạng thái/path cuối | Kích thước DB | Dung lượng |
+| ---: | ---: | --- | --- | --- | ---: |
+| 2 | 1 | `9:16 crop`, focus `0%,50%` | `bank` - `Bank/instagram_DT9-OHYE-In_Video by say_hey_meowverse__lvdl_2c32fb41b2c64b579cc67611afbcf3ab.mp4` | 1080x1920 | 21,084,590 byte |
+| 3 | 2 | `1:1 fit` | `used` - `Used/instagram_DT9-OHYE-In_Video by say_hey_meowverse__lvdl_59ef9e3fafa24a05a3092d33f01f9ea2.mp4` | 1080x1080 | 10,720,962 byte |
+
+Record 3 được chọn trong UI và chuyển sang Used; UI sau move hiển thị `Bank 2` và
+`Used 1`, trong đó record 2 vẫn ở Bank cùng record production cũ.
+
+Hai path trên được đọc trực tiếp từ SQLite theo ID/copy number, không dùng glob.
+`ffprobe`:
+
+- Record 2: MP4 (`mov,mp4,m4a,3gp,3g2,mj2`), H.264 High, `yuv420p`,
+  `1080x1920`, AAC HE-AAC stereo 44.1 kHz, duration `43.004`, SHA-256
+  `5F591E82CEF14C04DA97A259CD55C5D18DE56828C6CE3164917A974C15C1D2D2`.
+- Record 3: MP4 (`mov,mp4,m4a,3gp,3g2,mj2`), H.264 High, `yuv420p`,
+  `1080x1080`, AAC HE-AAC stereo 44.1 kHz, duration `43.004`, SHA-256
+  `CAB7B2112A4634CC628FFCF0F54E1D4D471F118F2DE6DEF2D05D0462DC0D16F7`.
+
+### Regression nguồn công khai và UI
+
+- Instagram Reel `https://www.instagram.com/reel/CDUMkliABpa/`: preview pass,
+  `readyState=4`, `error=null`, playback `currentTime=0.739813`, duration
+  `13.504`, `720x1280`; sau đó cancel thành công.
+- TikTok `7675417576897252639`: fail ở metadata với error yt-dlp chính xác
+  `Unable to extract universal data for rehydration`. Không thêm cookie, login,
+  proxy, production retry hoặc downloader fallback.
+- YouTube Short `18NGQq7p3LY`: fail ở metadata với error yt-dlp
+  `Sign in to confirm you’re not a bot. Use --cookies-from-browser or --cookies
+  for the authentication.` Không cung cấp cookie/login theo đúng phạm vi public-only.
+- Desktop: preview nằm trong panel; native controls phát được; lớp drag chừa đúng
+  `52px` controls. Mobile override `390x844` có CSS client width `375`,
+  `scrollWidth=375`, video nằm trong viewport, frame nằm trong panel và ratio/mode
+  xếp một cột. Native controls mobile phát được tới `currentTime=0.832653`.
+- Keyboard Arrow và Shift+Arrow thay đổi focus; Escape đóng Settings
+  (`visible: true -> false`). Browser console có `0` warning/error.
+
+### Hai acceptance Windows còn mở
+
+- Folder picker được thử lại trong project và thư viện `%TEMP%` cô lập, không
+  truyền `-LibraryRoot`, chạy `setup.ps1 -SkipDocker -SkipBrowser`. Process
+  PowerShell vẫn chạy và chưa tạo `.env`, tức đang chờ `FolderBrowserDialog`,
+  nhưng dialog không xuất hiện trong danh sách app/window mà Computer Use có thể
+  target. Process được dừng; project/library tạm được chuyển vào Recycle Bin.
+  SHA-256 `.env` production trước/sau đều là
+  `468C4A03A61891B60A3EF4CEBECD667F1010C98013E68CDA2D7EAA468071C889`.
+- Không có ủy quyền sign out/restart Windows trong lượt này. Acceptance Docker
+  Desktop tự mở sau một lần đăng nhập Windows mới vẫn **pending**; bằng chứng
+  restart Docker Desktop trước đó không được dùng thay thế.
