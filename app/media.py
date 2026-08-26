@@ -195,9 +195,7 @@ def render_media(
         dimensions_compatible = _within_cap(source_probe) and not (
             source_probe.width % 2 or source_probe.height % 2
         )
-        pixels_compatible = (
-            source_probe.pixel_format == "yuv420p" and source_probe.bit_depth in {None, 8}
-        )
+        pixels_compatible = _compatible_pixels(source_probe)
         video_compatible = (
             source_probe.video_codec == "h264" and dimensions_compatible and pixels_compatible
         )
@@ -353,12 +351,15 @@ def _valid_result(result: MediaProbe) -> bool:
     return (
         "mp4" in result.container.split(",")
         and result.video_codec == "h264"
-        and result.pixel_format == "yuv420p"
-        and result.bit_depth in {None, 8}
+        and _compatible_pixels(result)
         and _within_cap(result)
         and result.has_audio
         and result.audio_codec == "aac"
     )
+
+
+def _compatible_pixels(probe: MediaProbe) -> bool:
+    return probe.pixel_format in {"yuv420p", "yuvj420p"} and probe.bit_depth in {None, 8}
 
 
 def _target_dimensions(probe: MediaProbe) -> tuple[int, int]:

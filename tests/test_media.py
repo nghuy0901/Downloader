@@ -455,6 +455,32 @@ def test_normalize_media_rejects_successful_ffmpeg_output_without_audio(tmp_path
     assert output.read_bytes() == b"silent"
 
 
+def test_normalize_media_copies_h264_yuvj420p_as_browser_compatible(tmp_path: Path) -> None:
+    source = tmp_path / "source.mp4"
+    output = tmp_path / "normalized.mp4"
+    source.write_bytes(b"source")
+    compatible = probe_json(
+        codec="h264", width=720, height=1280, audio="aac",
+        container="mov,mp4,m4a,3gp,3g2,mj2", pixel_format="yuvj420p",
+        bit_depth=8,
+    )
+    calls: list[list[str]] = []
+
+    def runner(args: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        calls.append(args)
+        if args[0] == "ffprobe":
+            return subprocess.CompletedProcess(args, 0, compatible, "")
+        output.write_bytes(b"normalized")
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    result = normalize_media(source, output, runner=runner)
+
+    ffmpeg_args = next(args for args in calls if args[0] == "ffmpeg")
+    assert ffmpeg_args[ffmpeg_args.index("-c:v") + 1] == "copy"
+    assert result.probe.pixel_format == "yuvj420p"
+    assert result.probe.bit_depth == 8
+
+
 @pytest.mark.parametrize(
     ("pixel_format", "bit_depth"),
     [("yuv444p", 8), ("yuv420p10le", 10)],
