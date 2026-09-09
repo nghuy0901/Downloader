@@ -1,5 +1,56 @@
 # Local Video Downloader
 
+Công cụ tải và quản lý video công khai chạy cục bộ trên Windows, đóng gói bằng Docker. Ứng dụng có giao diện web tại localhost và lưu thư viện video trực tiếp vào thư mục bạn chọn.
+
+## Tính năng chính
+
+- Tải video công khai từ TikTok, Instagram Reel/bài có video và YouTube/YouTube Shorts.
+- Xem preview trước khi lưu, chọn tỷ lệ khung hình và chế độ crop.
+- Quản lý video theo hai trạng thái `Bank` và `Used`.
+- Lưu metadata, thumbnail và lịch sử tải trong thư viện cục bộ.
+- Chỉ bind vào `127.0.0.1`, không mở dịch vụ cho các máy khác trong mạng.
+
+## Công nghệ
+
+- Python 3.13, FastAPI và Uvicorn
+- `yt-dlp` để tải nội dung
+- FFmpeg để xử lý video
+- Docker Compose để chạy ứng dụng nhất quán trên Windows
+
+## Chạy nhanh
+
+Yêu cầu Docker Desktop đang chạy trên Windows 10/11:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\setup.ps1
+```
+
+Script sẽ hỏi thư mục lưu thư viện, khởi động container và mở URL localhost. Hướng dẫn sử dụng, sao lưu, cập nhật và xử lý sự cố nằm ở các phần bên dưới.
+
+## Phát triển
+
+Cài Python 3.13, sau đó cài dependency phát triển và chạy test:
+
+```powershell
+py -3.13 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements-dev.lock
+python -m pytest
+```
+
+Cấu trúc chính:
+
+```text
+app/       API, job queue, database, downloader và giao diện web
+tests/     Test tự động
+docs/      Ghi chú thiết kế, kế hoạch và log kiểm thử
+setup.ps1  Script thiết lập trên Windows
+```
+
+## Lưu ý về quyền sử dụng
+
+Chỉ tải nội dung mà bạn có quyền tải và sử dụng. Ứng dụng không vượt qua đăng nhập, nội dung riêng tư, DRM, giới hạn vùng, giới hạn tuổi hoặc rate limit của nền tảng.
+
 Local Video Downloader là công cụ chạy ngay trên máy Windows của bạn để tải **một video công khai mỗi lần** từ TikTok, Instagram Reel hoặc bài `/p/` chứa một video, và YouTube/YouTube Shorts. Ứng dụng chỉ mở tại `127.0.0.1` (localhost), không có tài khoản và không cho máy khác trong mạng truy cập.
 
 ## Giới hạn cần biết trước
