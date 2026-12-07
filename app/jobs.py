@@ -820,7 +820,7 @@ def map_job_error(error: Exception) -> JobFailure:
     if isinstance(error, UnsupportedUrlError) or "unsupported url" in text:
         return JobFailure(
             "unsupported",
-            "Use one supported public TikTok, Instagram Reel, or YouTube video link.",
+            "Use one supported public TikTok, Instagram Reel, YouTube, or Pinterest video link.",
             error,
         )
     if any(term in text for term in ("private", "log in", "login", "sign in", "cookies")):

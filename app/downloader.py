@@ -3,13 +3,19 @@
 from collections.abc import Callable, Iterator
 from copy import copy
 from dataclasses import dataclass, field
+from functools import partial
 from http.cookiejar import Cookie
 from pathlib import Path
 from threading import Lock
 from typing import Any
+from urllib.error import HTTPError
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 from weakref import ReferenceType, ref
 
 import yt_dlp
+
+from app.platforms import UnsupportedUrlError, classify_url
 
 
 class MetadataExtractionError(RuntimeError):
@@ -83,11 +89,47 @@ def _take_download_cookies(metadata: MediaMetadata) -> tuple[Cookie, ...]:
     return entry[1]
 
 
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _resolve_pinterest_short_url(url: str) -> str:
+    hint = classify_url(url)
+    if hint.platform != "pinterest" or hint.video_id is not None:
+        raise MetadataExtractionError("Expected a Pinterest short URL")
+    code = urlsplit(hint.normalized_url).path[1:]
+    request = Request(
+        f"https://api.pinterest.com/url_shortener/{code}/redirect/",
+        method="HEAD",
+    )
+    try:
+        with build_opener(_NoRedirect()).open(request, timeout=8):
+            raise MetadataExtractionError("Pinterest did not return a Pin link")
+    except HTTPError as error:
+        with error:
+            if error.code not in {301, 302, 303, 307, 308}:
+                raise MetadataExtractionError("The Pinterest short link is unavailable", cause=error) from error
+            target = error.headers.get("Location", "")
+    try:
+        destination = classify_url(target)
+    except UnsupportedUrlError as error:
+        raise MetadataExtractionError("The Pinterest short link did not resolve to a Pin") from error
+    if destination.platform != "pinterest" or destination.video_id is None:
+        raise MetadataExtractionError("The Pinterest short link did not resolve to a Pin")
+    return destination.normalized_url
+
+
 def extract_metadata(url: str) -> MediaMetadata:
     """Extract one video's metadata without downloading media or playlists."""
     try:
-        with yt_dlp.YoutubeDL({"noplaylist": True, "quiet": True, "no_warnings": True}) as client:
-            info = client.extract_info(url, download=False)
+        host = urlsplit(url).hostname
+        options = {"noplaylist": True, "quiet": True, "no_warnings": True}
+        if host in {"pin.it", "www.pinterest.com", "pinterest.com"}:
+            options["allowed_extractors"] = ["Pinterest"]
+        extraction_url = _resolve_pinterest_short_url(url) if host == "pin.it" else url
+        with yt_dlp.YoutubeDL(options) as client:
+            info = client.extract_info(extraction_url, download=False)
             if not isinstance(info, dict):
                 raise MetadataExtractionError("The link did not resolve to a video")
             _validate_single_video_info(info)
@@ -152,7 +194,7 @@ def _copy_info_containers(
     return value
 
 
-def select_download_formats(context: dict[str, Any]) -> Iterator[dict[str, Any]]:
+def select_download_formats(context: dict[str, Any], *, pinterest_source: bool = False) -> Iterator[dict[str, Any]]:
     """Select one bounded source, preferring browser-compatible codecs and containers."""
     formats = context.get("formats") or []
     videos = [item for item in formats if _is_video(item) and _within_resolution_cap(item)]
@@ -163,6 +205,18 @@ def select_download_formats(context: dict[str, Any]) -> Iterator[dict[str, Any]]
     video_only = [item for item in videos if item.get("acodec") in (None, "none")]
     best_progressive = max(progressive, key=_video_score) if progressive else None
     if not audios:
+        if best_progressive is None and pinterest_source:
+            # Pinterest's direct MP4 often omits codec metadata. FFprobe
+            # verifies the actual video and audio after it is downloaded.
+            direct = [
+                item for item in videos
+                if item.get("acodec") is None
+                and item.get("protocol") == "https"
+                and item.get("ext") == "mp4"
+            ]
+            if direct:
+                yield max(direct, key=_video_score)
+                return
         if best_progressive is None:
             raise MediaDownloadError("No audio format is available for this video")
         yield best_progressive
@@ -223,12 +277,13 @@ def _download_media(
     postprocessor_hook: Callable[[dict[str, Any]], None] | None = None,
     client_factory: Callable[[dict[str, Any]], Any] | None = None,
 ) -> Path:
+    pinterest_source = urlsplit(url).hostname in {"www.pinterest.com", "pinterest.com"}
     job_dir.mkdir(parents=True, exist_ok=True)
     options: dict[str, Any] = {
         "noplaylist": True,
         "quiet": True,
         "no_warnings": True,
-        "format": select_download_formats,
+        "format": partial(select_download_formats, pinterest_source=True) if pinterest_source else select_download_formats,
         "outtmpl": str(job_dir / "%(id)s.%(ext)s"),
         "progress_hooks": [progress_hook] if progress_hook else [],
         "postprocessor_hooks": [postprocessor_hook] if postprocessor_hook else [],
@@ -278,7 +333,7 @@ def _platform(info: dict[str, Any]) -> str:
     for name in names:
         if not isinstance(name, str):
             continue
-        platform = {"tiktok": "tiktok", "instagram": "instagram", "youtube": "youtube"}.get(name.lower())
+        platform = {"tiktok": "tiktok", "instagram": "instagram", "youtube": "youtube", "pinterest": "pinterest"}.get(name.lower())
         if platform is not None:
             return platform
     raise MetadataExtractionError("The link resolved to an unsupported platform")

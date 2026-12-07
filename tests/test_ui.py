@@ -37,12 +37,12 @@ def test_root_serves_vietnamese_ui_and_static_assets(tmp_path: Path) -> None:
     assert index.headers["content-type"].startswith("text/html")
     assert index.headers["cache-control"] == "no-cache"
     assert '<html lang="vi">' in index.text
-    assert 'src="/static/ui_helpers.js"' in index.text
-    assert 'src="/static/app.js"' in index.text
-    assert 'href="/static/app.css"' in index.text
+    assert 'src="/static/ui_helpers.js?v=pinterest-1"' in index.text
+    assert 'src="/static/app.js?v=pinterest-1"' in index.text
+    assert 'href="/static/app.css?v=pinterest-1"' in index.text
     assert 'href="/static/favicon.svg"' in index.text
     assert "Kho video" in index.text
-    assert "Liên kết TikTok, video Instagram hoặc YouTube" in index.text
+    assert "Liên kết video TikTok, Instagram, YouTube hoặc Pinterest" in index.text
     assert "Instagram Reel" not in index.text
     assert 'aria-controls="library-content"' in index.text
     assert 'role="tabpanel"' in index.text
@@ -344,7 +344,7 @@ process.stdout.write(JSON.stringify(result));
             "preview_state": "Video đang ở bước khác nên chưa thể thực hiện thao tác này.",
             "preview_unavailable": "Không đọc được video xem trước.",
             "single_video_required": "Liên kết phải là một bài công khai chứa đúng một video.",
-            "unsupported": "Liên kết này không thuộc TikTok, video Instagram hoặc YouTube.",
+            "unsupported": "Liên kết này không thuộc TikTok, Instagram, YouTube hoặc Pinterest.",
         },
         "aspects": {
             "original": 0.5625,

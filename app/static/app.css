@@ -147,6 +147,7 @@ main { display: grid; gap: 2rem; padding: 2rem 0; }
 }
 .platform-badge[data-platform="instagram"] { color: #9d321c; background: #fae3d7; }
 .platform-badge[data-platform="tiktok"] { color: #172036; background: #dceeed; }
+.platform-badge[data-platform="pinterest"] { color: #9a1835; background: #f9e1e8; }
 .platform-badge.is-neutral { color: var(--muted); background: transparent; }
 
 form label, .filters label > span { display: block; margin-bottom: 0.45rem; font-weight: 800; font-size: 0.82rem; }

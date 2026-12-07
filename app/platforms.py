@@ -57,6 +57,18 @@ def classify_url(url: str) -> PlatformHint:
                 return _hint("youtube", host, f"/watch?v={video_ids[0]}", video_ids[0])
         if len(path) == 2 and path[0] in {"shorts", "live"} and _youtube_id(path[1]):
             return _hint("youtube", host, f"/{path[0]}/{path[1]}", path[1])
+    if host == "pin.it" and len(path) == 1 and _code(path[0]) and len(path[0]) <= 64:
+        return _hint("pinterest", host, f"/{path[0]}")
+    if (
+        host in {"pinterest.com", "www.pinterest.com"}
+        and len(path) in {2, 3}
+        and path[0] == "pin"
+        and path[1].isascii()
+        and path[1].isdigit()
+        and len(path[1]) <= 32
+        and (len(path) == 2 or path[2] == "sent")
+    ):
+        return _hint("pinterest", "www.pinterest.com", f"/pin/{path[1]}/", path[1])
     if host == "youtu.be" and len(path) == 1 and _youtube_id(path[0]):
         return _hint("youtube", host, f"/{path[0]}", path[0])
     raise UnsupportedUrlError("Enter a supported public video URL")

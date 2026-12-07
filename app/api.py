@@ -107,7 +107,7 @@ def install_routes(
     def list_videos(
         status: Literal["bank", "used"] = "bank",
         search: str | None = Query(default=None, max_length=200),
-        platform: Literal["tiktok", "instagram", "youtube"] | None = None,
+        platform: Literal["tiktok", "instagram", "youtube", "pinterest"] | None = None,
         page: int = Query(default=1, ge=1),
         page_size: int = Query(default=50, ge=1, le=100),
     ) -> dict[str, object]:

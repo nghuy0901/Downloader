@@ -19,6 +19,8 @@ from app.platforms import UnsupportedUrlError, classify_url
         ("https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PL123", "youtube", "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "dQw4w9WgXcQ"),
         ("https://youtube.com/shorts/dQw4w9WgXcQ?feature=share", "youtube", "https://youtube.com/shorts/dQw4w9WgXcQ", "dQw4w9WgXcQ"),
         ("https://www.youtube.com/live/dQw4w9WgXcQ", "youtube", "https://www.youtube.com/live/dQw4w9WgXcQ", "dQw4w9WgXcQ"),
+        ("https://pin.it/Test123/?s=4", "pinterest", "https://pin.it/Test123", None),
+        ("https://pinterest.com/pin/617837642700702684/sent/?sender=1", "pinterest", "https://www.pinterest.com/pin/617837642700702684/", "617837642700702684"),
         ("https://youtu.be/dQw4w9WgXcQ?t=42", "youtube", "https://youtu.be/dQw4w9WgXcQ", "dQw4w9WgXcQ"),
     ],
 )
@@ -59,6 +61,12 @@ def test_classify_url_accepts_only_single_video_forms(
         "https://instagram.com/explore/tags/cats",
         "https://instagram.com/reel/",
         "https://instagram.com.evil.example/reel/CxYz_12",
+        "https://pin.it.example.org/Test123",
+        "https://pin.it/extra/Test123",
+        "https://pin.it/%2Fcode",
+        "https://www.pinterest.com/creator/board/",
+        "https://www.pinterest.com/pin/123/other/",
+        "https://www.pinterest.com/pin/１２３/",
     ],
 )
 def test_classify_url_rejects_unsupported_or_unsafe_urls(url: str) -> None:
