@@ -708,3 +708,16 @@ def test_download_media_resolves_the_default_ytdlp_factory_at_call_time(
     monkeypatch.setattr("app.downloader.yt_dlp.YoutubeDL", Client)
 
     assert download_media("https://youtu.be/video", tmp_path / "job").name == "video.mp4"
+
+
+def test_pinterest_direct_mp4_without_reported_audio_codec():
+    direct = {
+        "format_id": "V_720P", "width": 1080, "height": 1920,
+        "vcodec": None, "acodec": None, "protocol": "https", "ext": "mp4",
+    }
+    oversized = {**direct, "format_id": "too-large", "width": 2160, "height": 3840}
+    assert list(select_download_formats({
+        "formats": [oversized, direct],
+    }, pinterest_source=True)) == [direct]
+    with pytest.raises(MediaDownloadError):
+        list(select_download_formats({"extractor_key": "Youtube", "formats": [direct]}))

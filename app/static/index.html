@@ -6,9 +6,9 @@
   <meta name="color-scheme" content="light">
   <title>Kho video nội bộ</title>
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/app.css">
-  <script src="/static/ui_helpers.js" defer></script>
-  <script src="/static/app.js" defer></script>
+  <link rel="stylesheet" href="/static/app.css?v=pinterest-1">
+  <script src="/static/ui_helpers.js?v=pinterest-1" defer></script>
+  <script src="/static/app.js?v=pinterest-1" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#library">Bỏ qua đến kho video</a>
@@ -36,7 +36,7 @@
             <span class="platform-badge is-neutral" id="predicted-platform">Chưa nhận diện</span>
           </div>
           <form id="download-form" novalidate>
-            <label for="download-url">Liên kết TikTok, video Instagram hoặc YouTube</label>
+            <label for="download-url">Liên kết video TikTok, Instagram, YouTube hoặc Pinterest</label>
             <div class="download-row">
               <input id="download-url" name="url" type="url" inputmode="url" autocomplete="url"
                      placeholder="Dán một liên kết video…" maxlength="4096" required>
@@ -123,6 +123,7 @@
               <option value="youtube">YouTube</option>
               <option value="instagram">Instagram</option>
               <option value="tiktok">TikTok</option>
+              <option value="pinterest">Pinterest</option>
             </select>
           </label>
         </div>

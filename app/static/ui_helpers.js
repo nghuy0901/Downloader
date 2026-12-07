@@ -14,7 +14,7 @@
     unavailable: "Video không còn khả dụng hoặc đã bị gỡ.",
     network: "Kết nối mạng thất bại. Hãy kiểm tra kết nối rồi thử lại.",
     general: "Tải video thất bại. Hãy thử lại hoặc cập nhật yt-dlp.",
-    unsupported: "Liên kết này không thuộc TikTok, video Instagram hoặc YouTube.",
+    unsupported: "Liên kết này không thuộc TikTok, Instagram, YouTube hoặc Pinterest.",
     preview_not_found: "Phiên xem trước không còn tồn tại.",
     preview_expired: "Phiên xem trước đã hết hạn. Hãy dán lại liên kết.",
     preview_state: "Video đang ở bước khác nên chưa thể thực hiện thao tác này.",
@@ -54,6 +54,7 @@
     if (host === "youtu.be" || host === "youtube.com" || host.endsWith(".youtube.com")) return "youtube";
     if (host === "instagram.com" || host.endsWith(".instagram.com")) return "instagram";
     if (host === "tiktok.com" || host.endsWith(".tiktok.com")) return "tiktok";
+    if (host === "pinterest.com" || host === "pin.it") return "pinterest";
     return null;
   }
 

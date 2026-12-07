@@ -6,9 +6,9 @@
   const previewDiscoveryWindowMs = 12000;
   let previewStorageReadable = true;
   let previewStorageWritable = true;
-  const platformNames = { youtube: "YouTube", instagram: "Instagram", tiktok: "TikTok" };
+  const platformNames = { youtube: "YouTube", instagram: "Instagram", tiktok: "TikTok", pinterest: "Pinterest" };
   const errorNames = {
-    unsupported_url: "Liên kết này không thuộc TikTok, video Instagram hoặc YouTube.",
+    unsupported_url: "Liên kết này không thuộc TikTok, Instagram, YouTube hoặc Pinterest.",
     download_busy: "Một video khác đang được tải. Vui lòng chờ hoàn tất.",
     preview_not_found: "Phiên xem trước không còn tồn tại.",
     preview_expired: "Phiên xem trước đã hết hạn. Hãy dán lại liên kết.",
